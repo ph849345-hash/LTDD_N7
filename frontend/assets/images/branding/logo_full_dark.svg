@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80" viewBox="0 0 320 80" fill="none">
+  <rect x="4" y="8" width="64" height="64" rx="18" fill="#91B59A"/>
+  <path d="M25 32C23.2 28 26.8 24.5 25 20.5" stroke="#171E19" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M32 33C30.2 28.5 34 24.5 32 19.5" stroke="#171E19" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M38.5 32C44.8 32 48.8 28 48.8 21.5C42.5 21.5 38.5 25.5 38.5 32Z" fill="#C5A487"/>
+  <path d="M16 40H56" stroke="#171E19" stroke-width="3" stroke-linecap="round"/>
+  <path d="M19 40H53C53 50.8 45.8 57.5 36 57.5C26.2 57.5 19 50.8 19 40Z" fill="#171E19"/>
+  <path d="M28 61H44" stroke="#222B24" stroke-width="2.6" stroke-linecap="round"/>
+  <text x="82" y="45" fill="#F1F3ED" font-family="Be Vietnam Pro, sans-serif" font-size="28" font-weight="800" letter-spacing="-0.6">SmartCook</text>
+  <text x="83" y="62" fill="#ADB8AE" font-family="Be Vietnam Pro, sans-serif" font-size="10.5" font-weight="600" letter-spacing="1.4">CULINARY AI STUDIO</text>
+</svg>

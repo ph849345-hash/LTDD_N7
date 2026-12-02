@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" fill="none">
+  <rect width="120" height="120" rx="32" fill="#315B49"/>
+  <rect x="8" y="8" width="104" height="104" rx="26" stroke="#91B59A" stroke-opacity="0.25" stroke-width="1.5"/>
+  <!-- Steam wisps -->
+  <path d="M46 48C43 41 49 35 46 28" stroke="#F7F6F0" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M58 50C55 42 62 35 58 27" stroke="#E6EFE8" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- Culinary leaf accent -->
+  <path d="M68 48C79 48 86 41 86 30C75 30 68 37 68 48Z" fill="#BE8660"/>
+  <path d="M68 48L77 39" stroke="#F7F6F0" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Bowl rim & body -->
+  <path d="M27 60H93" stroke="#F7F6F0" stroke-width="5" stroke-linecap="round"/>
+  <path d="M32 60H88C88 79 75.5 91 60 91C44.5 91 32 79 32 60Z" fill="#F7F6F0"/>
+  <!-- Warm accent base -->
+  <path d="M47 96H73" stroke="#91B59A" stroke-width="4.5" stroke-linecap="round"/>
+</svg>

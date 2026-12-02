@@ -1,0 +1,159 @@
+import 'package:flutter/material.dart';
+import '../core/app_theme.dart';
+import '../state/app_state.dart';
+import '../widgets/common.dart';
+import '../widgets/decorative_scaffold.dart';
+import '../widgets/sc_icon.dart';
+
+class NotificationsScreen extends StatefulWidget {
+  const NotificationsScreen({super.key, required this.state});
+  final AppState state;
+
+  @override
+  State<NotificationsScreen> createState() => _NotificationsScreenState();
+}
+
+class _NotificationsScreenState extends State<NotificationsScreen> {
+  String _filter = 'Tất cả';
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    final t = context.scText;
+    final notices = widget.state.notifications;
+    final filtered = notices.where((n) {
+      if (_filter == 'Chưa đọc') return !n.isRead;
+      return true;
+    }).toList();
+
+    return DecorativeScaffold(
+      decorationOpacity: 0.65,
+      appBar: AppBar(
+        leading: IconButton(
+          onPressed: () => Navigator.pop(context),
+          icon: const SmartCookSvgIcon('back'),
+        ),
+        title: const Text('Thông báo'),
+        actions: [
+          TextButton(
+            onPressed: () {
+              for (final n in notices) {
+                widget.state.markNotificationRead(n.id);
+              }
+              setState(() {});
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Đã đánh dấu tất cả thông báo là đã đọc.')),
+              );
+            },
+            child: Text('Đọc tất cả', style: t.label.copyWith(color: c.primary)),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 25),
+        children: [
+          Row(
+            children: ['Tất cả', 'Chưa đọc'].map((f) {
+              final selected = _filter == f;
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: Text(f),
+                  selected: selected,
+                  onSelected: (_) => setState(() => _filter = f),
+                  selectedColor: c.primary,
+                  backgroundColor: c.surface,
+                  side: BorderSide(color: selected ? c.primary : c.divider),
+                  labelStyle: t.caption.copyWith(
+                    color: selected ? c.buttonPrimaryFg : c.textSecondary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 16),
+          if (filtered.isEmpty)
+            const SmartCookEmptyState(
+              title: 'Không có thông báo',
+              description: 'Mọi nhắc nhở về tủ lạnh, thực đơn và cộng đồng sẽ xuất hiện tại đây.',
+              icon: 'bell',
+            )
+          else
+            ...filtered.map((n) {
+              Color iconBg = c.primarySoft;
+              Color iconColor = c.primary;
+              String iconName = 'ai';
+              if (n.type == 'fridge' || n.type == 'expiry') {
+                iconBg = c.warning.withValues(alpha: 0.16);
+                iconColor = c.warning;
+                iconName = 'fridge';
+              } else if (n.type == 'community') {
+                iconBg = c.error.withValues(alpha: 0.14);
+                iconColor = c.error;
+                iconName = 'heart';
+              } else if (n.type == 'meal_plan') {
+                iconBg = c.secondary.withValues(alpha: 0.16);
+                iconColor = c.secondary;
+                iconName = 'calendar';
+              }
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: SmartCookCard(
+                  onTap: () {
+                    widget.state.markNotificationRead(n.id);
+                    setState(() {});
+                  },
+                  backgroundColor: n.isRead ? c.surface : c.primarySoft.withValues(alpha: 0.45),
+                  borderColor: n.isRead ? c.divider : c.primary.withValues(alpha: 0.35),
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: iconBg,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Center(
+                          child: SmartCookSvgIcon(iconName, size: 19, color: iconColor),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(n.title, style: t.label),
+                                ),
+                                if (!n.isRead)
+                                  Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(n.content, style: t.bodySmall.copyWith(color: c.textPrimary)),
+                            const SizedBox(height: 6),
+                            Text(n.timeAgo, style: t.caption),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}

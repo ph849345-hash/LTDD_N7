@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <!-- Subtle inner border glow -->
+    <path
+        android:pathData="M46,48 C43,41 49,35 46,28"
+        android:strokeWidth="4.2"
+        android:strokeColor="#F7F6F0"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M58,50 C55,42 62,35 58,27"
+        android:strokeWidth="4.2"
+        android:strokeColor="#E6EFE8"
+        android:strokeLineCap="round" />
+    <!-- Culinary leaf -->
+    <path
+        android:pathData="M68,48 C79,48 86,41 86,30 C75,30 68,37 68,48 Z"
+        android:fillColor="#BE8660" />
+    <path
+        android:pathData="M68,48 L77,39"
+        android:strokeWidth="2.4"
+        android:strokeColor="#F7F6F0"
+        android:strokeLineCap="round" />
+    <!-- Bowl rim -->
+    <path
+        android:pathData="M29,60 L91,60"
+        android:strokeWidth="4.8"
+        android:strokeColor="#F7F6F0"
+        android:strokeLineCap="round" />
+    <!-- Bowl body -->
+    <path
+        android:pathData="M33,60 L87,60 C87,78 75,90 60,90 C45,90 33,78 33,60 Z"
+        android:fillColor="#F7F6F0" />
+    <!-- Base pedestal -->
+    <path
+        android:pathData="M48,95 L72,95"
+        android:strokeWidth="4.2"
+        android:strokeColor="#91B59A"
+        android:strokeLineCap="round" />
+</vector>

@@ -1,0 +1,56 @@
+package vn.smartcook.shopping;
+
+import jakarta.persistence.*;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Entity
+@Table(name = "danh_sach_di_cho")
+public class DanhSachDiCho {
+    @Id
+    private UUID id;
+
+    @Column(name = "tai_khoan_id", nullable = false)
+    private UUID accountId;
+
+    @Column(name = "ten_nguyen_lieu", nullable = false, length = 150)
+    private String name;
+
+    @Column(name = "so_luong", nullable = false, precision = 12, scale = 3)
+    private BigDecimal amount;
+
+    @Column(name = "don_vi", nullable = false, length = 30)
+    private String unit;
+
+    @Column(name = "gia_du_kien", nullable = false)
+    private int price;
+
+    @Column(name = "da_mua", nullable = false)
+    private boolean bought = false;
+
+    @Column(name = "ngay_tao", nullable = false)
+    private LocalDateTime createdAt;
+
+    @PrePersist
+    void onCreate() {
+        if (id == null) id = UUID.randomUUID();
+        if (createdAt == null) createdAt = LocalDateTime.now();
+    }
+
+    public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
+    public UUID getAccountId() { return accountId; }
+    public void setAccountId(UUID accountId) { this.accountId = accountId; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public BigDecimal getAmount() { return amount; }
+    public void setAmount(BigDecimal amount) { this.amount = amount; }
+    public String getUnit() { return unit; }
+    public void setUnit(String unit) { this.unit = unit; }
+    public int getPrice() { return price; }
+    public void setPrice(int price) { this.price = price; }
+    public boolean isBought() { return bought; }
+    public void setBought(boolean bought) { this.bought = bought; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+}

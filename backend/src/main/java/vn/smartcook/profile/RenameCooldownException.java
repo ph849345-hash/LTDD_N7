@@ -1,0 +1,16 @@
+package vn.smartcook.profile;
+
+import java.time.LocalDateTime;
+
+public class RenameCooldownException extends RuntimeException {
+    private final LocalDateTime nextRenameAllowedAt;
+
+    public RenameCooldownException(String message, LocalDateTime nextRenameAllowedAt) {
+        super(message);
+        this.nextRenameAllowedAt = nextRenameAllowedAt;
+    }
+
+    public LocalDateTime getNextRenameAllowedAt() {
+        return nextRenameAllowedAt;
+    }
+}
