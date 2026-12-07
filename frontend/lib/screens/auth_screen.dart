@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/app_theme.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
@@ -91,13 +92,21 @@ class _AuthScreenState extends State<AuthScreen> {
                   Row(
                     children: [
                       const SmartCookLogo(variant: SmartCookLogoVariant.full, size: 42),
-                      const Spacer(),
-                      ScTag(
-                        widget.state.demoMode ? 'DEMO MODE' : 'API CONNECTED',
-                        color: widget.state.demoMode
-                            ? c.warning.withValues(alpha: 0.16)
-                            : c.primarySoft,
-                        textColor: widget.state.demoMode ? c.warning : c.primary,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: ScTag(
+                              widget.state.demoMode ? 'DEMO MODE' : 'API CONNECTED',
+                              color: widget.state.demoMode
+                                  ? c.warning.withValues(alpha: 0.16)
+                                  : c.primarySoft,
+                              textColor: widget.state.demoMode ? c.warning : c.primary,
+                            ),
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -265,35 +274,48 @@ class RegisterScreen extends StatefulWidget {
 class _RegisterScreenState extends State<RegisterScreen> {
   final name = TextEditingController();
   final phone = TextEditingController();
+  final email = TextEditingController();
   final password = TextEditingController();
   final confirm = TextEditingController();
   bool showPassword = false;
   bool accepted = false;
   String? nameError;
   String? phoneError;
+  String? emailError;
   String? passwordError;
   String? confirmError;
+
+  static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
   @override
   void dispose() {
     name.dispose();
     phone.dispose();
+    email.dispose();
     password.dispose();
     confirm.dispose();
     super.dispose();
   }
 
   Future<void> _requestOtp() async {
+    final trimmedEmail = email.text.trim();
     setState(() {
       nameError = name.text.trim().length < 2 ? 'Họ tên tối thiểu 2 ký tự.' : null;
       phoneError = AppState.isValidVietnamesePhone(phone.text)
           ? null
           : 'Số điện thoại Việt Nam chưa hợp lệ (vd: 0912345678).';
+      emailError = trimmedEmail.isNotEmpty && !_emailRegex.hasMatch(trimmedEmail)
+          ? 'Email chưa đúng định dạng.'
+          : null;
       passwordError = password.text.length < 8 ? 'Mật khẩu phải có ít nhất 8 ký tự.' : null;
       confirmError = confirm.text != password.text ? 'Mật khẩu xác nhận chưa khớp.' : null;
     });
 
-    if (nameError != null || phoneError != null || passwordError != null || confirmError != null) {
+    if (nameError != null ||
+        phoneError != null ||
+        emailError != null ||
+        passwordError != null ||
+        confirmError != null) {
       return;
     }
     if (!accepted) {
@@ -308,6 +330,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         fullName: name.text,
         phone: phone.text,
         password: password.text,
+        emailValue: trimmedEmail.isEmpty ? null : trimmedEmail,
       );
       if (!mounted) return;
       final normalizedPhone = (dispatch['phone'] ?? AppState.normalizeVietnamesePhone(phone.text)).toString();
@@ -319,6 +342,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             fullName: name.text.trim(),
             phone: normalizedPhone,
             password: password.text,
+            emailValue: trimmedEmail.isEmpty ? null : trimmedEmail,
             initialDispatch: dispatch,
           ),
         ),
@@ -367,6 +391,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   keyboardType: TextInputType.name,
                   textCapitalization: TextCapitalization.words,
                   errorText: nameError,
+                  onChanged: (_) {
+                    if (nameError != null) setState(() => nameError = null);
+                  },
                 ),
                 const SizedBox(height: 14),
                 SmartCookTextField(
@@ -375,7 +402,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   hint: '0912345678',
                   prefixIcon: 'phone',
                   keyboardType: TextInputType.phone,
+                  inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9+\s.\-()]'))],
                   errorText: phoneError,
+                  onChanged: (_) {
+                    if (phoneError != null) setState(() => phoneError = null);
+                  },
+                ),
+                const SizedBox(height: 14),
+                SmartCookTextField(
+                  controller: email,
+                  label: 'Email (không bắt buộc)',
+                  hint: 'email@domain.com',
+                  prefixIcon: 'mail',
+                  keyboardType: TextInputType.emailAddress,
+                  errorText: emailError,
+                  onChanged: (_) {
+                    if (emailError != null) setState(() => emailError = null);
+                  },
                 ),
                 const SizedBox(height: 14),
                 SmartCookTextField(
@@ -385,6 +428,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   prefixIcon: 'lock',
                   obscure: !showPassword,
                   errorText: passwordError,
+                  onChanged: (_) {
+                    if (passwordError != null) setState(() => passwordError = null);
+                  },
                   suffix: IconButton(
                     onPressed: () => setState(() => showPassword = !showPassword),
                     icon: SmartCookSvgIcon(showPassword ? 'eye-off' : 'eye', size: 19, color: c.textSecondary),
@@ -398,6 +444,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   prefixIcon: 'shield',
                   obscure: !showPassword,
                   errorText: confirmError,
+                  onChanged: (_) {
+                    if (confirmError != null) setState(() => confirmError = null);
+                  },
                 ),
                 const SizedBox(height: 12),
                 CheckboxListTile(
@@ -435,12 +484,14 @@ class OtpVerificationScreen extends StatefulWidget {
     required this.phone,
     required this.password,
     required this.initialDispatch,
+    this.emailValue,
   });
 
   final AppState state;
   final String fullName;
   final String phone;
   final String password;
+  final String? emailValue;
   final Map<String, dynamic> initialDispatch;
 
   @override
@@ -453,6 +504,8 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   int _cooldown = 60;
   int _expiresIn = 300;
   late String _deliveryMode;
+  late String _providerName;
+  late String _maskedPhone;
   String? _devPreview;
   late String _statusMessage;
   String? _otpError;
@@ -474,6 +527,8 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     _cooldown = (data['cooldownSeconds'] as num?)?.toInt() ?? 60;
     _expiresIn = (data['expiresInSeconds'] as num?)?.toInt() ?? 300;
     _deliveryMode = (data['deliveryMode'] ?? 'SMS_PROVIDER').toString();
+    _providerName = (data['providerName'] ?? 'SMS Gateway').toString();
+    _maskedPhone = (data['maskedPhone'] ?? widget.phone).toString();
     _devPreview = data['devOtpPreview']?.toString();
     _statusMessage = (data['message'] ?? '').toString();
   }
@@ -492,10 +547,12 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
         fullName: widget.fullName,
         phone: widget.phone,
         password: widget.password,
+        emailValue: widget.emailValue,
       );
       if (!mounted) return;
       setState(() {
         _applyDispatch(res);
+        otpCtrl.clear();
         _otpError = null;
       });
     } catch (e) {
@@ -507,8 +564,12 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   }
 
   Future<void> _verifyOtp() async {
+    if (_expiresIn <= 0) {
+      setState(() => _otpError = 'Mã OTP đã hết hạn. Vui lòng nhấn Gửi lại mã OTP.');
+      return;
+    }
     final code = otpCtrl.text.trim();
-    if (code.length != 6) {
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
       setState(() => _otpError = 'Vui lòng nhập đủ 6 chữ số OTP.');
       return;
     }
@@ -520,6 +581,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
         phone: widget.phone,
         password: widget.password,
         otp: code,
+        emailValue: widget.emailValue,
       );
       if (!mounted) return;
       await showDialog<void>(
@@ -557,6 +619,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     final c = context.scColors;
     final t = context.scText;
     final isDevPreview = _deliveryMode == 'DEV_PREVIEW';
+    final isExpired = _expiresIn <= 0;
 
     return Scaffold(
       appBar: AppBar(
@@ -576,8 +639,13 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                 Text('Nhập mã xác thực 6 số', style: t.h1),
                 const SizedBox(height: 8),
                 Text(
-                  'Số điện thoại: ${widget.phone}. Hiệu lực mã còn ${_mmss(_expiresIn)}.',
-                  style: t.bodySmall.copyWith(fontSize: 13.5),
+                  isExpired
+                      ? 'Mã gửi tới $_maskedPhone đã hết hạn. Vui lòng yêu cầu mã mới.'
+                      : 'Số điện thoại: $_maskedPhone. Hiệu lực mã còn ${_mmss(_expiresIn)}.',
+                  style: t.bodySmall.copyWith(
+                    fontSize: 13.5,
+                    color: isExpired ? c.error : c.textSecondary,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 SmartCookCard(
@@ -599,7 +667,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                             child: Text(
                               isDevPreview
                                   ? 'Môi trường phát triển (DEV_PREVIEW)'
-                                  : 'Đã gửi tới nhà mạng SMS',
+                                  : 'Đã gửi SMS qua $_providerName',
                               style: t.label.copyWith(
                                 color: isDevPreview ? c.warning : c.primaryDeep,
                               ),
@@ -624,27 +692,59 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                   hint: '••••••',
                   prefixIcon: 'lock',
                   keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  autofocus: true,
+                  textAlign: TextAlign.center,
+                  textInputAction: TextInputAction.done,
+                  autofillHints: const [AutofillHints.oneTimeCode],
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  textStyle: t.h2.copyWith(
+                    letterSpacing: 8,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                   errorText: _otpError,
+                  onChanged: (_) {
+                    if (_otpError != null) setState(() => _otpError = null);
+                  },
+                  onSubmitted: (_) {
+                    if (!widget.state.busy && !isExpired) {
+                      _verifyOtp();
+                    }
+                  },
                 ),
                 const SizedBox(height: 18),
                 SmartCookButton(
-                  label: 'Xác thực và hoàn tất đăng ký',
+                  label: 'Xác thực & Hoàn tất',
                   icon: 'check',
                   loading: widget.state.busy,
-                  onPressed: widget.state.busy ? null : _verifyOtp,
+                  onPressed: (widget.state.busy || isExpired) ? null : _verifyOtp,
                 ),
                 const SizedBox(height: 14),
                 Center(
-                  child: TextButton(
-                    onPressed: _cooldown > 0 ? null : _resendOtp,
-                    child: Text(
-                      _cooldown > 0
-                          ? 'Gửi lại mã sau ${_cooldown}s'
-                          : 'Gửi lại mã OTP',
-                      style: t.label.copyWith(
-                        color: _cooldown > 0 ? c.textSecondary : c.primary,
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    runSpacing: 0,
+                    children: [
+                      TextButton(
+                        onPressed: _cooldown > 0 ? null : _resendOtp,
+                        child: Text(
+                          _cooldown > 0 ? 'Gửi lại mã sau ${_cooldown}s' : 'Gửi lại mã OTP',
+                          style: t.label.copyWith(
+                            color: _cooldown > 0 ? c.textSecondary : c.primary,
+                          ),
+                        ),
                       ),
-                    ),
+                      Text('•', style: t.bodySmall),
+                      TextButton(
+                        onPressed: widget.state.busy ? null : () => Navigator.pop(context, false),
+                        child: Text(
+                          'Đổi số điện thoại',
+                          style: t.label.copyWith(color: c.textSecondary),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],

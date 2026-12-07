@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
@@ -6,6 +6,7 @@ import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/smartcook_media_cache.dart';
 
 /// Bottom sheet tạo Tin (Story 24 giờ) giữ nguyên chất lượng ảnh gốc.
 class StoryCreatorSheet extends StatefulWidget {
@@ -19,7 +20,8 @@ class StoryCreatorSheet extends StatefulWidget {
 class _StoryCreatorSheetState extends State<StoryCreatorSheet> {
   final TextEditingController _captionCtrl = TextEditingController();
   final ImagePicker _picker = ImagePicker();
-  File? _imageFile;
+  XFile? _imageFile;
+  Uint8List? _imageBytes;
   late String _privacy;
   String _selectedBgHex = '#2D6A4F';
   bool _submitting = false;
@@ -50,8 +52,11 @@ class _StoryCreatorSheetState extends State<StoryCreatorSheet> {
       // Giữ ảnh gốc nguyên bản (không nén, không resize)
       final xfile = await _picker.pickImage(source: source, requestFullMetadata: true);
       if (xfile == null || !mounted) return;
+      final bytes = await SmartCookMediaCache.cacheXFile(xfile);
+      if (!mounted) return;
       setState(() {
-        _imageFile = File(xfile.path);
+        _imageFile = xfile;
+        _imageBytes = bytes;
         _error = null;
       });
     } catch (e) {
@@ -154,9 +159,9 @@ class _StoryCreatorSheetState extends State<StoryCreatorSheet> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        if (_imageFile != null)
-                          Image.file(_imageFile!, fit: BoxFit.cover),
-                        if (_imageFile != null)
+                        if (_imageBytes != null)
+                          Image.memory(_imageBytes!, fit: BoxFit.cover),
+                        if (_imageBytes != null)
                           Container(color: Colors.black.withValues(alpha: 0.25)),
                         Center(
                           child: Padding(
@@ -190,7 +195,10 @@ class _StoryCreatorSheetState extends State<StoryCreatorSheet> {
                             top: 10,
                             right: 10,
                             child: InkWell(
-                              onTap: () => setState(() => _imageFile = null),
+                              onTap: () => setState(() {
+                                _imageFile = null;
+                                _imageBytes = null;
+                              }),
                               child: Container(
                                 width: 32,
                                 height: 32,
@@ -454,7 +462,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> {
                 final bg = _parseColor(story.backgroundColor);
                 return GestureDetector(
                   onTapUp: (details) {
-                    final width = MediaQuery.sizeOf(context).width;
+                    final width = context.size?.width ?? MediaQuery.sizeOf(context).width;
                     if (details.localPosition.dx < width * 0.32 && _index > 0) {
                       _pageCtrl.previousPage(
                         duration: context.scMotion.ms(220),

@@ -36,6 +36,8 @@ spring:
 smartcook:
   session:
     access-token-hours: ${ACCESS_TOKEN_HOURS:24}
+  auth:
+    allow-legacy-email-register: ${AUTH_ALLOW_LEGACY_REGISTER:true}
   ai:
     enabled: ${AI_ENABLED:false}
     provider-url: ${AI_PROVIDER_URL:}
@@ -47,9 +49,19 @@ smartcook:
     max-verify-attempts: ${OTP_MAX_VERIFY_ATTEMPTS:5}
     max-sends-per-window: ${OTP_MAX_SENDS_PER_WINDOW:5}
     send-window-minutes: ${OTP_SEND_WINDOW_MINUTES:60}
+    hmac-secret: ${OTP_HMAC_SECRET:smartcook-dev-otp-secret-change-in-prod}
+    cleanup-enabled: ${OTP_CLEANUP_ENABLED:true}
+    cleanup-interval-ms: ${OTP_CLEANUP_INTERVAL_MS:3600000}
   sms:
     provider: ${SMS_PROVIDER:unconfigured}
     api-key: ${SMS_API_KEY:}
     secret-key: ${SMS_SECRET_KEY:}
     sender-id: ${SMS_SENDER_ID:SmartCook}
+    esms-sms-type: ${SMS_ESMS_TYPE:2}
     dev-preview-enabled: ${SMS_DEV_PREVIEW:false}
+    gateway:
+      url: ${SMS_GATEWAY_URL:}
+      username: ${SMS_GATEWAY_USERNAME:}
+      password: ${SMS_GATEWAY_PASSWORD:}
+      token: ${SMS_GATEWAY_TOKEN:}
+      sim-number: ${SMS_GATEWAY_SIM_NUMBER:}

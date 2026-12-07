@@ -4,6 +4,7 @@ import 'screens/auth_screen.dart';
 import 'screens/main_shell.dart';
 import 'screens/onboarding_screen.dart';
 import 'state/app_state.dart';
+import 'widgets/phone_simulator_shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -63,7 +64,10 @@ class _SmartCookAppState extends State<SmartCookApp> {
                   systemDisableAnimations:
                       MediaQuery.maybeDisableAnimationsOf(ctx) ?? systemDisableAnimations,
                 ),
-                child: child ?? const SizedBox.shrink(),
+                child: PhoneSimulatorShell(
+                  apiConnected: appState.api.isConfigured,
+                  child: child ?? const SizedBox.shrink(),
+                ),
               );
             },
             // Bảo toàn nguyên vẹn phần mở đầu -> Đăng nhập -> Ứng dụng chính

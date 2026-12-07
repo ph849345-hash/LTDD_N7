@@ -1,4 +1,5 @@
 # Flutter / Dart
+.tools/
 .dart_tool/
 .packages
 .pub-cache/

@@ -1,3 +1,12 @@
 {
-    "java.compile.nullAnalysis.mode": "automatic"
+    "java.compile.nullAnalysis.mode": "automatic",
+    "dart.flutterSdkPath": ".tools/flutter",
+    "dart.runAllTestsWithoutPub": true,
+    "dart.env": {
+        "JAVA_HOME": "C:\\Users\\DELL\\.gradle\\jdks\\eclipse_adoptium-21-amd64-windows.2",
+        "ANDROID_HOME": "C:\\Users\\DELL\\AppData\\Local\\Android\\Sdk",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": ""
+    }
 }

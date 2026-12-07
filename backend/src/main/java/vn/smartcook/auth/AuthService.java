@@ -22,7 +22,10 @@ public class AuthService {
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Value("${smartcook.session.access-token-hours:24}")
-    private long tokenHours;
+    private long tokenHours = 24;
+
+    @Value("${smartcook.auth.allow-legacy-email-register:true}")
+    private boolean allowLegacyEmailRegister = true;
 
     public AuthService(
             TaiKhoanRepository accountRepository,
@@ -36,6 +39,12 @@ public class AuthService {
 
     @Transactional
     public AuthResponse register(String fullName, String email, String password) {
+        if (!allowLegacyEmailRegister) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Hệ thống yêu cầu đăng ký tài khoản và xác thực qua mã SMS OTP."
+            );
+        }
         String normalizedEmail = email.trim().toLowerCase();
         if (accountRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email đã được sử dụng.");
@@ -55,12 +64,7 @@ public class AuthService {
             String password,
             String email
     ) {
-        if (fullName == null || fullName.trim().length() < 2) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Họ và tên phải có ít nhất 2 ký tự.");
-        }
-        if (password == null || password.length() < 8) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mật khẩu phải có tối thiểu 8 ký tự.");
-        }
+        validateRegistrationFields(fullName, password);
         String phone = OtpService.normalizeVietnamesePhone(rawPhone);
         if (accountRepository.existsByPhoneNumber(phone)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Số điện thoại này đã được đăng ký.");
@@ -86,6 +90,7 @@ public class AuthService {
             String otpCode,
             String email
     ) {
+        validateRegistrationFields(fullName, password);
         String phone = OtpService.normalizeVietnamesePhone(rawPhone);
         if (accountRepository.existsByPhoneNumber(phone)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Số điện thoại này đã được đăng ký.");
@@ -110,6 +115,15 @@ public class AuthService {
                 phone,
                 "Xác thực số điện thoại và tạo tài khoản thành công. Vui lòng đăng nhập để tiếp tục."
         );
+    }
+
+    private static void validateRegistrationFields(String fullName, String password) {
+        if (fullName == null || fullName.trim().length() < 2) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Họ và tên phải có ít nhất 2 ký tự.");
+        }
+        if (password == null || password.length() < 8) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mật khẩu phải có tối thiểu 8 ký tự.");
+        }
     }
 
     @Transactional

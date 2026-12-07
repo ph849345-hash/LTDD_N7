@@ -140,9 +140,13 @@ class _SmartCookButtonState extends State<SmartCookButton> {
                             SmartCookSvgIcon(widget.icon!, color: fg, size: 18),
                             const SizedBox(width: 8),
                           ],
-                          Text(
-                            widget.label,
-                            style: t.label.copyWith(color: fg, fontSize: 14, fontWeight: FontWeight.w700),
+                          Flexible(
+                            child: Text(
+                              widget.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: t.label.copyWith(color: fg, fontSize: 14, fontWeight: FontWeight.w700),
+                            ),
                           ),
                         ],
                       ),
@@ -536,6 +540,12 @@ class SmartCookTextField extends StatefulWidget {
     this.enableSuggestions = false,
     this.textCapitalization = TextCapitalization.none,
     this.inputFormatters,
+    this.autofillHints,
+    this.textInputAction,
+    this.onSubmitted,
+    this.textAlign = TextAlign.start,
+    this.textStyle,
+    this.autofocus = false,
     this.onChanged,
     this.onTap,
   });
@@ -557,6 +567,12 @@ class SmartCookTextField extends StatefulWidget {
   final bool enableSuggestions;
   final TextCapitalization textCapitalization;
   final List<TextInputFormatter>? inputFormatters;
+  final Iterable<String>? autofillHints;
+  final TextInputAction? textInputAction;
+  final ValueChanged<String>? onSubmitted;
+  final TextAlign textAlign;
+  final TextStyle? textStyle;
+  final bool autofocus;
   final ValueChanged<String>? onChanged;
   final VoidCallback? onTap;
 
@@ -592,13 +608,18 @@ class _SmartCookTextFieldState extends State<SmartCookTextField> {
       maxLength: widget.maxLength,
       enabled: widget.enabled,
       readOnly: widget.readOnly,
+      autofocus: widget.autofocus,
       autocorrect: widget.obscure ? false : widget.autocorrect,
       enableSuggestions: widget.obscure ? false : widget.enableSuggestions,
       textCapitalization: widget.textCapitalization,
       inputFormatters: widget.inputFormatters,
+      autofillHints: widget.autofillHints,
+      textInputAction: widget.textInputAction,
+      textAlign: widget.textAlign,
+      onSubmitted: widget.onSubmitted,
       onChanged: widget.onChanged,
       onTap: widget.onTap,
-      style: t.bodyMedium.copyWith(
+      style: (widget.textStyle ?? t.bodyMedium).copyWith(
         color: widget.enabled ? c.textPrimary : c.textSecondary,
       ),
       decoration: InputDecoration(

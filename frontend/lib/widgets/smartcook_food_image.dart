@@ -1,9 +1,12 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../core/app_theme.dart';
+import 'local_file_image_stub.dart'
+    if (dart.library.io) 'local_file_image_io.dart';
 import 'sc_icon.dart';
+import 'smartcook_media_cache.dart';
 
-/// Hiển thị ảnh món ăn/nguyên liệu thật từ asset, file thiết bị hoặc URL.
+/// Hiển thị ảnh món ăn/nguyên liệu thật từ asset, bytes bộ nhớ, URL mạng hoặc file thiết bị.
 /// Tuyệt đối không dùng emoji hay gán ảnh sai món khi chưa có ảnh thật:
 /// nếu file ảnh chưa được bổ sung vào đúng thư mục, hiển thị khung chờ đồng bộ Theme ghi rõ tên món & đường dẫn.
 class SmartCookFoodImage extends StatelessWidget {
@@ -11,6 +14,7 @@ class SmartCookFoodImage extends StatelessWidget {
     super.key,
     required this.imagePath,
     required this.title,
+    this.imageBytes,
     this.width,
     this.height,
     this.borderRadius = SmartCookRadius.md,
@@ -21,6 +25,7 @@ class SmartCookFoodImage extends StatelessWidget {
 
   final String imagePath;
   final String title;
+  final Uint8List? imageBytes;
   final double? width;
   final double? height;
   final double borderRadius;
@@ -28,11 +33,13 @@ class SmartCookFoodImage extends StatelessWidget {
   final String fallbackIcon;
   final bool compact;
 
-  bool get _isNetwork =>
-      imagePath.startsWith('http://') || imagePath.startsWith('https://');
+  bool get _isNetworkOrBrowserUrl =>
+      imagePath.startsWith('http://') ||
+      imagePath.startsWith('https://') ||
+      imagePath.startsWith('blob:') ||
+      imagePath.startsWith('data:');
 
-  bool get _isLocalFile =>
-      !_isNetwork && !imagePath.startsWith('assets/') && imagePath.isNotEmpty;
+  bool get _isAsset => imagePath.startsWith('assets/');
 
   @override
   Widget build(BuildContext context) {
@@ -100,37 +107,55 @@ class SmartCookFoodImage extends StatelessWidget {
       );
     }
 
-    final img = _isNetwork
-        ? Image.network(
-            imagePath,
+    final cachedBytes = imageBytes ?? SmartCookMediaCache.getBytes(imagePath);
+
+    Widget img;
+    if (cachedBytes != null) {
+      img = Image.memory(
+        cachedBytes,
+        width: width,
+        height: height,
+        fit: fit,
+        errorBuilder: fallbackBuilder,
+      );
+    } else if (_isNetworkOrBrowserUrl) {
+      img = Image.network(
+        imagePath,
+        width: width,
+        height: height,
+        fit: fit,
+        errorBuilder: fallbackBuilder,
+        loadingBuilder: (context, child, loadingProgress) {
+          if (loadingProgress == null) return child;
+          return Container(
+            width: width,
+            height: height,
+            color: c.surfaceSecondary,
+          );
+        },
+      );
+    } else if (_isAsset) {
+      img = Image.asset(
+        imagePath,
+        width: width,
+        height: height,
+        fit: fit,
+        errorBuilder: fallbackBuilder,
+      );
+    } else if (imagePath.isNotEmpty) {
+      final cleanPath =
+          imagePath.startsWith('file://') ? imagePath.substring(7) : imagePath;
+      img = buildPlatformLocalFileImage(
+            path: cleanPath,
             width: width,
             height: height,
             fit: fit,
             errorBuilder: fallbackBuilder,
-            loadingBuilder: (context, child, loadingProgress) {
-              if (loadingProgress == null) return child;
-              return Container(
-                width: width,
-                height: height,
-                color: c.surfaceSecondary,
-              );
-            },
-          )
-        : (_isLocalFile
-            ? Image.file(
-                File(imagePath),
-                width: width,
-                height: height,
-                fit: fit,
-                errorBuilder: fallbackBuilder,
-              )
-            : Image.asset(
-                imagePath,
-                width: width,
-                height: height,
-                fit: fit,
-                errorBuilder: fallbackBuilder,
-              ));
+          ) ??
+          fallbackBuilder(context, UnsupportedError('Web local path'), null);
+    } else {
+      img = fallbackBuilder(context, StateError('Empty image path'), null);
+    }
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),

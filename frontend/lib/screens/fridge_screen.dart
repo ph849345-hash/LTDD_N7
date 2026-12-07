@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
@@ -194,7 +193,7 @@ class _FridgeScreenState extends State<FridgeScreen> {
     );
 
     try {
-      final detectedItems = await widget.state.recognizeIngredients(File(picked.path));
+      final detectedItems = await widget.state.recognizeIngredients(picked);
       if (!mounted) return;
       Navigator.pop(context);
       _showConfirmationSheet(detectedItems);

@@ -1,0 +1,35 @@
+{
+    "name": "SmartCook",
+    "short_name": "SmartCook",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#F7F6F0",
+    "theme_color": "#315B49",
+    "description": "SmartCook - Trợ lý nấu ăn thông minh tích hợp AI, quản lý tủ lạnh, thực đơn và cộng đồng.",
+    "orientation": "portrait-primary",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}

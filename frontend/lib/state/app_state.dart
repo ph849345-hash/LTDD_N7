@@ -1,11 +1,12 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/design_tokens.dart';
 import '../core/zodiac_data.dart';
 import '../models/app_models.dart';
 import '../services/api_service.dart';
+import '../widgets/smartcook_media_cache.dart';
 
 class AppState extends ChangeNotifier {
   static const _prefSeasonKey = 'smartcook_seasonal_theme';
@@ -15,7 +16,9 @@ class AppState extends ChangeNotifier {
   static const _prefPostPrivacyKey = 'smartcook_post_privacy';
   static const _prefDemoProfileKey = 'smartcook_demo_profile_v1';
 
-  final ApiService api = ApiService();
+  AppState({ApiService? apiService}) : api = apiService ?? ApiService();
+
+  final ApiService api;
   bool isLoggedIn = false;
   bool busy = false;
   int selectedTab = 0;
@@ -684,7 +687,7 @@ class AppState extends ChangeNotifier {
   }
 
   // AI Recognition Flow
-  Future<List<FridgeItem>> recognizeIngredients(File image) async {
+  Future<List<FridgeItem>> recognizeIngredients(XFile image) async {
     if (api.isConfigured) {
       final res = await api.recognizeIngredients(image);
       final rawItems = res['suggestedItems'] as List<dynamic>? ?? [];
@@ -972,7 +975,7 @@ class AppState extends ChangeNotifier {
   Future<void> addPost(
     String text, {
     String? dishName,
-    List<File> imageFiles = const [],
+    List<XFile> imageFiles = const [],
     String privacy = 'Công khai',
   }) async {
     final privacyKey = privacy == 'Chỉ mình tôi' ? 'private' : 'public';
@@ -996,6 +999,9 @@ class AppState extends ChangeNotifier {
       return;
     }
 
+    for (final f in imageFiles) {
+      await SmartCookMediaCache.cacheXFile(f);
+    }
     final localPaths = imageFiles.map((f) => f.path).toList();
     posts.insert(
       0,
@@ -1104,7 +1110,7 @@ class AppState extends ChangeNotifier {
 
   Future<StoryItem> addStory({
     String? content,
-    File? imageFile,
+    XFile? imageFile,
     String? backgroundColor,
     String privacy = 'Công khai',
   }) async {
@@ -1127,6 +1133,9 @@ class AppState extends ChangeNotifier {
       return story;
     }
 
+    if (imageFile != null) {
+      await SmartCookMediaCache.cacheXFile(imageFile);
+    }
     final now = DateTime.now();
     final story = StoryItem(
       id: 'story-${now.microsecondsSinceEpoch}',
@@ -1185,8 +1194,8 @@ class AppState extends ChangeNotifier {
   Future<UserProfile> updateMyProfile({
     String? username,
     String? bio,
-    File? avatarFile,
-    File? coverFile,
+    XFile? avatarFile,
+    XFile? coverFile,
     DateTime? birthday,
     bool clearBirthday = false,
     String? birthdayVisibility,
@@ -1226,8 +1235,14 @@ class AppState extends ChangeNotifier {
     }
 
     final current = effectiveMyProfile;
-    if (avatarFile != null) current.avatarUrl = avatarFile.path;
-    if (coverFile != null) current.coverUrl = coverFile.path;
+    if (avatarFile != null) {
+      await SmartCookMediaCache.cacheXFile(avatarFile);
+      current.avatarUrl = avatarFile.path;
+    }
+    if (coverFile != null) {
+      await SmartCookMediaCache.cacheXFile(coverFile);
+      current.coverUrl = coverFile.path;
+    }
     if (username != null) {
       current.username = username.trim().isEmpty ? null : username.trim().toLowerCase();
     }

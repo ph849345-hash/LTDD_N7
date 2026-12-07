@@ -2,17 +2,30 @@
 setlocal enabledelayedexpansion
 
 title SmartCook Frontend - Flutter
-cd /d "%~dp0"
-
-echo ============================================
-echo         SMARTCOOK FRONTEND (FLUTTER)
-echo ============================================
-echo.
+cd /d "%~sdp0"
+set "FRONTEND_DIR=%~sdp0"
+set "ROOT_DIR=%~sdp0..\"
+if exist "..\tools\ensure-ascii-root.ps1" (
+    for /f "usebackq delims=" %%R in (`powershell -NoProfile -ExecutionPolicy Bypass -File "..\tools\ensure-ascii-root.ps1" -FromFrontend`) do set "ASCII_ROOT=%%R"
+    if not "!ASCII_ROOT!"=="" (
+        set "ROOT_DIR=!ASCII_ROOT!\"
+        set "FRONTEND_DIR=!ASCII_ROOT!\frontend\"
+        cd /d "!FRONTEND_DIR!"
+    )
+)
 
 REM Auto-configure JDK 21 for Android Gradle build
 if exist "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.9-hotspot\bin\java.exe" (
     set "JAVA_HOME=C:\Program Files\Eclipse Adoptium\jdk-21.0.13.9-hotspot"
     set "PATH=!JAVA_HOME!\bin;!PATH!"
+) else if exist "%USERPROFILE%\.gradle\jdks\eclipse_adoptium-21-amd64-windows.2\bin\java.exe" (
+    set "JAVA_HOME=%USERPROFILE%\.gradle\jdks\eclipse_adoptium-21-amd64-windows.2"
+    set "PATH=!JAVA_HOME!\bin;!PATH!"
+)
+
+REM Use project-local Flutter SDK under ASCII root if present
+if exist "%ROOT_DIR%.tools\flutter\bin\flutter.bat" (
+    set "PATH=%ROOT_DIR%.tools\flutter\bin;!PATH!"
 )
 
 set "ADB=%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"
@@ -35,15 +48,23 @@ if "%HAS_DEVICE%"=="0" (
     echo [OK] Android device/emulator detected.
 )
 
-if not exist "%~dp0.dart_tool" (
+if not exist "%FRONTEND_DIR%.dart_tool" (
     echo [INFO] Running flutter pub get...
     call flutter pub get
 )
 
-echo [INFO] Waiting briefly for Backend port 8080...
-powershell -NoProfile -Command "$i=0; while ($i -lt 20) { try { $r = Invoke-WebRequest -Uri http://127.0.0.1:8080/api/health -UseBasicParsing -TimeoutSec 1; if ($r.StatusCode -eq 200) { Write-Host '[OK] Backend API is UP!'; break } } catch {}; Start-Sleep -Seconds 2; $i++ }"
+REM Read SERVER_PORT from backend\.env if present, fallback 8081
+set "API_PORT=8081"
+if exist "%ROOT_DIR%backend\.env" (
+    for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT_DIR%backend\.env") do (
+        if /I "%%A"=="SERVER_PORT" if not "%%B"=="" set "API_PORT=%%B"
+    )
+)
+
+echo [INFO] Waiting briefly for Backend port %API_PORT%...
+powershell -NoProfile -Command "$i=0; while ($i -lt 20) { try { $r = Invoke-WebRequest -Uri http://127.0.0.1:%API_PORT%/api/health -UseBasicParsing -TimeoutSec 1; if ($r.StatusCode -eq 200) { Write-Host '[OK] Backend API is UP!'; break } } catch {}; Start-Sleep -Seconds 2; $i++ }"
 
 echo.
-echo [INFO] Launching SmartCook Flutter App (API: http://10.0.2.2:8080)...
+echo [INFO] Launching SmartCook Flutter App (API: http://10.0.2.2:%API_PORT%)...
 echo.
-call flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8080
+call flutter run --dart-define=API_BASE_URL=http://10.0.2.2:%API_PORT%

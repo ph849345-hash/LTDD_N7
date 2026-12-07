@@ -106,96 +106,98 @@ class HomeScreen extends StatelessWidget {
                   ),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(SmartCookRadius.xl),
-                    child: Stack(
-                      children: [
-                        const SmartCookFoodImage(
-                          imagePath: 'assets/images/banners/home_hero.png',
-                          title: 'Bữa ngon cho cả nhà',
-                          height: 212,
-                          width: double.infinity,
-                          borderRadius: SmartCookRadius.xl,
-                        ),
-                        Container(
-                          height: 212,
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.centerLeft,
-                              end: Alignment.centerRight,
-                              colors: [
-                                c.primaryDeep.withValues(alpha: 0.92),
-                                c.primary.withValues(alpha: 0.22),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => Stack(
+                        children: [
+                          const SmartCookFoodImage(
+                            imagePath: 'assets/images/banners/home_hero.png',
+                            title: 'Bữa ngon cho cả nhà',
+                            height: 212,
+                            width: double.infinity,
+                            borderRadius: SmartCookRadius.xl,
+                          ),
+                          Container(
+                            height: 212,
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                                colors: [
+                                  c.primaryDeep.withValues(alpha: 0.92),
+                                  c.primary.withValues(alpha: 0.22),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: SmartCookOrganicBackdrop(colors: c),
+                            ),
+                          ),
+                          Positioned(
+                            left: 18,
+                            top: 16,
+                            bottom: 16,
+                            width: constraints.maxWidth * 0.62,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                ScTag(
+                                  'GỢI Ý HÔM NAY',
+                                  color: Colors.white.withValues(alpha: 0.22),
+                                  textColor: Colors.white,
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Bữa ngon\ncho cả nhà',
+                                  style: t.display.copyWith(
+                                    color: Colors.white,
+                                    fontSize: 23,
+                                    height: 1.12,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Khám phá món dễ nấu từ nguyên liệu sẵn có.',
+                                  style: t.bodySmall.copyWith(
+                                    color: Colors.white.withValues(alpha: 0.92),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                InkWell(
+                                  onTap: () => Navigator.push(
+                                    context,
+                                    smartCookPageRoute(context, RecipeScreen(state: state)),
+                                  ),
+                                  borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          'Xem công thức',
+                                          style: t.label.copyWith(
+                                            color: c.primaryDeep,
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        SmartCookSvgIcon('arrow', size: 15, color: c.primaryDeep),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ],
                             ),
                           ),
-                        ),
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: SmartCookOrganicBackdrop(colors: c),
-                          ),
-                        ),
-                        Positioned(
-                          left: 18,
-                          top: 16,
-                          bottom: 16,
-                          width: MediaQuery.sizeOf(context).width * 0.58,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              ScTag(
-                                'GỢI Ý HÔM NAY',
-                                color: Colors.white.withValues(alpha: 0.22),
-                                textColor: Colors.white,
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                'Bữa ngon\ncho cả nhà',
-                                style: t.display.copyWith(
-                                  color: Colors.white,
-                                  fontSize: 23,
-                                  height: 1.12,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                'Khám phá món dễ nấu từ nguyên liệu sẵn có.',
-                                style: t.bodySmall.copyWith(
-                                  color: Colors.white.withValues(alpha: 0.92),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              InkWell(
-                                onTap: () => Navigator.push(
-                                  context,
-                                  smartCookPageRoute(context, RecipeScreen(state: state)),
-                                ),
-                                borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        'Xem công thức',
-                                        style: t.label.copyWith(
-                                          color: c.primaryDeep,
-                                          fontSize: 11.5,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      SmartCookSvgIcon('arrow', size: 15, color: c.primaryDeep),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

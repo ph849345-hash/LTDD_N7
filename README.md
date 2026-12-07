@@ -110,11 +110,22 @@ The default database settings in `application.yml` are local placeholders only. 
 
 ## 4. Run the Flutter app
 
+### Flutter Web (Chrome / Edge — fast local testing)
+
+```powershell
+cd SmartCook\frontend
+flutter config --enable-web
+flutter pub get
+flutter run -d chrome --web-port=5500 --dart-define=API_BASE_URL=http://localhost:8081
+```
+
+Or run `frontend\run-web.bat` (or `start-smartcook.bat web` / `start-smartcook.bat both` to test Web and Android in parallel). Backend defaults to port `8081` in local launcher scripts (`SERVER_PORT` in `backend/.env`).
+
 ### Android Emulator
 
 ```powershell
 cd SmartCook\frontend
-flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8080
+flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8081
 ```
 
 `10.0.2.2` is the Android Emulator host alias for the computer running the backend.

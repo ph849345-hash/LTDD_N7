@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -7,6 +6,7 @@ import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/smartcook_media_cache.dart';
 import 'story_screens.dart';
 import 'user_discovery_screen.dart';
 import 'user_profile_screen.dart';
@@ -602,7 +602,7 @@ class _FbCreatePostSheetState extends State<_FbCreatePostSheet> {
   final FocusNode _contentFocus = FocusNode();
   final ImagePicker _picker = ImagePicker();
 
-  final List<File> _selectedImages = [];
+  final List<XFile> _selectedImages = [];
   String? _selectedDish;
   late String _privacy;
   bool _shareAsStory = false;
@@ -656,11 +656,15 @@ class _FbCreatePostSheetState extends State<_FbCreatePostSheet> {
     try {
       final picked = await _picker.pickMultiImage(requestFullMetadata: true);
       if (picked.isEmpty || !mounted) return;
+      for (final xfile in picked) {
+        await SmartCookMediaCache.cacheXFile(xfile);
+      }
+      if (!mounted) return;
       setState(() {
         for (final xfile in picked) {
           final exists = _selectedImages.any((f) => f.path == xfile.path);
           if (!exists) {
-            _selectedImages.add(File(xfile.path));
+            _selectedImages.add(xfile);
           }
         }
         _errorMessage = null;
@@ -679,8 +683,10 @@ class _FbCreatePostSheetState extends State<_FbCreatePostSheet> {
         requestFullMetadata: true,
       );
       if (photo == null || !mounted) return;
+      await SmartCookMediaCache.cacheXFile(photo);
+      if (!mounted) return;
       setState(() {
-        _selectedImages.add(File(photo.path));
+        _selectedImages.add(photo);
         _errorMessage = null;
       });
     } catch (e) {
@@ -987,7 +993,7 @@ class _FbCreatePostSheetState extends State<_FbCreatePostSheet> {
         await widget.state.addPost(
           finalContent,
           dishName: _selectedDish,
-          imageFiles: List<File>.from(_selectedImages),
+          imageFiles: List<XFile>.from(_selectedImages),
           privacy: _privacy,
         );
         if (mounted) {

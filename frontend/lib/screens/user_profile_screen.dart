@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/app_theme.dart';
@@ -995,14 +994,12 @@ class _PhotosTab extends StatelessWidget {
                 ),
                 body: Center(
                   child: InteractiveViewer(
-                    child: path.startsWith('/') || path.startsWith('file://')
-                        ? Image.file(File(path.replaceFirst('file://', '')), fit: BoxFit.contain)
-                        : SmartCookFoodImage(
-                            imagePath: path,
-                            title: 'Ảnh SmartCook',
-                            borderRadius: 0,
-                            fit: BoxFit.contain,
-                          ),
+                    child: SmartCookFoodImage(
+                      imagePath: path,
+                      title: 'Ảnh SmartCook',
+                      borderRadius: 0,
+                      fit: BoxFit.contain,
+                    ),
                   ),
                 ),
               ),

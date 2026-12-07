@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
@@ -8,6 +8,7 @@ import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/smartcook_media_cache.dart';
 import 'notifications_screen.dart';
 import 'theme_settings_screen.dart';
 import 'zodiac_explorer_screen.dart';
@@ -280,8 +281,9 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
   final TextEditingController _bioCtrl = TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
-  File? _newAvatar;
-  File? _newCover;
+  XFile? _newAvatar;
+  XFile? _newCover;
+  Uint8List? _newCoverBytes;
   DateTime? _birthday;
   bool _clearBirthday = false;
   bool _saving = false;
@@ -322,11 +324,14 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
         requestFullMetadata: true,
       );
       if (xfile == null || !mounted) return;
+      final bytes = await SmartCookMediaCache.cacheXFile(xfile);
+      if (!mounted) return;
       setState(() {
         if (isAvatar) {
-          _newAvatar = File(xfile.path);
+          _newAvatar = xfile;
         } else {
-          _newCover = File(xfile.path);
+          _newCover = xfile;
+          _newCoverBytes = bytes;
         }
       });
     } catch (e) {
@@ -496,6 +501,7 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
       if (!mounted) return;
       _newAvatar = null;
       _newCover = null;
+      _newCoverBytes = null;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Đã lưu thông tin cá nhân.')),
       );
@@ -548,8 +554,8 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
                       height: 120,
                       width: double.infinity,
                       color: c.primarySoft,
-                      child: _newCover != null
-                          ? Image.file(_newCover!, fit: BoxFit.cover)
+                      child: _newCoverBytes != null
+                          ? Image.memory(_newCoverBytes!, fit: BoxFit.cover)
                           : (profile.coverUrl != null && profile.coverUrl!.isNotEmpty)
                               ? SmartCookFoodImage(
                                   imagePath: profile.coverUrl!,

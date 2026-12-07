@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 
 /// API client: giao tiếp với Spring Boot Backend qua REST API.
 class ApiService {
-  ApiService() : baseUrl = const String.fromEnvironment('API_BASE_URL');
+  ApiService({String? baseUrl, http.Client? client})
+      : baseUrl = baseUrl ?? const String.fromEnvironment('API_BASE_URL'),
+        _client = client ?? http.Client();
+
   final String baseUrl;
+  final http.Client _client;
   String? accessToken;
 
   bool get isConfigured => baseUrl.trim().isNotEmpty;
@@ -17,7 +22,7 @@ class ApiService {
 
   // Auth
   Future<Map<String, dynamic>> login(String identifier, String password) async {
-    final response = await http.post(
+    final response = await _client.post(
       Uri.parse('$baseUrl/api/auth/login'),
       headers: _headers,
       body: jsonEncode({
@@ -35,7 +40,7 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> register(String name, String email, String password) async {
-    final response = await http.post(
+    final response = await _client.post(
       Uri.parse('$baseUrl/api/auth/register'),
       headers: _headers,
       body: jsonEncode({'fullName': name, 'email': email, 'password': password}),
@@ -52,21 +57,16 @@ class ApiService {
     required String password,
     String? email,
   }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/api/auth/register/request-otp'),
-      headers: _headers,
-      body: jsonEncode({
+    return _postAuthJson(
+      '/api/auth/register/request-otp',
+      {
         'fullName': fullName,
         'phone': phone,
         'password': password,
         if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
-      }),
-    ).timeout(const Duration(seconds: 15));
-    final body = _decode(response);
-    if (response.statusCode >= 400) {
-      throw Exception(body['message'] ?? 'Không thể gửi mã xác thực OTP.');
-    }
-    return body;
+      },
+      fallbackError: 'Không thể gửi mã xác thực OTP.',
+    );
   }
 
   Future<Map<String, dynamic>> verifyRegistrationOtp({
@@ -76,28 +76,48 @@ class ApiService {
     required String otp,
     String? email,
   }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/api/auth/register/verify-otp'),
-      headers: _headers,
-      body: jsonEncode({
+    return _postAuthJson(
+      '/api/auth/register/verify-otp',
+      {
         'fullName': fullName,
         'phone': phone,
         'password': password,
         'otp': otp,
         if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
-      }),
-    ).timeout(const Duration(seconds: 15));
-    final body = _decode(response);
-    if (response.statusCode >= 400) {
-      throw Exception(body['message'] ?? 'Xác thực OTP thất bại.');
+      },
+      fallbackError: 'Xác thực OTP thất bại.',
+    );
+  }
+
+  Future<Map<String, dynamic>> _postAuthJson(
+    String path,
+    Map<String, dynamic> payload, {
+    required String fallbackError,
+  }) async {
+    try {
+      final response = await _client
+          .post(
+            Uri.parse('$baseUrl$path'),
+            headers: _headers,
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 20));
+      final body = _decode(response);
+      if (response.statusCode >= 400) {
+        throw Exception(body['message'] ?? fallbackError);
+      }
+      return body;
+    } on TimeoutException {
+      throw Exception('Kết nối tới máy chủ bị quá thời gian. Vui lòng kiểm tra Backend và Android SMS Gateway.');
+    } on http.ClientException {
+      throw Exception('Không thể kết nối tới máy chủ API. Kiểm tra Backend đang chạy và địa chỉ API_BASE_URL.');
     }
-    return body;
   }
 
   Future<void> logout() async {
     if (!isConfigured || accessToken == null) return;
     try {
-      await http.post(Uri.parse('$baseUrl/api/auth/logout'), headers: _headers).timeout(const Duration(seconds: 8));
+      await _client.post(Uri.parse('$baseUrl/api/auth/logout'), headers: _headers).timeout(const Duration(seconds: 8));
     } catch (_) {}
     accessToken = null;
   }
@@ -246,11 +266,13 @@ class ApiService {
   }
 
   /// Tải lên danh sách ảnh gốc nguyên bản (không nén, không resize) bằng Multipart/Form-Data.
-  Future<List<String>> uploadCommunityImages(List<File> files) async {
+  Future<List<String>> uploadCommunityImages(List<XFile> files) async {
     final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/community/upload'));
     if (accessToken != null) request.headers['Authorization'] = 'Bearer $accessToken';
     for (final file in files) {
-      request.files.add(await http.MultipartFile.fromPath('files', file.path));
+      final bytes = await file.readAsBytes();
+      final filename = _resolveUploadFilename(file, defaultExt: 'jpg');
+      request.files.add(http.MultipartFile.fromBytes('files', bytes, filename: filename));
     }
     final streamed = await request.send().timeout(const Duration(seconds: 60));
     final response = await http.Response.fromStream(streamed);
@@ -491,15 +513,53 @@ class ApiService {
   }
 
   // AI
-  Future<Map<String, dynamic>> recognizeIngredients(File image) async {
+  Future<Map<String, dynamic>> recognizeIngredients(XFile image) async {
     final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/ai/ingredients/recognize'));
     if (accessToken != null) request.headers['Authorization'] = 'Bearer $accessToken';
-    request.files.add(await http.MultipartFile.fromPath('image', image.path));
+    final bytes = await image.readAsBytes();
+    final filename = _resolveUploadFilename(image, defaultExt: 'jpg');
+    request.files.add(http.MultipartFile.fromBytes('image', bytes, filename: filename));
     final streamed = await request.send().timeout(const Duration(seconds: 60));
     final response = await http.Response.fromStream(streamed);
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Dịch vụ nhận diện AI chưa sẵn sàng.');
     return body;
+  }
+
+  String _resolveUploadFilename(XFile file, {String defaultExt = 'jpg'}) {
+    String name = file.name.trim();
+    if (name.isEmpty && !file.path.startsWith('blob:') && !file.path.startsWith('data:')) {
+      final segments = file.path.split(RegExp(r'[/\\]'));
+      if (segments.isNotEmpty) {
+        name = segments.last.trim();
+      }
+    }
+    if (name.isEmpty) name = 'image';
+    if (name.contains('.') && !name.endsWith('.')) {
+      return name;
+    }
+    final ext = _extensionFromMime(file.mimeType) ?? defaultExt;
+    return '$name.$ext';
+  }
+
+  String? _extensionFromMime(String? mime) {
+    switch (mime?.toLowerCase().trim()) {
+      case 'image/png':
+        return 'png';
+      case 'image/webp':
+        return 'webp';
+      case 'image/gif':
+        return 'gif';
+      case 'image/heic':
+        return 'heic';
+      case 'image/heif':
+        return 'heif';
+      case 'image/jpeg':
+      case 'image/jpg':
+        return 'jpg';
+      default:
+        return null;
+    }
   }
 
   Future<Map<String, dynamic>> chatWithAi(String message) async {

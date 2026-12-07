@@ -79,8 +79,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       backgroundColor: c.background,
       decorationOpacity: 0.85,
       body: SafeArea(
-        child: Column(
-          children: [
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Column(
+              children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
               child: Row(
@@ -246,6 +249,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
             ),
           ],
+            ),
+          ),
         ),
       ),
     );

@@ -84,15 +84,20 @@ class _MainShellState extends State<MainShell> {
       extendBody: false,
       showDecoration: true,
       decorationOpacity: 0.90,
-      body: PageView(
-        controller: _pageController,
-        physics: const BouncingScrollPhysics(),
-        onPageChanged: (idx) {
-          if (!_animatingToTab && widget.state.selectedTab != idx) {
-            widget.state.setTab(idx);
-          }
-        },
-        children: pages,
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: PageView(
+            controller: _pageController,
+            physics: const BouncingScrollPhysics(),
+            onPageChanged: (idx) {
+              if (!_animatingToTab && widget.state.selectedTab != idx) {
+                widget.state.setTab(idx);
+              }
+            },
+            children: pages,
+          ),
+        ),
       ),
       bottomNavigationBar: SmartCookBottomNavigation(
         items: _navItems,

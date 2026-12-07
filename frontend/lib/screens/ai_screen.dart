@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
@@ -93,7 +92,7 @@ class _AiScreenState extends State<AiScreen> {
     _scrollToBottom();
 
     try {
-      final items = await widget.state.recognizeIngredients(File(picked.path));
+      final items = await widget.state.recognizeIngredients(picked);
       final summary = items.isEmpty
           ? 'Chưa nhận diện được nguyên liệu rõ ràng từ ảnh.'
           : 'Mình nhận thấy trong ảnh có:\n${items.map((e) => '• ${e.name} (${e.quantity} ${e.unit})').join('\n')}\n\nBạn có thể hỏi mình công thức phù hợp từ các nguyên liệu này!';

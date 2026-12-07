@@ -38,6 +38,15 @@ public class MaXacThucOtp {
     @Column(name = "so_lan_gui", nullable = false)
     private int sendCount = 1;
 
+    @Column(name = "nha_cung_cap", length = 40)
+    private String providerName;
+
+    @Column(name = "ma_tham_chieu_sms", length = 120)
+    private String providerMessageId;
+
+    @Column(name = "trang_thai_gui", length = 30)
+    private String deliveryStatus;
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
@@ -65,5 +74,12 @@ public class MaXacThucOtp {
     public void setLastSentAt(LocalDateTime lastSentAt) { this.lastSentAt = lastSentAt; }
     public int getSendCount() { return sendCount; }
     public void setSendCount(int sendCount) { this.sendCount = sendCount; }
+    public String getProviderName() { return providerName; }
+    public void setProviderName(String providerName) { this.providerName = providerName; }
+    public String getProviderMessageId() { return providerMessageId; }
+    public void setProviderMessageId(String providerMessageId) { this.providerMessageId = providerMessageId; }
+    public String getDeliveryStatus() { return deliveryStatus; }
+    public void setDeliveryStatus(String deliveryStatus) { this.deliveryStatus = deliveryStatus; }
     public LocalDateTime getCreatedAt() { return createdAt; }
+    public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 }

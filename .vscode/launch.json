@@ -1,0 +1,71 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "SmartCook - Máy ảo Android (Emulator)",
+            "cwd": "frontend",
+            "request": "launch",
+            "type": "dart",
+            "args": [
+                "--no-pub",
+                "--dart-define=API_BASE_URL=http://10.0.2.2:8081"
+            ],
+            "env": {
+                "JAVA_HOME": "C:\\Users\\DELL\\.gradle\\jdks\\eclipse_adoptium-21-amd64-windows.2",
+                "ANDROID_HOME": "C:\\Users\\DELL\\AppData\\Local\\Android\\Sdk"
+            }
+        },
+        {
+            "name": "SmartCook - Máy ảo Web (Chrome)",
+            "cwd": "frontend",
+            "request": "launch",
+            "type": "dart",
+            "deviceId": "chrome",
+            "args": [
+                "--no-pub",
+                "--web-port=5500",
+                "--dart-define=API_BASE_URL=http://localhost:8081",
+                "--dart-define=PHONE_PREVIEW=true"
+            ]
+        },
+        {
+            "name": "SmartCook - Máy ảo Web (Edge)",
+            "cwd": "frontend",
+            "request": "launch",
+            "type": "dart",
+            "deviceId": "edge",
+            "args": [
+                "--no-pub",
+                "--web-port=5500",
+                "--dart-define=API_BASE_URL=http://localhost:8081",
+                "--dart-define=PHONE_PREVIEW=true"
+            ]
+        },
+        {
+            "name": "SmartCook - Demo Mode (Chrome, không cần Backend)",
+            "cwd": "frontend",
+            "request": "launch",
+            "type": "dart",
+            "deviceId": "chrome",
+            "args": [
+                "--no-pub",
+                "--web-port=5500",
+                "--dart-define=PHONE_PREVIEW=true"
+            ]
+        },
+        {
+            "name": "SmartCook - Điện thoại Android thật (USB adb reverse)",
+            "cwd": "frontend",
+            "request": "launch",
+            "type": "dart",
+            "args": [
+                "--no-pub",
+                "--dart-define=API_BASE_URL=http://localhost:8081"
+            ],
+            "env": {
+                "JAVA_HOME": "C:\\Users\\DELL\\.gradle\\jdks\\eclipse_adoptium-21-amd64-windows.2",
+                "ANDROID_HOME": "C:\\Users\\DELL\\AppData\\Local\\Android\\Sdk"
+            }
+        }
+    ]
+}
