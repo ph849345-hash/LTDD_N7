@@ -10,7 +10,7 @@ Nhánh nộp bài: **`SMS-OTP`** *(tích hợp gửi/nhận & xác thực mã SM
 | 1 | **Source code trên Flutter** *(kèm Backend)* | [frontend/](frontend/) *(Flutter/Dart)* • [backend/](backend/) *(Java 21 / Spring Boot)* | Đã đầy đủ |
 | 2 | **Slide thuyết trình** | *Sẽ bổ sung file `.pdf` / `.pptx` tại `docs/`* | Đang cập nhật |
 | 3 | **Tài liệu hướng dẫn** | [HUONGDANCHAY.md](HUONGDANCHAY.md) • [HUONGDANSMS.md](HUONGDANSMS.md) • [QUYTRINHKIEMTHU_SMS OTP.md](QUYTRINHKIEMTHU_SMS%20OTP.md) • [docs/ANDROID_SMS_GATEWAY_GUIDE.md](docs/ANDROID_SMS_GATEWAY_GUIDE.md) | Đã đầy đủ |
-| 4 | **Link video demo trên YouTube** | *Sẽ dán link YouTube (Public/Unlisted) tại đây* | Đang cập nhật |
+| 4 | **Link video demo trên YouTube** | [Xem video demo trên YouTube](https://youtube.com/shorts/Z18-D_66-zQ) • [Mở chế độ xem thường (desktop)](https://www.youtube.com/watch?v=Z18-D_66-zQ) | Đã đầy đủ *(Unlisted, 1:35)* |
 
 ---
 
