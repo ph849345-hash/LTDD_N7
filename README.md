@@ -1,208 +1,132 @@
-# SmartCook – Mobile Cooking Assistant
+# SmartCook — Ứng dụng trợ lý nấu ăn thông minh (Nhóm 7)
 
-SmartCook is the mobile app project described in the supplied Word specifications. The project keeps the requested technology stack:
+Đồ án môn **Lập trình trên thiết bị di động (Flutter)** — Nhóm 7 (`LTDD_N7`).  
+Nhánh nộp bài: **`SMS-OTP`** *(tích hợp gửi/nhận & xác thực mã SMS OTP qua Android SMS Gateway cùng hệ thống trợ lý nấu ăn SmartCook)*.
 
-- **Frontend:** Flutter / Dart
-- **Backend:** Java / Spring Boot
-- **Database:** Microsoft SQL Server
-- **Communication:** REST API + JSON
-- **AI:** provider integration points are prepared, but a real provider key/adapter must still be configured.
-- **Images:** local app assets now; cloud image storage is a later integration step.
+## Danh mục 4 thành phần nộp bài
 
-The UI follows the supplied “Modern Kitchen” references: deep forest green, warm off-white canvas, natural food photography, rounded cards, clear spacing, five-item bottom navigation, and custom SVG line icons. It does not use an off-the-shelf icon pack.
+| STT | Thành phần | Đường dẫn / Liên kết | Trạng thái |
+| :-: | :--- | :--- | :--- |
+| 1 | **Source code trên Flutter** *(kèm Backend)* | [frontend/](frontend/) *(Flutter/Dart)* • [backend/](backend/) *(Java 21 / Spring Boot)* | Đã đầy đủ |
+| 2 | **Slide thuyết trình** | *Sẽ bổ sung file `.pdf` / `.pptx` tại `docs/`* | Đang cập nhật |
+| 3 | **Tài liệu hướng dẫn** | [HUONGDANCHAY.md](HUONGDANCHAY.md) • [HUONGDANSMS.md](HUONGDANSMS.md) • [docs/ANDROID_SMS_GATEWAY_GUIDE.md](docs/ANDROID_SMS_GATEWAY_GUIDE.md) | Đã đầy đủ |
+| 4 | **Link video demo trên YouTube** | *Sẽ dán link YouTube (Public/Unlisted) tại đây* | Đang cập nhật |
 
-## What's included in this first build
+---
 
-### Flutter app
-- Sign in and create account screens; password visibility; forgot-password information screen.
-- Home / explore, search recipes, recipe details, ingredient quantities scaled by servings, saved recipe toggle.
-- Fridge inventory: add, edit, delete, expiry badges, camera/gallery picker entry point.
-- Weekly meal-plan setup with a local demo suggestion rule and a generated shopping list.
-- Shopping checklist and demo update to the fridge when an item is marked purchased.
-- Guided cooking mode with step progress and a countdown timer.
-- AI assistant chat shell with clear Demo Mode messaging.
-- Community feed, create post, reaction and share-link action.
-- Notifications list and account/profile screen.
-- Custom SVG icon source in `frontend/lib/widgets/sc_icon.dart` and SVG files in `frontend/assets/icons/`.
-- Original food hero image and the screen references extracted from the supplied detailed Word design document.
+## Công nghệ sử dụng
 
-### Spring Boot API foundation
-- Register and login using BCrypt password hashing.
-- Random opaque bearer token generation; only SHA-256 token hashes are stored in `phien_dang_nhap`.
-- Logout revokes the current token.
-- Authenticated CRUD for the user's fridge inventory.
-- SQL Server schema managed by Flyway.
-- Health endpoint at `GET /api/health`.
-- Explicit 503/501 responses for AI endpoints until a real AI provider adapter is implemented.
+- **Frontend (`frontend/`):** Flutter / Dart (`sdk: '>=3.10.0 <4.0.0'`), hỗ trợ Android và Web (`55` file `.dart`, `7` bộ test, `206` tài nguyên ảnh/icon/font).
+  - Các gói chính trong [frontend/pubspec.yaml](frontend/pubspec.yaml): `http` (`^1.5.0`), `flutter_svg`, `image_picker`, `intl` (`^0.20.2`), `shared_preferences` (`^2.3.0`), `web` (`^1.1.0`).
+  - *Lưu ý:* Ứng dụng Flutter **không** tự gửi SMS trực tiếp từ máy khách; mọi yêu cầu OTP đều gọi REST API qua gói `http` tới Backend Spring Boot (xem phân tích chi tiết tại [HUONGDANSMS.md](HUONGDANSMS.md)).
+- **Backend (`backend/`):** Java 21 + Spring Boot `3.5.16` (`81` file `.java`, `13` bộ test), Maven `3.6.3+`, Spring Data JPA, Spring Security Crypto (BCrypt).
+- **Cơ sở dữ liệu:** Microsoft SQL Server, quản lý schema tự động bằng Flyway (`22` script migration `V1`–`V22` trong `backend/src/main/resources/db/migration/`).
+- **SMS OTP:** Backend sinh mã OTP 6 số, lưu mã băm **HMAC-SHA256**, giới hạn tần suất gửi/nhập sai, và gửi SMS thật qua **Android SMS Gateway (SMSGate)** (hỗ trợ cả **Local Server** cùng Wi-Fi/Hotspot và **Cloud Server**; ngoài ra có chế độ `dev-preview` nội bộ khi chưa gắn SIM).
+- **AI & Tìm ảnh món ăn:**
+  - Google Gemini API (`AI_API_KEY`) cho nhận diện nguyên liệu/thức ăn thừa từ ảnh tủ lạnh, tìm công thức AI và trợ lý bếp.
+  - Tự động tải & lưu cache ảnh món ăn tại `backend/uploads/recipes/` (mỗi món chỉ gọi 1 lần): ưu tiên **Serper.dev Google Images API** (`SERPER_API_KEY`), dự phòng **Wikipedia tiếng Việt** → **TheMealDB** → **Wikimedia Commons**, và thẻ minh họa SVG theo nhóm món khi chưa có ảnh thật.
 
-## Current project boundaries – please read
+---
 
-This is a **runnable MVP / project foundation**, not a production-ready implementation of every item in the 34-page specification.
+## Các nhóm chức năng chính
 
-- With no `API_BASE_URL`, Flutter runs in **Demo Mode** using sample data held in memory. Restarting the app resets the demo changes.
-- When `API_BASE_URL` is supplied, registration/login and fridge CRUD use the Spring Boot API. The SQL Server database must be running and the database must already exist.
-- Recipes, meal-plan suggestions, shopping interactions, cooking progress, community posts/reactions and notifications are currently local demo state. Their database/API modules still need to be added.
-- AI image recognition and AI chat are **not real yet**. The screen and API integration points exist; a provider adapter and API key are required. Never treat the example chat reply as medical/nutrition advice.
-- Forgot-password currently explains the SMTP dependency; no real reset email is sent.
-- Price/costs in seeded recipes and shopping items are sample values, not live market prices.
-- Android platform scaffolding is generated by `setup_android.bat` (Windows) or `setup_android.sh` (macOS/Linux) because this build environment did not contain the Flutter SDK.
+1. **Tài khoản & SMS OTP:** Đăng ký xác thực SMS OTP, đăng nhập/đăng xuất (token lưu băm SHA-256), quên & đặt lại mật khẩu qua SMS OTP, đổi mật khẩu, cập nhật hồ sơ, ảnh đại diện, theo dõi người dùng, xem dữ liệu cá nhân.
+2. **Công thức nấu ăn:** Danh sách, tìm kiếm theo tên/nguyên liệu, lọc loại món/độ khó, chi tiết nguyên liệu & định lượng, đánh giá, yêu thích, bộ sưu tập cá nhân, đăng công thức mới, tìm thêm công thức bằng AI.
+3. **Khẩu phần & cá nhân hóa:** Tự động tính lại định lượng & chi phí theo số người ăn, hồ sơ thành viên gia đình (trẻ em, người lớn tuổi, phụ nữ mang thai), lọc chế độ ăn & nguyên liệu dị ứng.
+4. **Tủ lạnh thông minh AI:** Chụp/chọn ảnh nguyên liệu & thức ăn thừa, AI nhận diện qua Gemini Vision, xác nhận trước khi lưu, theo dõi hạn sử dụng, tự trừ nguyên liệu sau khi nấu, gợi ý món ưu tiên đồ sắp hết hạn.
+5. **Thực đơn & đi chợ:** Lập thực đơn ngày/tuần theo ngân sách/thành viên/thời gian nấu, tạo danh sách đi chợ tự động trừ đồ đã có trong tủ, nhập giá thực tế và so sánh chênh lệch.
+6. **Hướng dẫn nấu từng bước:** Hiển thị từng bước kèm minh họa SVG theo thao tác nấu (ảnh thành phẩm ở bước cuối), đếm ngược hẹn giờ, mẹo nấu ăn, chế độ toàn màn hình.
+7. **Trợ lý AI nấu ăn:** Hỏi đáp theo ngữ cảnh tủ lạnh, ngân sách và sở thích gia đình.
+8. **Cộng đồng, thông báo & bảo mật:** Đăng bài/ảnh/phân loại bài (*Hỏi đáp & Giải cứu*...), thả nhiều cảm xúc, bình luận & trả lời, lưu/chia sẻ/ẩn/xóa bài, đổi quyền riêng tư, thử thách nấu ăn, hoạt động *Nấu cùng nhau*, nhật ký bếp, thông báo.
 
-## Requirements
+---
 
-- Flutter 3.44 or newer (Dart 3.12 or newer), because the selected image/SVG packages require this SDK range.
-- Android Studio + Android SDK for Android builds.
-- JDK 21.
-- Maven 3.6.3 or later.
-- SQL Server Developer/Express/Standard, or an available SQL Server instance.
+## Các endpoint SMS OTP & API chính
 
-## 1. Prepare the Android Flutter project (Windows)
+| Method | Endpoint | Mô tả |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Kiểm tra trạng thái Backend |
+| `POST` | `/api/auth/register/request-otp` | Gửi mã SMS OTP đăng ký tài khoản |
+| `POST` | `/api/auth/register/verify-otp` | Xác thực OTP và tạo tài khoản |
+| `POST` | `/api/auth/forgot-password/request-otp` | Gửi mã SMS OTP đặt lại mật khẩu |
+| `POST` | `/api/auth/forgot-password/reset` | Xác thực OTP và cập nhật mật khẩu mới |
+| `POST` | `/api/auth/login` | Đăng nhập, trả về Bearer token |
+| `POST` | `/api/auth/logout` | Thu hồi phiên đăng nhập |
+| `POST` | `/api/auth/change-password` | Đổi mật khẩu tài khoản hiện tại |
+| `GET` | `/api/recipes` | Danh sách & tìm kiếm công thức |
+| `POST` | `/api/ai/ingredients/recognize` | Nhận diện nguyên liệu từ ảnh (Gemini Vision) |
+| `POST` | `/api/ai/chat` | Trợ lý AI nấu ăn theo ngữ cảnh |
+| `GET` | `/api/community/posts` | Bảng tin cộng đồng |
 
-Open PowerShell or CMD and run:
+---
 
-```bat
-cd SmartCook\frontend
-setup_android.bat
-flutter pub get
-flutter doctor
-```
+## Hướng dẫn chạy nhanh (xem chi tiết tại [HUONGDANCHAY.md](HUONGDANCHAY.md))
 
-The helper creates the Android platform folder using your installed Flutter SDK and adds internet/camera permissions. This avoids guessing your local Flutter/Gradle versions.
-
-For macOS/Linux:
-
-```bash
-cd SmartCook/frontend
-./setup_android.sh
-flutter pub get
-flutter doctor
-```
-
-## 2. Create the SQL Server database
-
-Create an empty database named `SmartCook` in SSMS:
-
+### Bước 1: Tạo cơ sở dữ liệu SQL Server
+Tạo một database trống tên `SmartCook` trong SSMS:
 ```sql
 CREATE DATABASE SmartCook;
 GO
 ```
+Flyway sẽ tự động chạy toàn bộ migration `V1`–`V22` khi Backend khởi động.
 
-Flyway runs `backend/src/main/resources/db/migration/V1__tao_cau_truc_co_ban.sql` automatically at backend startup.
+### Bước 2: Cấu hình biến môi trường Backend
+Sao chép file mẫu `backend/.env.example` thành `backend/.env` và điền thông tin máy bạn *(file `backend/.env` đã được đưa vào `.gitignore`, không đẩy lên GitHub)*:
+- `DB_URL`, `DB_USER`, `DB_PASSWORD` (thông tin SQL Server).
+- `SMS_PROVIDER=android-gateway`, `SMS_GATEWAY_URL`, `SMS_GATEWAY_USERNAME`, `SMS_GATEWAY_PASSWORD` *(hoặc đặt `SMS_PROVIDER=dev-preview` và `SMS_DEV_PREVIEW=true` nếu muốn test nội bộ không cần SIM)*.
+- `AI_ENABLED=true`, `AI_API_KEY` *(Gemini API Key miễn phí tại Google AI Studio — tùy chọn)*.
+- `SERPER_API_KEY` *(tùy chọn, dùng để kéo ảnh món ăn tự động từ Google Images và lưu cache)*.
 
-## 3. Start the backend (Windows PowerShell)
-
-Set your own SQL Server connection values. Do not commit passwords or production credentials:
-
+### Bước 3: Chạy Backend
 ```powershell
-cd SmartCook\backend
-$env:DB_URL = "jdbc:sqlserver://localhost:1433;databaseName=SmartCook;encrypt=true;trustServerCertificate=true"
-$env:DB_USER = "sa"
-$env:DB_PASSWORD = "YOUR_SQL_SERVER_PASSWORD"
-mvn spring-boot:run
+cd backend
+.\run-local.bat
 ```
+Kiểm tra Backend đã chạy tại: `http://localhost:8081/api/health`
 
-Check the API:
-
-```text
-http://localhost:8080/api/health
-```
-
-The default database settings in `application.yml` are local placeholders only. Change them for your own SQL Server.
-
-## 4. Run the Flutter app
-
-### Flutter Web (Chrome / Edge — fast local testing)
-
+### Bước 4: Chạy ứng dụng Flutter
 ```powershell
-cd SmartCook\frontend
-flutter config --enable-web
+cd frontend
 flutter pub get
-flutter run -d chrome --web-port=5500 --dart-define=API_BASE_URL=http://localhost:8081
 ```
+- **Chạy trên Web (nhanh, nhẹ, có khung xem thử điện thoại):**
+  ```powershell
+  flutter run -d web-server --web-port=5500 --web-hostname=localhost --dart-define=API_BASE_URL=http://localhost:8081 --dart-define=PHONE_PREVIEW=true
+  ```
+- **Chạy trên máy ảo Android:**
+  ```powershell
+  flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8081
+  ```
+- **Chạy trên điện thoại Android thật qua cáp USB:**
+  Chạy `ket-noi-dien-thoai-usb.bat` ở thư mục gốc (tự động giữ `adb reverse tcp:8081 tcp:8081`), sau đó chạy/build với `--dart-define=API_BASE_URL=http://localhost:8081`.
+- *(Tùy chọn)* Nếu muốn đồng bộ lại ảnh món ăn cache vào `backend/uploads/recipes/` sau khi điền `SERPER_API_KEY`:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\tools\refresh-recipe-images.ps1 -Mode non-real
+  ```
 
-Or run `frontend\run-web.bat` (or `start-smartcook.bat web` / `start-smartcook.bat both` to test Web and Android in parallel). Backend defaults to port `8081` in local launcher scripts (`SERVER_PORT` in `backend/.env`).
+---
 
-### Android Emulator
-
-```powershell
-cd SmartCook\frontend
-flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8081
-```
-
-`10.0.2.2` is the Android Emulator host alias for the computer running the backend.
-
-### Physical Android phone
-
-1. Make sure the phone and computer are on the same Wi-Fi network.
-2. Find the computer's LAN IPv4 address using `ipconfig`.
-3. Run Flutter with your computer's address, for example:
-
-```powershell
-flutter run --dart-define=API_BASE_URL=http://192.168.1.10:8080
-```
-
-Replace the example IP with the actual IPv4 address of your computer. Allow port 8080 through the development firewall if needed.
-
-### Demo Mode (no backend)
-
-```powershell
-flutter run
-```
-
-On the login screen, a demo email/password are prefilled. Press **Đăng nhập** to explore the UI. Demo data is not persisted after process restart.
-
-## 5. Build an APK
-
-After Android platform setup and after `flutter pub get`:
-
-```powershell
-cd SmartCook\frontend
-flutter build apk --release --dart-define=API_BASE_URL=http://YOUR_SERVER_IP:8080
-```
-
-For an APK installed on a physical phone, `API_BASE_URL` must point to a backend address reachable by that phone. Do not ship a public app using unencrypted HTTP; configure HTTPS and remove `android:usesCleartextTraffic="true"` for production.
-
-## API endpoints present in this build
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | `/api/health` | Health check |
-| POST | `/api/auth/register` | Create account |
-| POST | `/api/auth/login` | Sign in and return bearer token |
-| POST | `/api/auth/logout` | Revoke current session |
-| GET | `/api/fridge/items` | List fridge items for the current account |
-| POST | `/api/fridge/items` | Create fridge item |
-| PATCH | `/api/fridge/items/{id}` | Update fridge item |
-| DELETE | `/api/fridge/items/{id}` | Delete fridge item |
-| POST | `/api/ai/ingredients/recognize` | Reserved integration endpoint; currently returns not-configured/not-implemented |
-| POST | `/api/ai/chat` | Reserved integration endpoint; currently returns not-configured/not-implemented |
-
-## Recommended next implementation phases
-
-1. Persist recipe catalog, categories, search, ratings, collections and recipe images.
-2. Persist meal plans, member profiles, dietary preferences and allergy filters.
-3. Persist shopping lists, prices, actual costs and purchase history.
-4. Complete cooking completion and safe ingredient stock deduction with user confirmation.
-5. Add real AI provider adapter for image recognition and cooking chat.
-6. Add community post/media/comment/reaction/follow/report APIs and notifications.
-7. Add password reset email, refresh-token/session management, rate limiting, privacy controls, automated tests and release hardening.
-
-## Folder layout
+## Cấu trúc thư mục
 
 ```text
-SmartCook/
-├── frontend/
-│   ├── lib/core/             # Theme and color tokens
-│   ├── lib/models/           # UI domain models
-│   ├── lib/services/         # REST API client
-│   ├── lib/state/            # App state and demo data
-│   ├── lib/widgets/          # Custom SVG icon + shared components
-│   ├── lib/screens/          # App screens
-│   ├── assets/images/        # Food photography
-│   ├── assets/icons/         # Custom SVG sources
-│   ├── assets/references/    # Screen references from the Word document
-│   └── setup_android.*       # Android platform generator
-├── backend/
-│   ├── src/main/java/        # Spring Boot REST API
-│   └── src/main/resources/   # application.yml + Flyway SQL
-└── docs/source/              # Original and expanded Word specifications
+LTDD_N7/
+├── frontend/                  # Mã nguồn Flutter / Dart
+│   ├── lib/                   # core, models, services, state, widgets, screens
+│   ├── android/               # Cấu hình Android Native (Kotlin MainActivity, Gradle, Manifest)
+│   ├── web/                   # Cấu hình chạy Flutter Web
+│   ├── assets/                # Ảnh món ăn, nguyên liệu, icon SVG, font chữ
+│   ├── test/                  # Unit & widget test Flutter
+│   └── pubspec.yaml           # Khai báo thư viện & tài nguyên
+├── backend/                   # Mã nguồn Java 21 / Spring Boot 3.5.16
+│   ├── src/main/java/         # auth (+ sms/), recipe/, fridge/, shopping/, community/, engagement/, personalization/, common/...
+│   ├── src/main/resources/    # application.yml & Flyway SQL (V1–V22)
+│   ├── src/test/java/         # Unit & controller test Backend
+│   ├── .env.example           # File mẫu biến môi trường
+│   ├── pom.xml                # Cấu hình Maven
+│   └── run-local.bat          # Script chạy Backend cục bộ
+├── docs/                      # Tài liệu đặc tả & hướng dẫn SMS Gateway (và nơi đặt slide)
+├── tools/                     # Script hỗ trợ đồng bộ ảnh món ăn
+├── HUONGDANCHAY.md            # Hướng dẫn cài đặt & chạy từ A → Z
+├── HUONGDANSMS.md             # Giải thích chi tiết quy trình SMS OTP & thư viện pub.dev
+└── ket-noi-dien-thoai-usb.bat # Tự động nối cổng adb reverse cho điện thoại thật
 ```
