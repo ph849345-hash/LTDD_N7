@@ -58,6 +58,24 @@ class SmartCookMotionScope extends InheritedWidget {
     );
   }
 
+  /// Đọc cấu hình chuyển động mà KHÔNG đăng ký phụ thuộc InheritedElement
+  /// (an toàn tuyệt đối khi gọi bên trong callback `onPressed` / `onTap`).
+  static SmartCookMotionData read(BuildContext context) {
+    final scope = context.getInheritedWidgetOfExactType<SmartCookMotionScope>();
+    final mqWidget = context.getElementForInheritedWidgetOfExactType<MediaQuery>()?.widget;
+    final sysDisable = mqWidget is MediaQuery ? mqWidget.data.disableAnimations : false;
+    if (scope != null) {
+      return SmartCookMotionData(
+        userEnabled: scope.data.userEnabled,
+        systemDisableAnimations: sysDisable || scope.data.systemDisableAnimations,
+      );
+    }
+    return SmartCookMotionData(
+      userEnabled: true,
+      systemDisableAnimations: sysDisable,
+    );
+  }
+
   @override
   bool updateShouldNotify(SmartCookMotionScope oldWidget) => data != oldWidget.data;
 }
@@ -144,7 +162,7 @@ class _SmartCookRevealState extends State<SmartCookReveal>
 
 /// Điều hướng trang tôn trọng cài đặt bật/tắt hiệu ứng chuyển động.
 Route<T> smartCookPageRoute<T>(BuildContext context, Widget page) {
-  final motion = SmartCookMotionScope.of(context);
+  final motion = SmartCookMotionScope.read(context);
   if (!motion.enabled) {
     return PageRouteBuilder<T>(
       pageBuilder: (_, __, ___) => page,

@@ -89,6 +89,44 @@ class ApiService {
     );
   }
 
+  Future<Map<String, dynamic>> requestForgotPasswordOtp(String identifier) async {
+    return _postAuthJson(
+      '/api/auth/forgot-password/request-otp',
+      {'identifier': identifier.trim()},
+      fallbackError: 'Không thể gửi mã OTP khôi phục mật khẩu.',
+    );
+  }
+
+  Future<Map<String, dynamic>> resetPasswordWithOtp({
+    required String identifier,
+    required String otp,
+    required String newPassword,
+  }) async {
+    return _postAuthJson(
+      '/api/auth/forgot-password/reset',
+      {
+        'identifier': identifier.trim(),
+        'otp': otp.trim(),
+        'newPassword': newPassword,
+      },
+      fallbackError: 'Không thể đặt lại mật khẩu.',
+    );
+  }
+
+  Future<Map<String, dynamic>> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    return _postAuthJson(
+      '/api/auth/change-password',
+      {
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
+      },
+      fallbackError: 'Không thể đổi mật khẩu.',
+    );
+  }
+
   Future<Map<String, dynamic>> _postAuthJson(
     String path,
     Map<String, dynamic> payload, {
@@ -152,50 +190,345 @@ class ApiService {
   }
 
   // Recipes
-  Future<List<dynamic>> getRecipes({String? search, String? category}) async {
+  Future<List<dynamic>> getRecipes({
+    String? search,
+    String? category,
+    String? ingredient,
+    String? difficulty,
+    String? audience,
+    String? diet,
+    String? exclude,
+    bool familyFit = false,
+    bool favoritesOnly = false,
+  }) async {
     final query = <String, String>{};
-    if (search != null && search.isNotEmpty) query['search'] = search;
+    if (search != null && search.trim().isNotEmpty) query['search'] = search.trim();
     if (category != null && category.isNotEmpty && category != 'Tất cả') query['category'] = category;
+    if (ingredient != null && ingredient.trim().isNotEmpty) query['ingredient'] = ingredient.trim();
+    if (difficulty != null && difficulty.isNotEmpty && difficulty != 'Tất cả') query['difficulty'] = difficulty;
+    if (audience != null && audience.trim().isNotEmpty && audience != 'Tất cả') query['audience'] = audience.trim();
+    if (diet != null && diet.trim().isNotEmpty && diet != 'Tất cả') query['diet'] = diet.trim();
+    if (exclude != null && exclude.trim().isNotEmpty) query['exclude'] = exclude.trim();
+    if (familyFit) query['familyFit'] = 'true';
+    if (favoritesOnly) query['favoritesOnly'] = 'true';
 
     final uri = Uri.parse('$baseUrl/api/recipes').replace(queryParameters: query.isEmpty ? null : query);
-    final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được danh sách công thức.');
     return (body['recipes'] as List<dynamic>? ?? []);
   }
 
+  // Personalization & Family Profiles
+  Future<Map<String, dynamic>> getPersonalizationOverview() async {
+    final response = await _client
+        .get(Uri.parse('$baseUrl/api/personalization'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không tải được hồ sơ cá nhân hóa.');
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> updateDietaryPreferences(Map<String, dynamic> payload) async {
+    final response = await _client
+        .put(
+          Uri.parse('$baseUrl/api/personalization/preferences'),
+          headers: _headers,
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể lưu sở thích ăn uống.');
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> createFamilyMember(Map<String, dynamic> payload) async {
+    final response = await _client
+        .post(
+          Uri.parse('$baseUrl/api/personalization/members'),
+          headers: _headers,
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể thêm hồ sơ thành viên.');
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> updateFamilyMember(String id, Map<String, dynamic> payload) async {
+    final response = await _client
+        .patch(
+          Uri.parse('$baseUrl/api/personalization/members/$id'),
+          headers: _headers,
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể cập nhật hồ sơ thành viên.');
+    }
+    return body;
+  }
+
+  Future<void> deleteFamilyMember(String id) async {
+    final response = await _client
+        .delete(Uri.parse('$baseUrl/api/personalization/members/$id'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode >= 400) {
+      throw Exception(_decode(response)['message'] ?? 'Không thể xóa hồ sơ thành viên.');
+    }
+  }
+
+  Future<Map<String, dynamic>> aiSearchRecipes({
+    required String query,
+    String? category,
+    String? difficulty,
+    String? ingredient,
+    String? audience,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$baseUrl/api/recipes/ai-search'),
+          headers: _headers,
+          body: jsonEncode({
+            'query': query.trim(),
+            if (category != null && category != 'Tất cả') 'category': category,
+            if (difficulty != null && difficulty != 'Tất cả') 'difficulty': difficulty,
+            if (ingredient != null && ingredient.trim().isNotEmpty) 'ingredient': ingredient.trim(),
+            if (audience != null && audience.trim().isNotEmpty) 'audience': audience.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'AI chưa thể tạo thêm công thức lúc này.');
+    }
+    return body;
+  }
+
   Future<bool> toggleFavoriteRecipe(String id) async {
-    final response = await http.post(Uri.parse('$baseUrl/api/recipes/$id/favorite'), headers: _headers).timeout(const Duration(seconds: 10));
+    final response = await _client.post(Uri.parse('$baseUrl/api/recipes/$id/favorite'), headers: _headers).timeout(const Duration(seconds: 10));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể lưu món.');
     return body['saved'] == true;
   }
 
+  Future<Map<String, dynamic>> getRecipeReviews(String recipeId) async {
+    final response = await _client
+        .get(Uri.parse('$baseUrl/api/recipes/$recipeId/reviews'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không tải được đánh giá món ăn.');
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> submitRecipeReview(
+    String recipeId, {
+    required int rating,
+    required String comment,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$baseUrl/api/recipes/$recipeId/reviews'),
+          headers: _headers,
+          body: jsonEncode({'rating': rating, 'comment': comment}),
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể gửi đánh giá món ăn.');
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> deleteRecipeReview(String recipeId, String reviewId) async {
+    final response = await _client
+        .delete(Uri.parse('$baseUrl/api/recipes/$recipeId/reviews/$reviewId'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể xóa đánh giá.');
+    }
+    return body;
+  }
+
+  Future<List<dynamic>> getRecipeCollections() async {
+    final response = await _client
+        .get(Uri.parse('$baseUrl/api/recipes/collections'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không tải được bộ sưu tập cá nhân.');
+    }
+    return (body['collections'] as List<dynamic>? ?? []);
+  }
+
+  Future<Map<String, dynamic>> createRecipeCollection({
+    required String name,
+    String? description,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$baseUrl/api/recipes/collections'),
+          headers: _headers,
+          body: jsonEncode({
+            'name': name,
+            if (description != null) 'description': description,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể tạo bộ sưu tập.');
+    }
+    return (body['collection'] as Map<String, dynamic>? ?? body);
+  }
+
+  Future<void> deleteRecipeCollection(String collectionId) async {
+    final response = await _client
+        .delete(Uri.parse('$baseUrl/api/recipes/collections/$collectionId'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode >= 400) {
+      throw Exception(_decode(response)['message'] ?? 'Không thể xóa bộ sưu tập.');
+    }
+  }
+
+  Future<Map<String, dynamic>> toggleRecipeInCollection(String collectionId, String recipeId) async {
+    final response = await _client
+        .post(
+          Uri.parse('$baseUrl/api/recipes/collections/$collectionId/recipes/$recipeId'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể cập nhật bộ sưu tập.');
+    }
+    return body;
+  }
+
+  Future<List<dynamic>> getUserRecipes(String userId, {String privacy = 'all'}) async {
+    final uri = Uri.parse('$baseUrl/api/recipes/user/$userId').replace(
+      queryParameters: {'privacy': privacy},
+    );
+    final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không tải được công thức đã đăng.');
+    }
+    return (body['recipes'] as List<dynamic>? ?? []);
+  }
+
+  Future<Map<String, dynamic>> createRecipe(Map<String, dynamic> payload) async {
+    final response = await _client
+        .post(
+          Uri.parse('$baseUrl/api/recipes'),
+          headers: _headers,
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 20));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể đăng công thức.');
+    }
+    return (body['recipe'] as Map<String, dynamic>? ?? body);
+  }
+
+  Future<void> deleteRecipe(String id) async {
+    final response = await _client
+        .delete(Uri.parse('$baseUrl/api/recipes/$id'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode >= 400) {
+      throw Exception(_decode(response)['message'] ?? 'Không thể xóa công thức.');
+    }
+  }
+
   // Fridge
   Future<List<dynamic>> getFridgeItems() async {
-    final response = await http.get(Uri.parse('$baseUrl/api/fridge/items'), headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(Uri.parse('$baseUrl/api/fridge/items'), headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được tủ lạnh.');
     return (body['items'] as List<dynamic>? ?? []);
   }
 
   Future<Map<String, dynamic>> addFridgeItem(Map<String, dynamic> item) async {
-    final response = await http.post(Uri.parse('$baseUrl/api/fridge/items'), headers: _headers, body: jsonEncode(item)).timeout(const Duration(seconds: 15));
+    final response = await _client.post(Uri.parse('$baseUrl/api/fridge/items'), headers: _headers, body: jsonEncode(item)).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể lưu nguyên liệu.');
     return (body['item'] as Map<String, dynamic>? ?? body);
   }
 
   Future<Map<String, dynamic>> updateFridgeItem(String id, Map<String, dynamic> item) async {
-    final response = await http.patch(Uri.parse('$baseUrl/api/fridge/items/$id'), headers: _headers, body: jsonEncode(item)).timeout(const Duration(seconds: 15));
+    final response = await _client.patch(Uri.parse('$baseUrl/api/fridge/items/$id'), headers: _headers, body: jsonEncode(item)).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể cập nhật nguyên liệu.');
     return (body['item'] as Map<String, dynamic>? ?? body);
   }
 
   Future<void> deleteFridgeItem(String id) async {
-    final response = await http.delete(Uri.parse('$baseUrl/api/fridge/items/$id'), headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.delete(Uri.parse('$baseUrl/api/fridge/items/$id'), headers: _headers).timeout(const Duration(seconds: 15));
     if (response.statusCode >= 400) throw Exception(_decode(response)['message'] ?? 'Không thể xóa nguyên liệu.');
+  }
+
+  Future<Map<String, dynamic>> getFridgeAlerts() async {
+    final response = await _client.get(Uri.parse('$baseUrl/api/fridge/items/alerts'), headers: _headers).timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được cảnh báo hạn sử dụng.');
+    return body;
+  }
+
+  Future<Map<String, dynamic>> consumeFridgeIngredients({
+    String? recipeId,
+    int? servings,
+    List<Map<String, dynamic>>? ingredients,
+  }) async {
+    final payload = <String, dynamic>{
+      if (recipeId != null && recipeId.isNotEmpty) 'recipeId': recipeId,
+      if (servings != null && servings > 0) 'servings': servings,
+      if (ingredients != null && ingredients.isNotEmpty) 'ingredients': ingredients,
+    };
+    final response = await _client.post(
+      Uri.parse('$baseUrl/api/fridge/items/consume'),
+      headers: _headers,
+      body: jsonEncode(payload),
+    ).timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể trừ nguyên liệu sau khi nấu.');
+    return body;
+  }
+
+  Future<Map<String, dynamic>> getFridgeRecipeSuggestions({
+    bool prioritizeExpiring = true,
+    bool includeLeftoverAi = false,
+  }) async {
+    final uri = Uri.parse('$baseUrl/api/fridge/items/suggestions').replace(
+      queryParameters: {
+        'prioritizeExpiring': '$prioritizeExpiring',
+        'includeLeftoverAi': '$includeLeftoverAi',
+      },
+    );
+    final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 25));
+    final body = _decode(response);
+    if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được gợi ý món ăn.');
+    return body;
+  }
+
+  Future<Map<String, dynamic>> generateLeftoverDishIdeas() async {
+    final response = await _client.post(
+      Uri.parse('$baseUrl/api/fridge/items/leftover-ideas'),
+      headers: _headers,
+    ).timeout(const Duration(seconds: 35));
+    final body = _decode(response);
+    if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể tạo gợi ý món tận dụng đồ dư.');
+    return body;
   }
 
   // Shopping
@@ -206,11 +539,23 @@ class ApiService {
     return (body['items'] as List<dynamic>? ?? []);
   }
 
-  Future<Map<String, dynamic>> addShoppingItem(String name, double amount, String unit, int price) async {
-    final response = await http.post(
+  Future<Map<String, dynamic>> addShoppingItem(
+    String name,
+    double amount,
+    String unit,
+    int price, {
+    String? sourceNote,
+  }) async {
+    final response = await _client.post(
       Uri.parse('$baseUrl/api/shopping/items'),
       headers: _headers,
-      body: jsonEncode({'name': name, 'amount': amount, 'unit': unit, 'price': price}),
+      body: jsonEncode({
+        'name': name,
+        'amount': amount,
+        'unit': unit,
+        'price': price,
+        if (sourceNote != null && sourceNote.trim().isNotEmpty) 'sourceNote': sourceNote.trim(),
+      }),
     ).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể thêm món hàng.');
@@ -218,13 +563,60 @@ class ApiService {
   }
 
   Future<void> toggleShoppingItem(String id) async {
-    final response = await http.patch(Uri.parse('$baseUrl/api/shopping/items/$id/toggle'), headers: _headers).timeout(const Duration(seconds: 10));
+    final response = await _client.patch(Uri.parse('$baseUrl/api/shopping/items/$id/toggle'), headers: _headers).timeout(const Duration(seconds: 10));
     if (response.statusCode >= 400) throw Exception(_decode(response)['message'] ?? 'Không thể cập nhật.');
   }
 
+  Future<Map<String, dynamic>> updateShoppingItemPrice(String id, int? actualPrice) async {
+    final response = await _client
+        .patch(
+          Uri.parse('$baseUrl/api/shopping/items/$id/price'),
+          headers: _headers,
+          body: jsonEncode({'actualPrice': actualPrice}),
+        )
+        .timeout(const Duration(seconds: 10));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể cập nhật giá thực tế.');
+    }
+    return (body['item'] as Map<String, dynamic>? ?? body);
+  }
+
+  Future<Map<String, dynamic>> updateShoppingItem(
+    String id, {
+    String? name,
+    int? price,
+    int? actualPrice,
+  }) async {
+    final response = await _client
+        .patch(
+          Uri.parse('$baseUrl/api/shopping/items/$id'),
+          headers: _headers,
+          body: jsonEncode({
+            if (name != null) 'name': name,
+            if (price != null) 'price': price,
+            if (actualPrice != null) 'actualPrice': actualPrice,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể cập nhật món đi chợ.');
+    }
+    return (body['item'] as Map<String, dynamic>? ?? body);
+  }
+
   Future<void> deleteShoppingItem(String id) async {
-    final response = await http.delete(Uri.parse('$baseUrl/api/shopping/items/$id'), headers: _headers).timeout(const Duration(seconds: 10));
+    final response = await _client.delete(Uri.parse('$baseUrl/api/shopping/items/$id'), headers: _headers).timeout(const Duration(seconds: 10));
     if (response.statusCode >= 400) throw Exception(_decode(response)['message'] ?? 'Không thể xóa.');
+  }
+
+  Future<void> clearShoppingItems({bool boughtOnly = false}) async {
+    final uri = Uri.parse('$baseUrl/api/shopping/items').replace(
+      queryParameters: {'boughtOnly': '$boughtOnly'},
+    );
+    final response = await _client.delete(uri, headers: _headers).timeout(const Duration(seconds: 12));
+    if (response.statusCode >= 400) throw Exception(_decode(response)['message'] ?? 'Không thể dọn danh sách đi chợ.');
   }
 
   Future<int> addBoughtToFridge() async {
@@ -239,7 +631,7 @@ class ApiService {
     final uri = Uri.parse('$baseUrl/api/community/posts').replace(
       queryParameters: {'page': '$page', 'size': '$size'},
     );
-    final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được bảng tin cộng đồng.');
     return body;
@@ -259,7 +651,7 @@ class ApiService {
     final uri = Uri.parse('$baseUrl/api/community/users/$userId/posts').replace(
       queryParameters: {'page': '$page', 'size': '$size', 'privacy': privacy},
     );
-    final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được bài viết.');
     return body;
@@ -294,7 +686,7 @@ class ApiService {
     List<String>? imageUrls,
     String? privacy,
   }) async {
-    final response = await http.post(
+    final response = await _client.post(
       Uri.parse('$baseUrl/api/community/posts'),
       headers: _headers,
       body: jsonEncode({
@@ -311,7 +703,7 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> updateCommunityPost(String id, Map<String, dynamic> payload) async {
-    final response = await http.patch(
+    final response = await _client.patch(
       Uri.parse('$baseUrl/api/community/posts/$id'),
       headers: _headers,
       body: jsonEncode(payload),
@@ -322,23 +714,54 @@ class ApiService {
   }
 
   Future<void> deleteCommunityPost(String id) async {
-    final response = await http.delete(
+    final response = await _client.delete(
       Uri.parse('$baseUrl/api/community/posts/$id'),
       headers: _headers,
     ).timeout(const Duration(seconds: 15));
     if (response.statusCode >= 400) throw Exception(_decode(response)['message'] ?? 'Không thể xóa bài viết.');
   }
 
-  Future<Map<String, dynamic>> likeCommunityPostResult(String id) async {
-    final response = await http.post(Uri.parse('$baseUrl/api/community/posts/$id/like'), headers: _headers).timeout(const Duration(seconds: 10));
+  Future<Map<String, dynamic>> reactToCommunityPost(String id, {String? reaction}) async {
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/api/community/posts/$id/like'),
+          headers: _headers,
+          body: reaction != null ? jsonEncode({'reaction': reaction}) : null,
+        )
+        .timeout(const Duration(seconds: 10));
     final body = _decode(response);
-    if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể thả tim.');
+    if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể thả cảm xúc.');
     return body;
   }
+
+  Future<Map<String, dynamic>> likeCommunityPostResult(String id) =>
+      reactToCommunityPost(id);
 
   Future<int> likeCommunityPost(String id) async {
     final body = await likeCommunityPostResult(id);
     return (body['likes'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<List<dynamic>> getBookmarkedPosts() async {
+    final response = await http
+        .get(Uri.parse('$baseUrl/api/community/bookmarks'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không tải được bài viết đã lưu.');
+    }
+    return (body['posts'] as List<dynamic>? ?? []);
+  }
+
+  Future<Map<String, dynamic>> toggleBookmarkCommunityPost(String id) async {
+    final response = await http
+        .post(Uri.parse('$baseUrl/api/community/posts/$id/bookmark'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    final body = _decode(response);
+    if (response.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không thể cập nhật trạng thái lưu bài viết.');
+    }
+    return body;
   }
 
   Future<List<dynamic>> getPostComments(String id) async {
@@ -348,11 +771,19 @@ class ApiService {
     return (body['comments'] as List<dynamic>? ?? []);
   }
 
-  Future<Map<String, dynamic>> addPostComment(String id, String content) async {
+  Future<Map<String, dynamic>> addPostComment(
+    String id,
+    String content, {
+    String? parentId,
+  }) async {
+    final payload = <String, dynamic>{
+      'content': content,
+      if (parentId != null && parentId.isNotEmpty) 'parentId': parentId,
+    };
     final response = await http.post(
       Uri.parse('$baseUrl/api/community/posts/$id/comments'),
       headers: _headers,
-      body: jsonEncode({'content': content}),
+      body: jsonEncode(payload),
     ).timeout(const Duration(seconds: 10));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không gửi được bình luận.');
@@ -361,14 +792,14 @@ class ApiService {
 
   // Profile & Social
   Future<Map<String, dynamic>> getMyProfile() async {
-    final response = await http.get(Uri.parse('$baseUrl/api/profile'), headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(Uri.parse('$baseUrl/api/profile'), headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được hồ sơ cá nhân.');
     return (body['profile'] as Map<String, dynamic>? ?? body);
   }
 
   Future<Map<String, dynamic>> updateProfile(Map<String, dynamic> payload) async {
-    final response = await http.put(
+    final response = await _client.put(
       Uri.parse('$baseUrl/api/profile'),
       headers: _headers,
       body: jsonEncode(payload),
@@ -379,7 +810,7 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> renameDisplayName(String fullName) async {
-    final response = await http.post(
+    final response = await _client.post(
       Uri.parse('$baseUrl/api/profile/rename'),
       headers: _headers,
       body: jsonEncode({'fullName': fullName}),
@@ -392,7 +823,7 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> getUserProfile(String userId) async {
-    final response = await http.get(Uri.parse('$baseUrl/api/users/$userId'), headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(Uri.parse('$baseUrl/api/users/$userId'), headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tìm thấy hồ sơ người dùng.');
     return (body['profile'] as Map<String, dynamic>? ?? body);
@@ -400,7 +831,7 @@ class ApiService {
 
   Future<List<dynamic>> getNewestUsers({int limit = 20}) async {
     final uri = Uri.parse('$baseUrl/api/users/new').replace(queryParameters: {'limit': '$limit'});
-    final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được danh sách người dùng mới.');
     return (body['users'] as List<dynamic>? ?? []);
@@ -408,7 +839,7 @@ class ApiService {
 
   Future<List<dynamic>> getSuggestedUsers({int limit = 20}) async {
     final uri = Uri.parse('$baseUrl/api/users/suggestions').replace(queryParameters: {'limit': '$limit'});
-    final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được gợi ý kết nối.');
     return (body['users'] as List<dynamic>? ?? []);
@@ -416,7 +847,7 @@ class ApiService {
 
   Future<List<dynamic>> searchUsers(String q, {int limit = 25}) async {
     final uri = Uri.parse('$baseUrl/api/users/search').replace(queryParameters: {'q': q, 'limit': '$limit'});
-    final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Lỗi tìm kiếm người dùng.');
     return (body['users'] as List<dynamic>? ?? []);
@@ -452,14 +883,14 @@ class ApiService {
 
   // Stories (Tin 24 giờ)
   Future<List<dynamic>> getStories() async {
-    final response = await http.get(Uri.parse('$baseUrl/api/stories'), headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(Uri.parse('$baseUrl/api/stories'), headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được Tin.');
     return (body['stories'] as List<dynamic>? ?? []);
   }
 
   Future<List<dynamic>> getUserStories(String userId) async {
-    final response = await http.get(Uri.parse('$baseUrl/api/stories/user/$userId'), headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(Uri.parse('$baseUrl/api/stories/user/$userId'), headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được Tin của người dùng.');
     return (body['stories'] as List<dynamic>? ?? []);
@@ -472,7 +903,7 @@ class ApiService {
     String? backgroundColor,
     String privacy = 'public',
   }) async {
-    final response = await http.post(
+    final response = await _client.post(
       Uri.parse('$baseUrl/api/stories'),
       headers: _headers,
       body: jsonEncode({
@@ -491,25 +922,46 @@ class ApiService {
   Future<void> markStoryViewed(String storyId) async {
     if (!isConfigured || accessToken == null) return;
     try {
-      await http.post(Uri.parse('$baseUrl/api/stories/$storyId/view'), headers: _headers).timeout(const Duration(seconds: 8));
+      await _client.post(Uri.parse('$baseUrl/api/stories/$storyId/view'), headers: _headers).timeout(const Duration(seconds: 8));
     } catch (_) {}
   }
 
   Future<void> deleteStory(String storyId) async {
-    final response = await http.delete(Uri.parse('$baseUrl/api/stories/$storyId'), headers: _headers).timeout(const Duration(seconds: 10));
+    final response = await _client.delete(Uri.parse('$baseUrl/api/stories/$storyId'), headers: _headers).timeout(const Duration(seconds: 10));
     if (response.statusCode >= 400) throw Exception(_decode(response)['message'] ?? 'Không thể xóa Tin.');
   }
 
   // Notifications
   Future<List<dynamic>> getNotifications() async {
-    final response = await http.get(Uri.parse('$baseUrl/api/notifications'), headers: _headers).timeout(const Duration(seconds: 15));
+    final response = await _client.get(Uri.parse('$baseUrl/api/notifications'), headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được thông báo.');
     return (body['notifications'] as List<dynamic>? ?? []);
   }
 
   Future<void> markNotificationRead(String id) async {
-    await http.patch(Uri.parse('$baseUrl/api/notifications/$id/read'), headers: _headers).timeout(const Duration(seconds: 8));
+    await _client.patch(Uri.parse('$baseUrl/api/notifications/$id/read'), headers: _headers).timeout(const Duration(seconds: 8));
+  }
+
+  Future<void> createNotificationReminder({
+    required String title,
+    required String content,
+    String type = 'meal_plan',
+  }) async {
+    if (!isConfigured) return;
+    try {
+      await _client
+          .post(
+            Uri.parse('$baseUrl/api/notifications/reminders'),
+            headers: _headers,
+            body: jsonEncode({
+              'title': title,
+              'content': content,
+              'type': type,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {}
   }
 
   // AI
@@ -562,11 +1014,17 @@ class ApiService {
     }
   }
 
-  Future<Map<String, dynamic>> chatWithAi(String message) async {
-    final response = await http.post(
+  Future<Map<String, dynamic>> chatWithAi(
+    String message, {
+    Map<String, dynamic>? context,
+  }) async {
+    final response = await _client.post(
       Uri.parse('$baseUrl/api/ai/chat'),
       headers: _headers,
-      body: jsonEncode({'message': message}),
+      body: jsonEncode({
+        'message': message,
+        if (context != null) 'context': context,
+      }),
     ).timeout(const Duration(seconds: 30));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Trợ lý AI đang bận.');

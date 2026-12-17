@@ -8,30 +8,191 @@ class SmartCookAssetResolver {
       return rawUrl;
     }
     final n = name.toLowerCase();
-    if (n.contains('cá hồi')) return 'assets/images/recipes/ca_hoi_sot_mat_ong.jpg';
-    if (n.contains('bún gà')) return 'assets/images/recipes/bun_ga_tron.jpg';
-    if (n.contains('canh bí')) return 'assets/images/recipes/canh_bi_nau_tom.jpg';
-    if (n.contains('salad')) return 'assets/images/recipes/salad_bo_trung.jpg';
-    if (n.contains('cơm chiên')) return 'assets/images/recipes/com_chien.jpg';
+    if (n.contains('cần ô') || n.contains('tần ô') || n.contains('cải cúc')) {
+      if (n.contains('cá')) return 'assets/images/recipes/real_canh_can_o_ca.jpg';
+      if (n.contains('chay') || n.contains('đậu hũ')) return 'assets/images/recipes/real_canh_can_o_chay.jpg';
+      return 'assets/images/recipes/real_canh_can_o.jpg';
+    }
+    if (n.contains('bún đậu') && n.contains('chay')) {
+      return 'assets/images/recipes/real_bun_dau_chay.jpg';
+    }
+    if (n.contains('bún đậu')) return 'assets/images/recipes/real_bun_dau.jpg';
+    if (n.contains('bánh mì thịt nướng')) return 'assets/images/recipes/ca_tim_nuong.jpg';
+    if (n.contains('bánh mì')) return 'assets/images/recipes/banh_mi.jpg';
+    if (n.contains('bánh cuốn')) return 'assets/images/recipes/banh_cuon.jpg';
+    if (n.contains('bánh xèo')) return 'assets/images/recipes/banh_xeo.jpg';
+    if (n.contains('bánh canh')) return 'assets/images/recipes/banh_canh.jpg';
+    if (n.contains('cá hồi')) return 'assets/images/recipes/real_ca_hoi_sot_mat_ong.jpg';
+    if (n.contains('bún gà')) return 'assets/images/recipes/real_bun_ga_tron.jpg';
+    if (n.contains('bún chả') || n.contains('bún thịt nướng')) return 'assets/images/recipes/bun_cha.jpg';
+    if (n.contains('bún riêu')) return 'assets/images/recipes/bun_rieu.jpg';
+    if (n.contains('bún bò')) return 'assets/images/recipes/real_bun_bo.jpg';
+    if (n.contains('phở gà')) return 'assets/images/recipes/pho_ga.jpg';
     if (n.contains('phở')) return 'assets/images/recipes/pho_bo.jpg';
-    if (n.contains('bún bò')) return 'assets/images/recipes/bun_bo.jpg';
-    if (n.contains('gà chiên')) return 'assets/images/recipes/ga_chien.jpg';
+    if (n.contains('hủ tiếu')) return 'assets/images/recipes/hu_tieu.jpg';
+    if (n.contains('mì quảng')) return 'assets/images/recipes/mi_quang.jpg';
+    if (n.contains('mì ý') || n.contains('mì cay') || n.contains('mì trộn') || n.contains('mì xào')) {
+      return 'assets/images/recipes/mi_y.jpg';
+    }
+    if (n.contains('cơm tấm')) return 'assets/images/recipes/com_tam.jpg';
+    if (n.contains('cơm gà nướng')) return 'assets/images/recipes/real_com_ga_nuong.jpg';
+    if (n.contains('cơm gà')) return 'assets/images/recipes/com_ga_hoi_an.jpg';
+    if (n.contains('cơm chiên') || n.contains('cơm trộn')) return 'assets/images/recipes/com_chien.jpg';
+    if (n.contains('gỏi cuốn') || n.contains('nem cuốn')) return 'assets/images/recipes/goi_cuon.jpg';
+    if (n.contains('súp nấm')) return 'assets/images/recipes/real_sup_nam.jpg';
+    if (n.contains('cải xanh')) return 'assets/images/recipes/real_cai_xanh_xao.jpg';
+    if (n.contains('lẩu')) return 'assets/images/recipes/lau_thai.jpg';
+    if (n.contains('canh chua')) return 'assets/images/recipes/canh_chua.jpg';
+    if (n.contains('canh bí xanh')) return 'assets/images/recipes/real_canh_bi_xanh.jpg';
+    if (n.contains('canh bí đỏ') && n.contains('tôm')) {
+      return 'assets/images/recipes/canh_bi_nau_tom.jpg';
+    }
+    if (n.contains('cháo gà')) return 'assets/images/recipes/chao_ga.jpg';
+    if (n.contains('salad bơ')) return 'assets/images/recipes/salad_bo_trung.jpg';
+    if (n.contains('gà nướng sa tế')) return 'assets/images/recipes/ga_nuong_sa_te.jpg';
+    if (n.contains('gà hấp gừng')) return 'assets/images/recipes/ga_hap_gung.jpg';
+    if (n.contains('gà chiên') || n.contains('gà rán')) {
+      return 'assets/images/recipes/ga_chien.jpg';
+    }
     if (n.contains('cá kho')) return 'assets/images/recipes/ca_kho.jpg';
-    if (n.contains('mì ý')) return 'assets/images/recipes/mi_y.jpg';
-    return 'assets/images/recipes/${_slug(name)}.jpg';
+    if (n.contains('sườn') && n.contains('chua ngọt')) {
+      return 'assets/images/recipes/suon_xao_chua_ngot.jpg';
+    }
+    if (n.contains('thịt kho') || n.contains('kho tàu')) return 'assets/images/recipes/thit_kho.jpg';
+    if (n.contains('bò lúc lắc')) return 'assets/images/recipes/bo_luc_lac.jpg';
+    if (n.contains('đậu hũ') || n.contains('đậu phụ')) {
+      if (n.contains('sốt cà') && !n.contains('canh')) {
+        return 'assets/images/recipes/dau_phu_sot_ca.jpg';
+      }
+      if (n.contains('chiên')) return 'assets/images/recipes/dau_hu_chien.jpg';
+    }
+    if (n.contains('trứng chiên')) return 'assets/images/recipes/trung_chien.jpg';
+    if (n.contains('rau muống') && n.contains('xào')) return 'assets/images/recipes/rau_muong_xao.jpg';
+    if (n.contains('bắp xào') || n.contains('ngô xào')) return 'assets/images/recipes/bap_xao_bo.jpg';
+    if (n.contains('chè ba màu')) return 'assets/images/recipes/che_ba_mau.jpg';
+    if (n.contains('cà tím nướng')) return 'assets/images/recipes/ca_tim_nuong.jpg';
+    return dishPlaceholderSvg(name);
   }
 
-  static String ingredientImage(String name, String? rawUrl) {
+  /// Trả về token SVG minh họa theo nhóm món khi công thức chưa có ảnh thật (tuyệt đối không gắn nhầm ảnh món khác).
+  static String dishPlaceholderSvg(String name) {
+    final n = name.toLowerCase();
+    if (n.contains('sinh tố') ||
+        n.contains('trà ') ||
+        n.startsWith('trà') ||
+        n.contains('nước ép') ||
+        n.contains('cà phê') ||
+        n.contains('sữa hạt') ||
+        n.contains('nước mát')) {
+      return 'svg-dish:drink';
+    }
+    if (n.contains('chè') ||
+        n.contains('bánh flan') ||
+        n.contains('bánh chuối') ||
+        n.contains('bánh ngọt') ||
+        n.contains('pancake') ||
+        n.contains('tráng miệng') ||
+        n.contains('kem ')) {
+      return 'svg-dish:dessert';
+    }
+    if (n.contains('cháo')) return 'svg-dish:porridge';
+    if (n.contains('canh') || n.contains('súp') || n.contains('lẩu')) {
+      return 'svg-dish:soup';
+    }
+    if (n.contains('phở') ||
+        n.contains('bún') ||
+        n.contains('hủ tiếu') ||
+        n.contains('bánh canh') ||
+        n.contains('miến') ||
+        n.contains('mì ') ||
+        n.startsWith('mì') ||
+        n.contains('nui')) {
+      return 'svg-dish:noodle';
+    }
+    if (n.contains('bánh mì') ||
+        n.contains('sandwich') ||
+        n.contains('burger') ||
+        n.contains('toast')) {
+      return 'svg-dish:bread';
+    }
+    if (n.contains('salad') || n.contains('gỏi') || n.contains('nộm')) {
+      return 'svg-dish:salad';
+    }
+    if (n.contains('cơm') || n.contains('xôi')) return 'svg-dish:rice';
+    if (n.contains('nướng') ||
+        n.contains('chiên') ||
+        n.contains('rán') ||
+        n.contains('xào') ||
+        n.contains('kho') ||
+        n.contains('hấp') ||
+        n.contains('luộc') ||
+        n.contains('sốt') ||
+        n.contains('rim')) {
+      return 'svg-dish:plate';
+    }
+    return 'svg-dish:general';
+  }
+
+  static String ingredientImage(String name, String? rawUrl, {String? category}) {
     if (rawUrl != null && rawUrl.isNotEmpty) return rawUrl;
     final n = name.toLowerCase();
+    final cat = (category ?? '').toLowerCase();
+
+    // Ưu tiên nhận diện Thức ăn thừa / món đã nấu chín trước khi khớp nguyên liệu sống
+    if (cat.contains('thức ăn thừa') ||
+        cat.contains('đồ ăn thừa') ||
+        n.contains('thức ăn thừa') ||
+        n.contains('đồ ăn thừa') ||
+        n.contains('cơm nguội') ||
+        n.contains('thịt kho') ||
+        n.contains('cá kho') ||
+        n.contains('cá chiên') ||
+        n.contains('canh ') ||
+        n.contains(' xào') ||
+        n.contains(' luộc') ||
+        n.contains(' rim') ||
+        n.contains(' nướng') ||
+        n.contains(' hầm') ||
+        n.contains('cháo ') ||
+        n.contains('súp ') ||
+        n.contains('hộp cơm') ||
+        n.contains('còn dư')) {
+      return 'svg-ingredient:leftover_dish';
+    }
+
     if (n.contains('cà chua')) return 'assets/images/ingredients/ca_chua.jpg';
+    if (n.contains('chuối')) return 'assets/images/ingredients/chuoi.jpg';
     if (n.contains('trứng')) return 'assets/images/ingredients/trung_ga.jpg';
+    if (n.contains('rau muống')) return 'assets/images/ingredients/rau_muong.jpg';
+    if (n.contains('cần ô') ||
+        n.contains('tần ô') ||
+        n.contains('cải cúc') ||
+        n.contains('cần tây') ||
+        n.contains('mồng tơi') ||
+        n.contains('rau ngót') ||
+        n.contains('rau đay') ||
+        n.contains('rau dền') ||
+        n.contains('rau lang') ||
+        n.contains('tía tô') ||
+        n.contains('kinh giới') ||
+        n.contains('diếp cá') ||
+        n.contains('lá hẹ') ||
+        n == 'hẹ') {
+      return 'svg-ingredient:leafy_greens';
+    }
+    if (n.contains('rau thơm') || n.contains('rau mùi') || n.contains('ngò')) {
+      return 'assets/images/ingredients/rau_thom.jpg';
+    }
     if (n.contains('cải')) return 'assets/images/ingredients/rau_cai.jpg';
     if (n.contains('sữa')) return 'assets/images/ingredients/sua_tuoi.jpg';
     if (n.contains('thịt bò')) return 'assets/images/ingredients/thit_bo.jpg';
     if (n.contains('thịt heo') || n.contains('thịt lợn')) return 'assets/images/ingredients/thit_heo.jpg';
-    if (n.contains('ức gà') || n.contains('đùi gà') || n.contains('gà')) return 'assets/images/ingredients/thit_ga.jpg';
-    if (n.contains('cá hồi') || n.contains('cá fillet') || n.contains('cá')) return 'assets/images/ingredients/ca_tuoi.jpg';
+    if (n.contains('ức gà') || n.contains('đùi gà') || RegExp(r'(^|\s)gà(\s|$)').hasMatch(n)) {
+      return 'assets/images/ingredients/thit_ga.jpg';
+    }
+    if (n.contains('cá hồi') || n.contains('cá fillet') || RegExp(r'(^|\s)cá(\s|$)').hasMatch(n)) {
+      return 'assets/images/ingredients/ca_tuoi.jpg';
+    }
     if (n.contains('tôm')) return 'assets/images/ingredients/tom_tuoi.jpg';
     if (n.contains('cà rốt')) return 'assets/images/ingredients/ca_rot.jpg';
     if (n.contains('khoai tây') || n.contains('khoai')) return 'assets/images/ingredients/khoai_tay.jpg';
@@ -40,12 +201,15 @@ class SmartCookAssetResolver {
     if (n.contains('gừng')) return 'assets/images/ingredients/gung.jpg';
     if (n.contains('nấm')) return 'assets/images/ingredients/nam.jpg';
     if (n.contains('bơ lạt') || n.contains('bơ động vật')) return 'assets/images/ingredients/bo_lat.jpg';
-    if (n.contains('bơ') && n.contains('trái')) return 'assets/images/ingredients/bo_sap.jpg';
+    if (n.contains('bơ sáp') || n.contains('quả bơ') || (n.contains('bơ') && n.contains('trái'))) {
+      return 'assets/images/ingredients/bo_sap.jpg';
+    }
     if (n.contains('bơ')) return 'assets/images/ingredients/bo_lat.jpg';
     if (n.contains('bí đỏ') || n.contains('bí xanh') || n.contains('bí')) return 'assets/images/ingredients/bi_xanh.jpg';
-    // Thêm các nguyên liệu phổ biến hay bị thiếu
+    // Các nguyên liệu phổ biến có sẵn ảnh riêng
     if (n.contains('bún') || n.contains('bún tươi')) return 'assets/images/ingredients/bun.jpg';
-    if (n.contains('dưa leo') || n.contains('dưa chuột') || n.contains('dưa')) return 'assets/images/ingredients/dua_leo.jpg';
+    if (n.contains('dưa leo') || n.contains('dưa chuột')) return 'assets/images/ingredients/dua_leo.jpg';
+    if (n.contains('đậu xanh')) return 'assets/images/ingredients/dau_xanh.jpg';
     if (n.contains('đậu phộng') || n.contains('lạc') || n.contains('đậu phộng rang')) return 'assets/images/ingredients/dau_phong.jpg';
     if (n.contains('rau thơm') || n.contains('rau mùi') || n.contains('ngò')) return 'assets/images/ingredients/rau_thom.jpg';
     if (n.contains('mật ong')) return 'assets/images/ingredients/mat_ong.jpg';
@@ -61,8 +225,28 @@ class SmartCookAssetResolver {
     if (n.contains('đường')) return 'assets/images/ingredients/tieu.jpg';
     if (n.contains('nước mắm') || n.contains('mắm')) return 'assets/images/ingredients/nuoc_mam.jpg';
     if (n.contains('tương') || n.contains('xì dầu') || n.contains('nước tương')) return 'assets/images/ingredients/nuoc_mam.jpg';
-    // Fallback: dùng ảnh rau cải cho nguyên liệu không xác định
-    return 'assets/images/ingredients/rau_cai.jpg';
+    // Vector riêng cho trái cây và nguyên liệu khác (không gán nhầm hình rau cải)
+    if (n.contains('táo') || n.contains('lê')) return 'svg-ingredient:apple';
+    if (n.contains('cam') || n.contains('quýt') || n.contains('bưởi')) return 'svg-ingredient:orange';
+    if (n.contains('dưa hấu')) return 'svg-ingredient:watermelon';
+    if (n.contains('nho') || n.contains('việt quất')) return 'svg-ingredient:grape';
+    if (n.contains('xoài') || n.contains('đu đủ') || n.contains('dứa') || n.contains('thơm')) return 'svg-ingredient:mango';
+    if (n.contains('dâu') || n.contains('cherry')) return 'svg-ingredient:strawberry';
+    if (n.contains('bánh mì') || n.contains('bánh')) return 'svg-ingredient:bread';
+    if (n.contains('phô mai') || n.contains('cheese')) return 'svg-ingredient:cheese';
+    if (n.contains('bắp') || n.contains('ngô')) return 'svg-ingredient:corn';
+    if (n.contains('cà tím')) return 'svg-ingredient:eggplant';
+    if (n.contains('ổi') || n.contains('thanh long') || n.contains('mận') || n.contains('đào') || n.contains('trái cây')) {
+      return 'svg-ingredient:fruit';
+    }
+    if (n.startsWith('rau ') || cat.contains('rau củ')) {
+      return 'svg-ingredient:leafy_greens';
+    }
+    if (cat.contains('trái cây')) return 'svg-ingredient:fruit';
+    if (cat.contains('đồ uống') || cat.contains('sữa')) return 'svg-ingredient:drink';
+    if (cat.contains('thịt') || cat.contains('hải sản')) return 'svg-ingredient:meat';
+    if (cat.contains('gia vị')) return 'svg-ingredient:spice';
+    return 'svg-ingredient:generic';
   }
 
   static String stepImage(int stepIndex, String stepText) {
@@ -81,6 +265,18 @@ class SmartCookAssetResolver {
     return 'assets/images/cooking_steps/buoc_${stepIndex + 1}.jpg';
   }
 
+  static bool isPlaceholderPostImage(String? rawUrl) {
+    if (rawUrl == null) return true;
+    final trimmed = rawUrl.trim();
+    return trimmed.isEmpty ||
+        trimmed == 'assets/images/food_hero.png' ||
+        trimmed == 'assets/images/banners/home_hero.png' ||
+        trimmed.endsWith('/assets/images/food_hero.png') ||
+        trimmed.endsWith('/assets/images/banners/home_hero.png') ||
+        trimmed.startsWith('svg-dish:') ||
+        trimmed.startsWith('svg-ingredient:');
+  }
+
   static String communityImage(String id, String? dishName, String? rawUrl) {
     if (rawUrl != null &&
         rawUrl.isNotEmpty &&
@@ -93,34 +289,6 @@ class SmartCookAssetResolver {
     }
     return 'assets/images/community/post_$id.jpg';
   }
-
-  static String _slug(String input) {
-    const vietMap = {
-      'à': 'a', 'á': 'a', 'ạ': 'a', 'ả': 'a', 'ã': 'a',
-      'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ậ': 'a', 'ẩ': 'a', 'ẫ': 'a',
-      'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ặ': 'a', 'ẳ': 'a', 'ẵ': 'a',
-      'è': 'e', 'é': 'e', 'ẹ': 'e', 'ẻ': 'e', 'ẽ': 'e',
-      'ê': 'e', 'ề': 'e', 'ế': 'e', 'ệ': 'e', 'ể': 'e', 'ễ': 'e',
-      'ì': 'i', 'í': 'i', 'ị': 'i', 'ỉ': 'i', 'ĩ': 'i',
-      'ò': 'o', 'ó': 'o', 'ọ': 'o', 'ỏ': 'o', 'õ': 'o',
-      'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ộ': 'o', 'ổ': 'o', 'ỗ': 'o',
-      'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ợ': 'o', 'ở': 'o', 'ỡ': 'o',
-      'ù': 'u', 'ú': 'u', 'ụ': 'u', 'ủ': 'u', 'ũ': 'u',
-      'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ự': 'u', 'ử': 'u', 'ữ': 'u',
-      'ỳ': 'y', 'ý': 'y', 'ỵ': 'y', 'ỷ': 'y', 'ỹ': 'y',
-      'đ': 'd',
-    };
-    final sb = StringBuffer();
-    for (final ch in input.toLowerCase().trim().split('')) {
-      final mapped = vietMap[ch] ?? ch;
-      if (RegExp(r'[a-z0-9]').hasMatch(mapped)) {
-        sb.write(mapped);
-      } else if (mapped == ' ' || mapped == '-' || mapped == '_') {
-        sb.write('_');
-      }
-    }
-    return sb.toString().replaceAll(RegExp(r'_+'), '_').replaceAll(RegExp(r'^_|_$'), '');
-  }
 }
 
 class Recipe {
@@ -129,6 +297,8 @@ class Recipe {
     required this.name,
     required this.category,
     required this.minutes,
+    this.prepMinutes,
+    this.cookMinutes,
     required this.difficulty,
     required this.cost,
     required this.servings,
@@ -137,13 +307,27 @@ class Recipe {
     required this.steps,
     this.saved = false,
     this.rating = 4.8,
+    this.reviewCount = 0,
+    this.authorId,
+    this.authorName,
+    this.authorAvatarUrl,
+    this.isOwner = false,
+    this.privacy = 'Công khai',
+    this.privacyKey = 'public',
+    this.createdAt,
+    List<String>? dietaryTags,
+    List<String>? suitableFor,
     String? imageUrl,
-  }) : imageUrl = SmartCookAssetResolver.recipeImage(id, name, imageUrl);
+  })  : dietaryTags = List<String>.from(dietaryTags ?? const []),
+        suitableFor = List<String>.from(suitableFor ?? const []),
+        imageUrl = SmartCookAssetResolver.recipeImage(id, name, imageUrl);
 
   final String id;
   final String name;
   final String category;
   final int minutes;
+  final int? prepMinutes;
+  final int? cookMinutes;
   final String difficulty;
   final int cost;
   final int servings;
@@ -151,15 +335,51 @@ class Recipe {
   final List<RecipeIngredient> ingredients;
   final List<String> steps;
   bool saved;
-  final double rating;
+  double rating;
+  int reviewCount;
+  final String? authorId;
+  final String? authorName;
+  final String? authorAvatarUrl;
+  final bool isOwner;
+  final String privacy;
+  final String privacyKey;
+  final DateTime? createdAt;
+  final List<String> dietaryTags;
+  final List<String> suitableFor;
   final String imageUrl;
+
+  int get effectivePrepMinutes {
+    if (prepMinutes != null && prepMinutes! >= 0) {
+      return prepMinutes!.clamp(0, minutes > 1 ? minutes - 1 : 0);
+    }
+    if (minutes <= 10) return (minutes / 3).floor().clamp(1, minutes);
+    if (minutes <= 20) return 5;
+    if (minutes <= 35) return 10;
+    return 15;
+  }
+
+  int get effectiveCookMinutes {
+    if (cookMinutes != null && cookMinutes! > 0) return cookMinutes!;
+    final diff = minutes - effectivePrepMinutes;
+    return diff > 0 ? diff : 1;
+  }
+
+  bool get isPrivate => privacyKey == 'private' || privacy == 'Chỉ mình tôi';
 
   int costForServings(int targetServings) {
     if (servings <= 0) return cost;
     return ((cost.toDouble() / servings) * targetServings).round();
   }
 
-  factory Recipe.fromJson(Map<String, dynamic> json) {
+  factory Recipe.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
+    String? resolveMedia(String? raw) {
+      if (raw == null || raw.isEmpty) return null;
+      if (raw.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
+        return '$baseUrl$raw';
+      }
+      return raw;
+    }
+
     final ingList = (json['ingredients'] as List<dynamic>? ?? []).map((i) {
       if (i is Map<String, dynamic>) {
         final amountNum = i['amount'];
@@ -176,19 +396,35 @@ class Recipe {
     final stepList = (json['steps'] as List<dynamic>? ?? []).map((s) => s.toString()).toList();
     final id = json['id']?.toString() ?? '';
     final name = json['name']?.toString() ?? 'Món ngon';
+    final rawPrivacyKey = json['privacyKey']?.toString();
+    final rawPrivacy = json['privacy']?.toString() ?? 'Công khai';
+    final effectivePrivacyKey = rawPrivacyKey ??
+        (rawPrivacy == 'Chỉ mình tôi' ? 'private' : 'public');
 
     return Recipe(
       id: id,
       name: name,
       category: json['category']?.toString() ?? 'Món chính',
       minutes: (json['minutes'] as num?)?.toInt() ?? 20,
+      prepMinutes: (json['prepMinutes'] as num?)?.toInt(),
+      cookMinutes: (json['cookMinutes'] as num?)?.toInt(),
       difficulty: json['difficulty']?.toString() ?? 'Dễ',
       cost: (json['cost'] as num?)?.toInt() ?? 50000,
       servings: (json['servings'] as num?)?.toInt() ?? 2,
       description: json['description']?.toString() ?? '',
       saved: json['saved'] == true,
       rating: (json['rating'] as num?)?.toDouble() ?? 4.8,
-      imageUrl: SmartCookAssetResolver.recipeImage(id, name, json['imageUrl']?.toString()),
+      reviewCount: (json['reviewCount'] as num?)?.toInt() ?? 0,
+      authorId: json['authorId']?.toString(),
+      authorName: json['authorName']?.toString(),
+      authorAvatarUrl: resolveMedia(json['authorAvatarUrl']?.toString()),
+      isOwner: json['isOwner'] == true,
+      privacyKey: effectivePrivacyKey,
+      privacy: effectivePrivacyKey == 'private' ? 'Chỉ mình tôi' : 'Công khai',
+      createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null,
+      dietaryTags: (json['dietaryTags'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+      suitableFor: (json['suitableFor'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+      imageUrl: SmartCookAssetResolver.recipeImage(id, name, resolveMedia(json['imageUrl']?.toString())),
       ingredients: ingList,
       steps: stepList,
     );
@@ -206,6 +442,86 @@ class RecipeIngredient {
   double amountForServings(int targetServings, int baseServings) {
     if (baseServings <= 0) return amount;
     return (amount / baseServings) * targetServings;
+  }
+}
+
+class RecipeReview {
+  RecipeReview({
+    required this.id,
+    required this.recipeId,
+    this.authorId,
+    required this.authorName,
+    this.authorAvatarUrl,
+    required this.rating,
+    required this.comment,
+    this.isOwner = false,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String id;
+  final String recipeId;
+  final String? authorId;
+  final String authorName;
+  final String? authorAvatarUrl;
+  final int rating;
+  final String comment;
+  final bool isOwner;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  factory RecipeReview.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
+    String? resolveMedia(String? raw) {
+      if (raw == null || raw.isEmpty) return null;
+      if (raw.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
+        return '$baseUrl$raw';
+      }
+      return raw;
+    }
+
+    return RecipeReview(
+      id: json['id']?.toString() ?? '',
+      recipeId: json['recipeId']?.toString() ?? '',
+      authorId: json['authorId']?.toString(),
+      authorName: json['authorName']?.toString() ?? 'Người dùng SmartCook',
+      authorAvatarUrl: resolveMedia(json['authorAvatarUrl']?.toString()),
+      rating: (json['rating'] as num?)?.toInt() ?? 5,
+      comment: json['comment']?.toString() ?? '',
+      isOwner: json['isOwner'] == true,
+      createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null,
+      updatedAt: json['updatedAt'] != null ? DateTime.tryParse(json['updatedAt'].toString()) : null,
+    );
+  }
+}
+
+class RecipeCollection {
+  RecipeCollection({
+    required this.id,
+    required this.name,
+    this.description = '',
+    List<String>? recipeIds,
+    this.createdAt,
+  }) : recipeIds = List<String>.from(recipeIds ?? const []);
+
+  final String id;
+  String name;
+  String description;
+  List<String> recipeIds;
+  final DateTime? createdAt;
+
+  bool containsRecipe(String recipeId) => recipeIds.contains(recipeId);
+
+  factory RecipeCollection.fromJson(Map<String, dynamic> json) {
+    final ids = (json['recipeIds'] as List<dynamic>? ?? [])
+        .map((e) => e.toString())
+        .toList();
+    return RecipeCollection(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'Bộ sưu tập',
+      description: json['description']?.toString() ?? '',
+      recipeIds: ids,
+      createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null,
+    );
   }
 }
 
@@ -230,18 +546,42 @@ class FridgeItem {
   DateTime? addedDate;
   String? imageUrl;
 
-  String get resolvedImageUrl => SmartCookAssetResolver.ingredientImage(name, imageUrl);
+  String get resolvedImageUrl =>
+      SmartCookAssetResolver.ingredientImage(name, imageUrl, category: category);
 
-  int get daysLeft => expiry.difference(DateTime.now()).inDays;
+  int get daysLeft {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expDay = DateTime(expiry.year, expiry.month, expiry.day);
+    return expDay.difference(today).inDays;
+  }
   bool get isExpired => daysLeft < 0;
   bool get isExpiringSoon => daysLeft >= 0 && daysLeft <= 2;
 
-  factory FridgeItem.fromJson(Map<String, dynamic> json) {
+  factory FridgeItem.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
+    String? resolveMedia(String? raw) {
+      if (raw == null || raw.trim().isEmpty) return null;
+      final clean = raw.trim();
+      if (clean.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
+        return '$baseUrl$clean';
+      }
+      return clean;
+    }
+
     DateTime exp;
     try {
       exp = json['expiryDate'] != null ? DateTime.parse(json['expiryDate'].toString()) : DateTime.now().add(const Duration(days: 3));
     } catch (_) {
       exp = DateTime.now().add(const Duration(days: 3));
+    }
+    DateTime? purchased;
+    try {
+      final rawPurchased = json['purchasedDate'] ?? json['addedDate'];
+      if (rawPurchased != null && rawPurchased.toString().isNotEmpty) {
+        purchased = DateTime.parse(rawPurchased.toString());
+      }
+    } catch (_) {
+      purchased = null;
     }
     final itemName = json['name']?.toString() ?? '';
     return FridgeItem(
@@ -251,7 +591,91 @@ class FridgeItem {
       unit: json['unit']?.toString() ?? 'phần',
       expiry: exp,
       category: json['category']?.toString() ?? 'Thực phẩm',
+      addedDate: purchased,
+      imageUrl: resolveMedia(json['imageUrl']?.toString()),
+    );
+  }
+}
+
+class FridgeRecipeSuggestion {
+  FridgeRecipeSuggestion({
+    required this.recipeId,
+    required this.name,
+    required this.category,
+    required this.minutes,
+    required this.difficulty,
+    required this.cost,
+    required this.servings,
+    this.imageUrl,
+    required this.matchedIngredients,
+    required this.expiringMatchedIngredients,
+    required this.missingIngredients,
+    required this.matchRatio,
+    required this.badge,
+  });
+
+  final String recipeId;
+  final String name;
+  final String category;
+  final int minutes;
+  final String difficulty;
+  final int cost;
+  final int servings;
+  final String? imageUrl;
+  final List<String> matchedIngredients;
+  final List<String> expiringMatchedIngredients;
+  final List<String> missingIngredients;
+  final double matchRatio;
+  final String badge;
+
+  factory FridgeRecipeSuggestion.fromJson(Map<String, dynamic> json) {
+    List<String> strList(dynamic raw) =>
+        (raw as List<dynamic>? ?? []).map((e) => e.toString()).toList();
+    return FridgeRecipeSuggestion(
+      recipeId: json['recipeId']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      category: json['category']?.toString() ?? 'Món chính',
+      minutes: (json['minutes'] as num?)?.toInt() ?? 20,
+      difficulty: json['difficulty']?.toString() ?? 'Dễ',
+      cost: (json['cost'] as num?)?.toInt() ?? 50000,
+      servings: (json['servings'] as num?)?.toInt() ?? 2,
       imageUrl: json['imageUrl']?.toString(),
+      matchedIngredients: strList(json['matchedIngredients']),
+      expiringMatchedIngredients: strList(json['expiringMatchedIngredients']),
+      missingIngredients: strList(json['missingIngredients']),
+      matchRatio: (json['matchRatio'] as num?)?.toDouble() ?? 0.0,
+      badge: json['badge']?.toString() ?? 'Tận dụng đồ còn dư',
+    );
+  }
+}
+
+class LeftoverDishIdea {
+  LeftoverDishIdea({
+    required this.name,
+    required this.reason,
+    required this.usedIngredients,
+    required this.minutes,
+    required this.quickSteps,
+    this.source = 'Gemini AI',
+  });
+
+  final String name;
+  final String reason;
+  final List<String> usedIngredients;
+  final int minutes;
+  final String quickSteps;
+  final String source;
+
+  factory LeftoverDishIdea.fromJson(Map<String, dynamic> json) {
+    return LeftoverDishIdea(
+      name: json['name']?.toString() ?? '',
+      reason: json['reason']?.toString() ?? '',
+      usedIngredients: (json['usedIngredients'] as List<dynamic>? ?? [])
+          .map((e) => e.toString())
+          .toList(),
+      minutes: (json['minutes'] as num?)?.toInt() ?? 15,
+      quickSteps: json['quickSteps']?.toString() ?? '',
+      source: json['source']?.toString() ?? 'Gemini AI',
     );
   }
 }
@@ -265,19 +689,22 @@ class ShoppingItem {
     required this.price,
     this.actualPrice,
     this.bought = false,
+    this.sourceNote,
   });
 
   final String id;
-  final String name;
+  String name;
   final double amount;
   final String unit;
   int price;
   int? actualPrice;
   bool bought;
+  final String? sourceNote;
 
   String get imageUrl => SmartCookAssetResolver.ingredientImage(name, null);
 
   factory ShoppingItem.fromJson(Map<String, dynamic> json) {
+    final rawNote = json['sourceNote']?.toString().trim();
     return ShoppingItem(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
@@ -286,6 +713,7 @@ class ShoppingItem {
       price: (json['price'] as num?)?.toInt() ?? 0,
       actualPrice: (json['actualPrice'] as num?)?.toInt(),
       bought: json['bought'] == true,
+      sourceNote: (rawNote == null || rawNote.isEmpty) ? null : rawNote,
     );
   }
 }
@@ -293,15 +721,25 @@ class ShoppingItem {
 class PostComment {
   PostComment({
     required this.id,
+    this.authorId,
     required this.author,
+    this.authorAvatarUrl,
     required this.content,
     required this.timeAgo,
+    this.parentId,
+    this.replyToAuthor,
+    this.isPostAuthor = false,
   });
 
   final String id;
+  final String? authorId;
   final String author;
+  final String? authorAvatarUrl;
   final String content;
   final String timeAgo;
+  final String? parentId;
+  final String? replyToAuthor;
+  final bool isPostAuthor;
 
   factory PostComment.fromJson(Map<String, dynamic> json) {
     final created = json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null;
@@ -318,11 +756,19 @@ class PostComment {
         formatted = '${created.day.toString().padLeft(2, '0')}/${created.month.toString().padLeft(2, '0')}';
       }
     }
+    final rawParent = json['parentId']?.toString();
+    final rawReplyTo = json['replyToAuthor']?.toString();
+    final rawAvatar = json['authorAvatarUrl']?.toString();
     return PostComment(
       id: json['id']?.toString() ?? '',
+      authorId: json['authorId']?.toString(),
       author: json['author']?.toString() ?? 'Đầu bếp SmartCook',
+      authorAvatarUrl: (rawAvatar != null && rawAvatar.isNotEmpty) ? rawAvatar : null,
       content: json['content']?.toString() ?? '',
       timeAgo: formatted,
+      parentId: (rawParent != null && rawParent.isNotEmpty) ? rawParent : null,
+      replyToAuthor: (rawReplyTo != null && rawReplyTo.isNotEmpty) ? rawReplyTo : null,
+      isPostAuthor: json['isPostAuthor'] == true,
     );
   }
 }
@@ -337,6 +783,8 @@ class CommunityPost {
     required this.likes,
     required this.comments,
     this.liked = false,
+    this.myReaction,
+    Map<String, int>? reactions,
     this.bookmarked = false,
     this.followingAuthor = false,
     this.isOwner = false,
@@ -347,11 +795,27 @@ class CommunityPost {
     String? imageUrl,
     List<String>? imageUrls,
     List<PostComment>? commentsList,
-  })  : imageUrl = SmartCookAssetResolver.communityImage(id, dishName, imageUrl),
-        imageUrls = (imageUrls != null && imageUrls.isNotEmpty)
-            ? imageUrls
-            : [SmartCookAssetResolver.communityImage(id, dishName, imageUrl)],
-        commentsList = commentsList ?? const [];
+  })  : imageUrl = _primaryImage(imageUrl, imageUrls),
+        imageUrls = _normalizeImageUrls(imageUrl, imageUrls),
+        commentsList = List<PostComment>.from(commentsList ?? const []),
+        reactions = Map<String, int>.from(reactions ?? const {});
+
+  static List<String> _normalizeImageUrls(String? single, List<String>? list) {
+    final cleaned = <String>[
+      if (list != null)
+        for (final u in list)
+          if (!SmartCookAssetResolver.isPlaceholderPostImage(u)) u.trim(),
+    ];
+    if (cleaned.isEmpty && !SmartCookAssetResolver.isPlaceholderPostImage(single)) {
+      cleaned.add(single!.trim());
+    }
+    return cleaned;
+  }
+
+  static String _primaryImage(String? single, List<String>? list) {
+    final urls = _normalizeImageUrls(single, list);
+    return urls.isNotEmpty ? urls.first : '';
+  }
 
   final String id;
   final String? authorId;
@@ -361,6 +825,8 @@ class CommunityPost {
   int likes;
   int comments;
   bool liked;
+  String? myReaction;
+  Map<String, int> reactions;
   bool bookmarked;
   bool followingAuthor;
   final bool isOwner;
@@ -373,6 +839,7 @@ class CommunityPost {
   final List<PostComment> commentsList;
 
   bool get isPrivate => privacyKey == 'private' || privacy == 'Chỉ mình tôi';
+  bool get hasImages => imageUrls.isNotEmpty;
 
   factory CommunityPost.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
     final rawComments = json['commentsList'] as List<dynamic>? ?? [];
@@ -389,15 +856,15 @@ class CommunityPost {
     final rawUrlList = json['imageUrls'] as List<dynamic>? ?? [];
     final parsedUrls = rawUrlList
         .map((e) => e?.toString().trim() ?? '')
-        .where((e) => e.isNotEmpty)
+        .where((e) => !SmartCookAssetResolver.isPlaceholderPostImage(e))
         .map(resolveUrl)
         .toList();
 
-    final rawSingle = json['imageUrl']?.toString();
-    final resolvedSingle = rawSingle != null ? resolveUrl(rawSingle) : null;
-    final finalPrimary = parsedUrls.isNotEmpty
-        ? parsedUrls.first
-        : SmartCookAssetResolver.communityImage(id, dishName, resolvedSingle);
+    final rawSingle = json['imageUrl']?.toString().trim();
+    final resolvedSingle = !SmartCookAssetResolver.isPlaceholderPostImage(rawSingle)
+        ? resolveUrl(rawSingle!)
+        : null;
+    final finalPrimary = parsedUrls.isNotEmpty ? parsedUrls.first : resolvedSingle;
 
     final rawAuthorAvatar = json['authorAvatarUrl']?.toString();
     final resolvedAvatar = (rawAuthorAvatar != null && rawAuthorAvatar.isNotEmpty)
@@ -414,6 +881,22 @@ class CommunityPost {
       created = DateTime.tryParse(json['createdAt'].toString());
     }
 
+    final parsedLiked = json['liked'] == true;
+    final rawMyReaction = json['myReaction']?.toString().trim();
+    final resolvedMyReaction = (rawMyReaction != null && rawMyReaction.isNotEmpty)
+        ? rawMyReaction
+        : (parsedLiked ? 'love' : null);
+    final rawReactions = json['reactions'];
+    final parsedReactions = <String, int>{};
+    if (rawReactions is Map) {
+      for (final entry in rawReactions.entries) {
+        final count = (entry.value is num) ? (entry.value as num).toInt() : 0;
+        if (count > 0) {
+          parsedReactions[entry.key.toString()] = count;
+        }
+      }
+    }
+
     return CommunityPost(
       id: id,
       authorId: json['authorId']?.toString(),
@@ -422,7 +905,9 @@ class CommunityPost {
       text: json['text']?.toString() ?? '',
       likes: (json['likes'] as num?)?.toInt() ?? 0,
       comments: (json['comments'] as num?)?.toInt() ?? 0,
-      liked: json['liked'] == true,
+      liked: parsedLiked || resolvedMyReaction != null,
+      myReaction: resolvedMyReaction,
+      reactions: parsedReactions,
       bookmarked: json['bookmarked'] == true,
       followingAuthor: json['followingAuthor'] == true,
       isOwner: json['isOwner'] == true,
@@ -431,7 +916,7 @@ class CommunityPost {
       privacyKey: effectivePrivacyKey,
       createdAt: created,
       imageUrl: finalPrimary,
-      imageUrls: parsedUrls.isNotEmpty ? parsedUrls : [finalPrimary],
+      imageUrls: parsedUrls,
       commentsList: rawComments.map((c) => PostComment.fromJson(c as Map<String, dynamic>)).toList(),
     );
   }
@@ -447,6 +932,7 @@ class UserProfile {
     this.coverUrl,
     this.bio,
     this.postsCount = 0,
+    this.recipesCount = 0,
     this.followersCount = 0,
     this.followingCount = 0,
     this.isOwner = false,
@@ -478,6 +964,7 @@ class UserProfile {
   String? coverUrl;
   String? bio;
   int postsCount;
+  int recipesCount;
   int followersCount;
   int followingCount;
   bool isOwner;
@@ -521,6 +1008,7 @@ class UserProfile {
       coverUrl: _resolveMedia(json['coverUrl']?.toString(), baseUrl),
       bio: json['bio']?.toString(),
       postsCount: (json['postsCount'] as num?)?.toInt() ?? 0,
+      recipesCount: (json['recipesCount'] as num?)?.toInt() ?? 0,
       followersCount: (json['followersCount'] as num?)?.toInt() ?? 0,
       followingCount: (json['followingCount'] as num?)?.toInt() ?? 0,
       isOwner: json['isOwner'] == true,
@@ -697,4 +1185,122 @@ class AppNotification {
       read: json['read'] == true,
     );
   }
+}
+
+/// Thiết lập sở thích ăn uống, chế độ dinh dưỡng và nguyên liệu dị ứng / không thích.
+class DietaryPreferences {
+  DietaryPreferences({
+    List<String>? likes,
+    List<String>? diets,
+    List<String>? allergies,
+    List<String>? dislikes,
+    this.autoApplyFamilyFilter = true,
+  })  : likes = List<String>.from(likes ?? const []),
+        diets = List<String>.from(diets ?? const []),
+        allergies = List<String>.from(allergies ?? const []),
+        dislikes = List<String>.from(dislikes ?? const []);
+
+  final List<String> likes;
+  final List<String> diets;
+  final List<String> allergies;
+  final List<String> dislikes;
+  final bool autoApplyFamilyFilter;
+
+  factory DietaryPreferences.fromJson(Map<String, dynamic> json) {
+    List<String> list(dynamic raw) {
+      if (raw is List) {
+        return raw.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
+      }
+      return [];
+    }
+
+    return DietaryPreferences(
+      likes: list(json['likes']),
+      diets: list(json['diets']),
+      allergies: list(json['allergies']),
+      dislikes: list(json['dislikes']),
+      autoApplyFamilyFilter: json['autoApplyFamilyFilter'] == true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'likes': likes,
+        'diets': diets,
+        'allergies': allergies,
+        'dislikes': dislikes,
+        'autoApplyFamilyFilter': autoApplyFamilyFilter,
+      };
+}
+
+/// Hồ sơ dinh dưỡng của từng thành viên trong gia đình (Trẻ em, Người lớn tuổi, Phụ nữ mang thai...).
+class FamilyMemberProfile {
+  FamilyMemberProfile({
+    required this.id,
+    required this.name,
+    this.groupType = 'nguoi_lon',
+    this.groupLabel,
+    this.age,
+    List<String>? diets,
+    List<String>? allergies,
+    List<String>? dislikes,
+    this.note = '',
+  })  : diets = List<String>.from(diets ?? const []),
+        allergies = List<String>.from(allergies ?? const []),
+        dislikes = List<String>.from(dislikes ?? const []);
+
+  final String id;
+  final String name;
+  final String groupType;
+  final String? groupLabel;
+  final int? age;
+  final List<String> diets;
+  final List<String> allergies;
+  final List<String> dislikes;
+  final String note;
+
+  String get displayGroupLabel {
+    if (groupLabel != null && groupLabel!.trim().isNotEmpty) return groupLabel!;
+    switch (groupType) {
+      case 'tre_em':
+        return 'Trẻ em';
+      case 'nguoi_lon_tuoi':
+        return 'Người lớn tuổi';
+      case 'phu_nu_mang_thai':
+        return 'Phụ nữ mang thai';
+      default:
+        return 'Người lớn';
+    }
+  }
+
+  factory FamilyMemberProfile.fromJson(Map<String, dynamic> json) {
+    List<String> list(dynamic raw) {
+      if (raw is List) {
+        return raw.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
+      }
+      return [];
+    }
+
+    return FamilyMemberProfile(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'Thành viên',
+      groupType: json['groupType']?.toString() ?? 'nguoi_lon',
+      groupLabel: json['groupLabel']?.toString(),
+      age: (json['age'] as num?)?.toInt(),
+      diets: list(json['diets']),
+      allergies: list(json['allergies']),
+      dislikes: list(json['dislikes']),
+      note: json['note']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'groupType': groupType,
+        'age': age,
+        'diets': diets,
+        'allergies': allergies,
+        'dislikes': dislikes,
+        'note': note,
+      };
 }

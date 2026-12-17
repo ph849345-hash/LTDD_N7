@@ -24,8 +24,17 @@ public class BinhLuanBaiViet {
     @Column(name = "noi_dung", nullable = false, length = 1000)
     private String content;
 
+    @Column(name = "binh_luan_cha_id")
+    private UUID parentId;
+
+    @Column(name = "tra_loi_tac_gia", length = 120)
+    private String replyToAuthor;
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
+
+    @Column(name = "ghim", nullable = false)
+    private boolean pinned = false;
 
     @PrePersist
     void onCreate() {
@@ -41,5 +50,11 @@ public class BinhLuanBaiViet {
     public void setAuthor(TaiKhoan author) { this.author = author; }
     public String getContent() { return content; }
     public void setContent(String content) { this.content = content; }
+    public UUID getParentId() { return parentId; }
+    public void setParentId(UUID parentId) { this.parentId = parentId; }
+    public String getReplyToAuthor() { return replyToAuthor; }
+    public void setReplyToAuthor(String replyToAuthor) { this.replyToAuthor = replyToAuthor; }
     public LocalDateTime getCreatedAt() { return createdAt; }
+    public boolean isPinned() { return pinned; }
+    public void setPinned(boolean pinned) { this.pinned = pinned; }
 }

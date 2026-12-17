@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.Base64;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -167,6 +168,107 @@ public class AuthService {
         });
     }
 
+    @Transactional
+    public OtpService.OtpDispatchResponse requestPasswordResetOtp(String identifier) {
+        TaiKhoan account = resolveAccountForPasswordReset(identifier);
+        String phone = account.getPhoneNumber();
+        if (phone == null || phone.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Tài khoản này chưa liên kết số điện thoại để nhận mã SMS OTP khôi phục mật khẩu."
+            );
+        }
+        return otpService.issueOtp(OtpService.normalizeVietnamesePhone(phone), "RESET_PASSWORD");
+    }
+
+    @Transactional(noRollbackFor = ResponseStatusException.class)
+    public PasswordResetResponse resetPasswordWithOtp(String identifier, String otpCode, String newPassword) {
+        if (newPassword == null || newPassword.length() < 8) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mật khẩu mới phải có tối thiểu 8 ký tự.");
+        }
+        TaiKhoan account = resolveAccountForPasswordReset(identifier);
+        String rawPhone = account.getPhoneNumber();
+        if (rawPhone == null || rawPhone.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Tài khoản này chưa liên kết số điện thoại để xác thực OTP."
+            );
+        }
+        String phone = OtpService.normalizeVietnamesePhone(rawPhone);
+        otpService.verifyOtp(phone, "RESET_PASSWORD", otpCode);
+
+        account.setPhoneVerified(true);
+        account.setPasswordHash(passwordEncoder.encode(newPassword));
+        accountRepository.save(account);
+        revokeAccountSessions(account.getId(), null);
+
+        return new PasswordResetResponse(
+                true,
+                phone,
+                "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới."
+        );
+    }
+
+    @Transactional
+    public Map<String, Object> changePassword(String authorizationHeader, String currentPassword, String newPassword) {
+        String token = extractBearer(authorizationHeader);
+        if (token == null || token.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập để đổi mật khẩu.");
+        }
+        String currentHash = sha256(token);
+        PhienDangNhap session = sessionRepository
+                .findByTokenHashAndRevokedFalseAndExpiresAtAfter(currentHash, LocalDateTime.now())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."));
+
+        TaiKhoan account = accountRepository.findById(session.getAccountId())
+                .filter(TaiKhoan::isActive)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản."));
+
+        if (currentPassword == null || currentPassword.isEmpty() || !passwordEncoder.matches(currentPassword, account.getPasswordHash())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mật khẩu hiện tại chưa chính xác.");
+        }
+        if (newPassword == null || newPassword.length() < 8) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mật khẩu mới phải có tối thiểu 8 ký tự.");
+        }
+        if (passwordEncoder.matches(newPassword, account.getPasswordHash())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mật khẩu mới phải khác mật khẩu hiện tại.");
+        }
+
+        account.setPasswordHash(passwordEncoder.encode(newPassword));
+        accountRepository.save(account);
+        revokeAccountSessions(account.getId(), currentHash);
+
+        return Map.of("changed", true, "message", "Đổi mật khẩu thành công!");
+    }
+
+    private TaiKhoan resolveAccountForPasswordReset(String identifier) {
+        if (identifier == null || identifier.trim().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng nhập số điện thoại hoặc email đã đăng ký.");
+        }
+        String trimmed = identifier.trim();
+        Optional<TaiKhoan> found;
+        if (trimmed.contains("@")) {
+            found = accountRepository.findByEmailIgnoreCase(trimmed.toLowerCase());
+        } else {
+            String phone = tryNormalizePhone(trimmed);
+            if (phone == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Số điện thoại Việt Nam hoặc email không hợp lệ.");
+            }
+            found = accountRepository.findByPhoneNumber(phone);
+        }
+        return found.filter(TaiKhoan::isActive)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản với thông tin đã nhập."));
+    }
+
+    private void revokeAccountSessions(java.util.UUID accountId, String keepTokenHash) {
+        var sessions = sessionRepository.findByAccountIdAndRevokedFalse(accountId);
+        for (PhienDangNhap s : sessions) {
+            if (keepTokenHash != null && keepTokenHash.equals(s.getTokenHash())) continue;
+            s.setRevoked(true);
+            sessionRepository.save(s);
+        }
+    }
+
     private AuthResponse createSession(TaiKhoan account) {
         byte[] bytes = new byte[32];
         secureRandom.nextBytes(bytes);
@@ -204,4 +306,5 @@ public class AuthService {
     public record AuthResponse(String accessToken, UserResponse user) { }
     public record UserResponse(String id, String fullName, String email, String phoneNumber, boolean phoneVerified, String avatarUrl) { }
     public record RegisterVerifiedResponse(boolean registered, String phone, String message) { }
+    public record PasswordResetResponse(boolean reset, String phone, String message) { }
 }

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import '../core/app_theme.dart';
+import '../services/engagement_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
 import '../widgets/sc_icon.dart';
+import 'community_hub_sheets.dart';
 
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({super.key, required this.state});
@@ -35,11 +37,21 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ),
         title: const Text('Thông báo'),
         actions: [
+          IconButton(
+            tooltip: 'Cài đặt thông báo',
+            onPressed: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, NotificationSettingsScreen(state: widget.state)),
+            ),
+            icon: const SmartCookSvgIcon('settings', size: 20),
+          ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
+              await EngagementApi(widget.state.api).markAllNotificationsRead();
               for (final n in notices) {
                 widget.state.markNotificationRead(n.id);
               }
+              if (!mounted) return;
               setState(() {});
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Đã đánh dấu tất cả thông báo là đã đọc.')),
@@ -84,18 +96,38 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               Color iconBg = c.primarySoft;
               Color iconColor = c.primary;
               String iconName = 'ai';
-              if (n.type == 'fridge' || n.type == 'expiry') {
-                iconBg = c.warning.withValues(alpha: 0.16);
-                iconColor = c.warning;
-                iconName = 'fridge';
-              } else if (n.type == 'community') {
-                iconBg = c.error.withValues(alpha: 0.14);
-                iconColor = c.error;
-                iconName = 'heart';
-              } else if (n.type == 'meal_plan') {
-                iconBg = c.secondary.withValues(alpha: 0.16);
-                iconColor = c.secondary;
-                iconName = 'calendar';
+              switch (n.type) {
+                case 'fridge':
+                case 'expiry':
+                  iconBg = c.warning.withValues(alpha: 0.16);
+                  iconColor = c.warning;
+                  iconName = 'fridge';
+                case 'reaction':
+                case 'community':
+                  iconBg = c.error.withValues(alpha: 0.14);
+                  iconColor = c.error;
+                  iconName = 'heart';
+                case 'comment':
+                case 'reply':
+                  iconBg = c.primarySoft;
+                  iconColor = c.primary;
+                  iconName = 'comment';
+                case 'share':
+                  iconBg = c.teal.withValues(alpha: 0.16);
+                  iconColor = c.teal;
+                  iconName = 'share';
+                case 'follow':
+                  iconBg = c.primarySoft;
+                  iconColor = c.primaryDeep;
+                  iconName = 'user';
+                case 'challenge':
+                  iconBg = c.accent.withValues(alpha: 0.18);
+                  iconColor = c.accent;
+                  iconName = 'flame';
+                case 'meal_plan':
+                  iconBg = c.secondary.withValues(alpha: 0.16);
+                  iconColor = c.secondary;
+                  iconName = 'calendar';
               }
 
               return Padding(

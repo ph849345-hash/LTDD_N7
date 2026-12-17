@@ -16,6 +16,14 @@ spring:
     username: ${DB_USER:sa}
     password: ${DB_PASSWORD:YourStrong!Passw0rd}
     driver-class-name: com.microsoft.sqlserver.jdbc.SQLServerDriver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 1
+      connection-timeout: 30000
+      validation-timeout: 10000
+      idle-timeout: 300000
+      max-lifetime: 600000
+      keepalive-time: 120000
   jpa:
     open-in-view: false
     hibernate:
@@ -40,8 +48,14 @@ smartcook:
     allow-legacy-email-register: ${AUTH_ALLOW_LEGACY_REGISTER:true}
   ai:
     enabled: ${AI_ENABLED:false}
-    provider-url: ${AI_PROVIDER_URL:}
+    provider-url: ${AI_PROVIDER_URL:https://generativelanguage.googleapis.com/v1beta/interactions}
     api-key: ${AI_API_KEY:}
+    model: ${AI_MODEL:gemini-3.5-flash-lite}
+  images:
+    upload-dir: ${RECIPE_IMAGE_UPLOAD_DIR:uploads/recipes}
+    serper-api-key: ${SERPER_API_KEY:}
+    serper-url: ${SERPER_IMAGES_URL:https://google.serper.dev/images}
+    serper-timeout-seconds: ${SERPER_TIMEOUT_SECONDS:5}
   otp:
     length: ${OTP_LENGTH:6}
     expiry-minutes: ${OTP_EXPIRY_MINUTES:5}

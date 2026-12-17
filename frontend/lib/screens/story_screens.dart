@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
+import '../services/image_capture.dart';
 import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
@@ -50,7 +51,7 @@ class _StoryCreatorSheetState extends State<StoryCreatorSheet> {
   Future<void> _pickImage(ImageSource source) async {
     try {
       // Giữ ảnh gốc nguyên bản (không nén, không resize)
-      final xfile = await _picker.pickImage(source: source, requestFullMetadata: true);
+      final xfile = await pickSmartCookImage(context, _picker, source: source);
       if (xfile == null || !mounted) return;
       final bytes = await SmartCookMediaCache.cacheXFile(xfile);
       if (!mounted) return;

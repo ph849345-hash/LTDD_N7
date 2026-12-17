@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
+import '../services/engagement_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/sc_icon.dart';
+import 'create_recipe_sheet.dart';
 import 'settings_screen.dart';
 import 'story_screens.dart';
 import 'user_discovery_screen.dart';
@@ -22,15 +24,19 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   List<CommunityPost> _serverMyPosts = [];
+  List<Recipe> _serverMyRecipes = [];
+  bool _postsLoaded = false;
+  bool _recipesLoaded = false;
   bool _hasMorePosts = false;
   bool _loadingMore = false;
   int _page = 0;
   String _privacyFilter = 'all';
+  String _recipePrivacyFilter = 'all';
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
     widget.state.addListener(_onStateChanged);
     _loadOwnData();
   }
@@ -61,12 +67,21 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         size: 10,
         privacy: _privacyFilter,
       );
+      final rawRecipes = await s.api.getUserRecipes(
+        profile.id,
+        privacy: _recipePrivacyFilter,
+      );
       if (!mounted) return;
       final raw = pageRes['posts'] as List<dynamic>? ?? [];
       setState(() {
         _serverMyPosts = raw
-            .map((e) => CommunityPost.fromJson(e as Map<String, dynamic>, baseUrl: s.api.baseUrl))
+            .map((e) => EngagementApi.parsePost(e as Map<String, dynamic>, baseUrl: s.api.baseUrl))
             .toList();
+        _serverMyRecipes = rawRecipes
+            .map((e) => Recipe.fromJson(e as Map<String, dynamic>, baseUrl: s.api.baseUrl))
+            .toList();
+        _postsLoaded = true;
+        _recipesLoaded = true;
         _page = (pageRes['page'] as num?)?.toInt() ?? 0;
         _hasMorePosts = pageRes['hasMore'] == true;
       });
@@ -88,7 +103,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       );
       if (!mounted) return;
       final incoming = (res['posts'] as List<dynamic>? ?? [])
-          .map((e) => CommunityPost.fromJson(e as Map<String, dynamic>, baseUrl: s.api.baseUrl))
+          .map((e) => EngagementApi.parsePost(e as Map<String, dynamic>, baseUrl: s.api.baseUrl))
           .toList();
       final seen = _serverMyPosts.map((e) => e.id).toSet();
       for (final p in incoming) {
@@ -106,7 +121,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
 
   List<CommunityPost> _effectiveMyPosts() {
     final s = widget.state;
-    if (s.api.isConfigured && _serverMyPosts.isNotEmpty) {
+    if (s.api.isConfigured && _postsLoaded) {
       return _serverMyPosts;
     }
     return s.posts
@@ -120,6 +135,64 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     return s.activeStories
         .where((st) => st.isOwner || st.authorId == myId || st.authorName == s.displayName)
         .toList();
+  }
+
+  List<Recipe> _effectiveMyRecipes() {
+    final s = widget.state;
+    if (s.api.isConfigured && _recipesLoaded) {
+      return _serverMyRecipes;
+    }
+    final myId = s.myProfile?.id ?? s.currentUserId;
+    return s.recipes
+        .where((r) => r.isOwner || (myId != null && r.authorId == myId))
+        .toList();
+  }
+
+  Future<void> _openCreateRecipe() async {
+    final created = await SmartCookBottomSheet.show<Recipe>(
+      context: context,
+      builder: (_) => CreateRecipeSheet(state: widget.state),
+    );
+    if (created != null && mounted) {
+      if (!widget.state.api.isConfigured) {
+        setState(() {});
+      } else {
+        await _loadOwnData();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Đã đăng công thức thành công!')),
+      );
+    }
+  }
+
+  Future<void> _deleteRecipe(Recipe recipe) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xóa công thức?'),
+        content: Text('Công thức "${recipe.name}" sẽ bị xóa khỏi trang cá nhân.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Xóa', style: TextStyle(color: ctx.scColors.error)),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true && mounted) {
+      try {
+        await widget.state.deleteUserRecipe(recipe.id);
+        _serverMyRecipes.removeWhere((r) => r.id == recipe.id);
+        setState(() {});
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+    }
   }
 
   Future<void> _openCreateStory() async {
@@ -148,53 +221,27 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Future<void> _editPost(CommunityPost post) async {
-    final ctrl = TextEditingController(text: post.text);
-    String privacy = post.isPrivate ? 'Chỉ mình tôi' : 'Công khai';
-
-    final saved = await showDialog<bool>(
+    final result = await showDialog<({String text, String privacy})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: const Text('Chỉnh sửa bài viết'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SmartCookTextField(
-                controller: ctrl,
-                label: 'Nội dung bài viết',
-                minLines: 2,
-                maxLines: 5,
-                autocorrect: false,
-                enableSuggestions: false,
-                textCapitalization: TextCapitalization.sentences,
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: privacy,
-                decoration: const InputDecoration(labelText: 'Quyền riêng tư'),
-                items: const [
-                  DropdownMenuItem(value: 'Công khai', child: Text('Công khai')),
-                  DropdownMenuItem(value: 'Chỉ mình tôi', child: Text('Chỉ mình tôi')),
-                ],
-                onChanged: (v) => setDialog(() => privacy = v ?? privacy),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Lưu')),
-          ],
-        ),
+      builder: (_) => _EditPostDialog(
+        initialText: post.text,
+        initialPrivacy: post.isPrivate ? 'Chỉ mình tôi' : 'Công khai',
       ),
     );
-    final nextText = ctrl.text.trim();
-    ctrl.dispose();
 
-    if (saved == true && mounted) {
+    if (result != null && mounted) {
       try {
-        await widget.state.updatePost(post, text: nextText, privacy: privacy);
+        await widget.state.updatePost(
+          post,
+          text: result.text,
+          privacy: result.privacy,
+        );
+        if (!mounted) return;
         await _loadOwnData();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã cập nhật bài viết (${result.privacy}).')),
+        );
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -249,8 +296,14 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
             padding: const EdgeInsets.fromLTRB(18, 12, 12, 4),
             child: Row(
               children: [
-                Text('Trang cá nhân', style: t.h1.copyWith(fontSize: 22)),
-                const Spacer(),
+                Expanded(
+                  child: Text(
+                    'Trang cá nhân',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: t.h1.copyWith(fontSize: 22),
+                  ),
+                ),
                 IconButton(
                   tooltip: 'Khám phá mọi người',
                   onPressed: () => Navigator.push(
@@ -280,17 +333,25 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 isOwnProfile: true,
                 tabController: _tabController,
                 posts: _effectiveMyPosts(),
+                recipes: _effectiveMyRecipes(),
                 stories: _effectiveMyStories(),
                 privacyFilter: _privacyFilter,
+                recipePrivacyFilter: _recipePrivacyFilter,
                 hasMorePosts: _hasMorePosts,
                 loadingMorePosts: _loadingMore,
                 onPrivacyFilterChanged: (val) {
                   setState(() => _privacyFilter = val);
                   _loadOwnData();
                 },
+                onRecipePrivacyFilterChanged: (val) {
+                  setState(() => _recipePrivacyFilter = val);
+                  _loadOwnData();
+                },
                 onLoadMorePosts: _loadMoreOwnPosts,
                 onEditProfileTap: _navigateToEditProfile,
                 onAddStoryTap: _openCreateStory,
+                onAddRecipeTap: _openCreateRecipe,
+                onDeleteRecipeTap: _deleteRecipe,
                 onShareTap: () {
                   Clipboard.setData(ClipboardData(text: 'https://smartcook.vn/u/$slug'));
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -305,6 +366,89 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Hộp thoại chỉnh sửa bài viết riêng tư với lifecycle controller an toàn.
+class _EditPostDialog extends StatefulWidget {
+  const _EditPostDialog({
+    required this.initialText,
+    required this.initialPrivacy,
+  });
+
+  final String initialText;
+  final String initialPrivacy;
+
+  @override
+  State<_EditPostDialog> createState() => _EditPostDialogState();
+}
+
+class _EditPostDialogState extends State<_EditPostDialog> {
+  late final TextEditingController _ctrl;
+  late String _privacy;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialText);
+    _privacy = widget.initialPrivacy;
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Chỉnh sửa bài viết'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SmartCookTextField(
+              controller: _ctrl,
+              label: 'Nội dung bài viết',
+              minLines: 2,
+              maxLines: 5,
+              autocorrect: false,
+              enableSuggestions: false,
+              textCapitalization: TextCapitalization.sentences,
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _privacy,
+              decoration: const InputDecoration(labelText: 'Quyền riêng tư'),
+              items: const [
+                DropdownMenuItem(value: 'Công khai', child: Text('Công khai')),
+                DropdownMenuItem(value: 'Chỉ mình tôi', child: Text('Chỉ mình tôi')),
+              ],
+              onChanged: (v) {
+                if (v != null && mounted) {
+                  setState(() => _privacy = v);
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(
+            context,
+            (text: _ctrl.text.trim(), privacy: _privacy),
+          ),
+          child: const Text('Lưu'),
+        ),
+      ],
     );
   }
 }

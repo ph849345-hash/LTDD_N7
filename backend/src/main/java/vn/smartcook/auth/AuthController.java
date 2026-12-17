@@ -66,6 +66,27 @@ public class AuthController {
         return Map.of("message", "Đã đăng xuất.");
     }
 
+    @PostMapping("/forgot-password/request-otp")
+    ResponseEntity<OtpService.OtpDispatchResponse> requestPasswordResetOtp(@Valid @RequestBody ForgotPasswordOtpRequest request) {
+        return ResponseEntity.ok(authService.requestPasswordResetOtp(request.identifier()));
+    }
+
+    @PostMapping("/forgot-password/reset")
+    ResponseEntity<AuthService.PasswordResetResponse> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        return ResponseEntity.ok(
+                authService.resetPasswordWithOtp(request.identifier(), request.otp(), request.newPassword())
+        );
+    }
+
+    @PostMapping("/change-password")
+    ResponseEntity<Map<String, Object>> changePassword(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody ChangePasswordRequest request) {
+        return ResponseEntity.ok(
+                authService.changePassword(authorization, request.currentPassword(), request.newPassword())
+        );
+    }
+
     public record RegisterRequest(
             @NotBlank @Size(min = 2, max = 100) String fullName,
             @NotBlank @Email @Size(max = 254) String email,
@@ -91,5 +112,20 @@ public class AuthController {
             String identifier,
             String email,
             @NotBlank String password
+    ) { }
+
+    public record ForgotPasswordOtpRequest(
+            @NotBlank @Size(min = 3, max = 254) String identifier
+    ) { }
+
+    public record ResetPasswordRequest(
+            @NotBlank @Size(min = 3, max = 254) String identifier,
+            @NotBlank @Size(min = 4, max = 10) String otp,
+            @NotBlank @Size(min = 8, max = 72) String newPassword
+    ) { }
+
+    public record ChangePasswordRequest(
+            @NotBlank String currentPassword,
+            @NotBlank @Size(min = 8, max = 72) String newPassword
     ) { }
 }

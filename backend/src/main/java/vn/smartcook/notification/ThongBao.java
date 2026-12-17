@@ -28,6 +28,9 @@ public class ThongBao {
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
+    @Column(name = "lien_ket_id")
+    private UUID refId;
+
     @PrePersist
     void onCreate() {
         if (id == null) id = UUID.randomUUID();
@@ -47,4 +50,6 @@ public class ThongBao {
     public boolean isRead() { return read; }
     public void setRead(boolean read) { this.read = read; }
     public LocalDateTime getCreatedAt() { return createdAt; }
+    public UUID getRefId() { return refId; }
+    public void setRefId(UUID refId) { this.refId = refId; }
 }

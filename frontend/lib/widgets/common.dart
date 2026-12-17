@@ -753,12 +753,14 @@ class SmartCookRecipeCard extends StatelessWidget {
     required this.onTap,
     this.onFavorite,
     this.heroTagPrefix = 'recipe',
+    this.allergyWarnings = const [],
   });
 
   final Recipe recipe;
   final VoidCallback onTap;
   final VoidCallback? onFavorite;
   final String heroTagPrefix;
+  final List<String> allergyWarnings;
 
   @override
   Widget build(BuildContext context) {
@@ -793,6 +795,16 @@ class SmartCookRecipeCard extends StatelessWidget {
                 Row(
                   children: [
                     ScTag(recipe.category),
+                    if (allergyWarnings.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: ScTag(
+                          'Tránh: ${allergyWarnings.first}',
+                          color: c.error.withValues(alpha: 0.14),
+                          textColor: c.error,
+                        ),
+                      ),
+                    ],
                     const Spacer(),
                     if (onFavorite != null)
                       GestureDetector(
@@ -819,10 +831,15 @@ class SmartCookRecipeCard extends StatelessWidget {
                   children: [
                     SmartCookSvgIcon('clock', size: 14, color: c.textSecondary),
                     const SizedBox(width: 4),
-                    Text('${recipe.minutes}p', style: t.bodySmall),
-                    const SizedBox(width: 8),
-                    Text('•  ${recipe.difficulty}', style: t.bodySmall),
-                    const Spacer(),
+                    Expanded(
+                      child: Text(
+                        '${recipe.minutes}p • ${recipe.difficulty}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: t.bodySmall,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
                     Text(
                       '${recipe.cost} đ',
                       style: t.label.copyWith(color: c.primary, fontWeight: FontWeight.w800),
@@ -861,12 +878,16 @@ class SmartCookIngredientCard extends StatelessWidget {
     required this.onDecrease,
     required this.onIncrease,
     required this.onDelete,
+    this.onEdit,
   });
 
   final FridgeItem item;
   final VoidCallback onDecrease;
   final VoidCallback onIncrease;
   final VoidCallback onDelete;
+  final VoidCallback? onEdit;
+
+  String _fmtDate(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}';
 
   @override
   Widget build(BuildContext context) {
@@ -884,8 +905,12 @@ class SmartCookIngredientCard extends StatelessWidget {
     final String statusText = expired
         ? 'Hết hạn'
         : (item.daysLeft == 0 ? 'Hết hạn hôm nay' : 'Còn ${item.daysLeft} ngày');
+    final String dateMeta = item.addedDate != null
+        ? 'Mua ${_fmtDate(item.addedDate!)} • HSD ${_fmtDate(item.expiry)}'
+        : 'HSD ${_fmtDate(item.expiry)}';
 
     return SmartCookCard(
+      onTap: onEdit,
       padding: const EdgeInsets.all(12),
       borderColor: expired ? c.error.withValues(alpha: 0.45) : (soon ? c.warning.withValues(alpha: 0.45) : c.divider),
       child: Row(
@@ -905,7 +930,7 @@ class SmartCookIngredientCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h3.copyWith(fontSize: 14.5)),
-                const SizedBox(height: 5),
+                const SizedBox(height: 4),
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
@@ -918,6 +943,13 @@ class SmartCookIngredientCard extends StatelessWidget {
                     ),
                   ],
                 ),
+                const SizedBox(height: 3),
+                Text(
+                  dateMeta,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.caption.copyWith(fontSize: 11, color: c.textSecondary),
+                ),
               ],
             ),
           ),
@@ -928,12 +960,16 @@ class SmartCookIngredientCard extends StatelessWidget {
               _MiniIconBtn(icon: 'minus', onTap: onDecrease),
               const SizedBox(width: 4),
               _MiniIconBtn(icon: 'plus', onTap: onIncrease),
-              const SizedBox(width: 6),
+              if (onEdit != null) ...[
+                const SizedBox(width: 4),
+                _MiniIconBtn(icon: 'edit', onTap: onEdit!),
+              ],
+              const SizedBox(width: 4),
               InkWell(
                 onTap: onDelete,
                 borderRadius: BorderRadius.circular(10),
                 child: Padding(
-                  padding: const EdgeInsets.all(6),
+                  padding: const EdgeInsets.all(5),
                   child: SmartCookSvgIcon('trash', size: 17, color: c.error),
                 ),
               ),

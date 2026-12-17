@@ -26,3 +26,14 @@ backend/.env
 *.jks
 *.keystore
 key.properties
+
+# IDE / Local workspace
+.idea/
+*.iml
+
+# Runtime uploaded media & cached recipe images (re-sync via tools/refresh-recipe-images.ps1)
+backend/uploads/
+
+# Built Android packages
+*.apk
+*.aab

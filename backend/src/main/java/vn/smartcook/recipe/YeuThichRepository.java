@@ -8,4 +8,5 @@ public interface YeuThichRepository extends JpaRepository<YeuThichCongThuc, YeuT
     List<YeuThichCongThuc> findByAccountId(UUID accountId);
     boolean existsByAccountIdAndRecipeId(UUID accountId, UUID recipeId);
     void deleteByAccountIdAndRecipeId(UUID accountId, UUID recipeId);
+    void deleteByRecipeId(UUID recipeId);
 }

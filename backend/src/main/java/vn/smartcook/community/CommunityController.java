@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
 import org.springframework.data.domain.Page;
@@ -21,44 +22,66 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.auth.TaiKhoan;
 import vn.smartcook.auth.TaiKhoanRepository;
+import vn.smartcook.engagement.EngagementService;
 import vn.smartcook.profile.TheoDoiRepository;
 
 @RestController
 @RequestMapping("/api/community")
 public class CommunityController {
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
-            "jpg", "jpeg", "png", "webp", "heic", "heif", "gif"
+            "jpg", "jpeg", "jfif", "png", "webp", "heic", "heif", "gif",
+            "mp4", "mov", "webm", "m4v"
+    );
+    private static final Set<String> ALLOWED_POST_TYPES = Set.of(
+            "post", "recipe", "menu", "question", "video"
+    );
+    private static final Set<String> ALLOWED_REACTIONS = Set.of(
+            "like", "love", "care", "haha", "wow", "sad", "angry"
     );
 
     private final BaiVietRepository postRepo;
     private final BinhLuanRepository commentRepo;
     private final LuotThichRepository likeRepo;
+    private final LuuBaiVietRepository bookmarkRepo;
     private final TaiKhoanRepository accountRepo;
     private final TheoDoiRepository followRepo;
+    private EngagementService engagementService;
     private final Path uploadDir;
 
+    @Autowired
     public CommunityController(
             BaiVietRepository postRepo,
             BinhLuanRepository commentRepo,
             LuotThichRepository likeRepo,
+            LuuBaiVietRepository bookmarkRepo,
             TaiKhoanRepository accountRepo,
             TheoDoiRepository followRepo
     ) {
         this.postRepo = postRepo;
         this.commentRepo = commentRepo;
         this.likeRepo = likeRepo;
+        this.bookmarkRepo = bookmarkRepo;
         this.accountRepo = accountRepo;
         this.followRepo = followRepo;
         this.uploadDir = Paths.get("uploads", "community").toAbsolutePath().normalize();
     }
 
+    @Autowired(required = false)
+    public void setEngagementService(EngagementService engagementService) {
+        this.engagementService = engagementService;
+    }
+
     /**
-     * Bảng tin công đồng hỗ trợ phân trang (?page=0&size=10), chỉ trả về bài viết Công khai.
+     * Bảng tin cộng đồng hỗ trợ phân trang, lọc loại bài, tìm kiếm, thịnh hành, đang theo dõi, ẩn bài & chặn người dùng.
      */
     @GetMapping("/posts")
     public Map<String, Object> listPosts(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "all") String postType,
+            @RequestParam(defaultValue = "latest") String sort,
+            @RequestParam(defaultValue = "") String q,
+            @RequestParam(defaultValue = "false") boolean followingOnly,
             HttpServletRequest request) {
         UUID viewerId = getAccountId(request);
         int safePage = Math.max(0, page);
@@ -68,13 +91,54 @@ public class CommunityController {
             initSamplePosts();
         }
 
-        Page<BaiVietCongDong> pageResult = postRepo.findByPrivacyOrderByCreatedAtDesc(
-                "public", PageRequest.of(safePage, safeSize));
+        String normType = postType == null ? "all" : postType.trim().toLowerCase(Locale.ROOT);
+        String normSort = sort == null ? "latest" : sort.trim().toLowerCase(Locale.ROOT);
+        String query = q == null ? "" : q.trim().toLowerCase(Locale.ROOT);
+        boolean hasFilter = !"all".equals(normType) || "trending".equals(normSort) || !query.isEmpty() || followingOnly;
+
         Set<UUID> followingIds = viewerId == null
                 ? Collections.emptySet()
                 : new HashSet<>(followRepo.findFollowingIds(viewerId));
+        Set<UUID> blockedIds = (engagementService != null && viewerId != null)
+                ? engagementService.blockedWith(viewerId)
+                : Collections.emptySet();
+        Set<UUID> hiddenPostIds = (engagementService != null && viewerId != null)
+                ? engagementService.hiddenPostIds(viewerId)
+                : Collections.emptySet();
 
-        List<Map<String, Object>> dtos = pageResult.getContent().stream()
+        if (!hasFilter && blockedIds.isEmpty() && hiddenPostIds.isEmpty()) {
+            Page<BaiVietCongDong> pageResult = postRepo.findByPrivacyOrderByCreatedAtDesc(
+                    "public", PageRequest.of(safePage, safeSize));
+            List<Map<String, Object>> dtos = pageResult.getContent().stream()
+                    .map(p -> toDto(p, viewerId, followingIds))
+                    .toList();
+            Map<String, Object> resp = new HashMap<>();
+            resp.put("posts", dtos);
+            resp.put("page", safePage);
+            resp.put("size", safeSize);
+            resp.put("hasMore", pageResult.hasNext());
+            resp.put("nextPage", pageResult.hasNext() ? safePage + 1 : null);
+            resp.put("totalElements", pageResult.getTotalElements());
+            return resp;
+        }
+
+        List<BaiVietCongDong> allPublic = postRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(p -> !"private".equals(p.getPrivacy()))
+                .filter(p -> !hiddenPostIds.contains(p.getId()))
+                .filter(p -> p.getAuthor() == null || !blockedIds.contains(p.getAuthor().getId()))
+                .filter(p -> "all".equals(normType) || normType.equals(p.getPostType()))
+                .filter(p -> !followingOnly || (p.getAuthor() != null && followingIds.contains(p.getAuthor().getId())))
+                .filter(p -> query.isEmpty() || matchesSearch(p, query))
+                .toList();
+
+        List<BaiVietCongDong> ordered = new ArrayList<>(allPublic);
+        if ("trending".equals(normSort)) {
+            ordered.sort((a, b) -> Integer.compare(trendingScore(b), trendingScore(a)));
+        }
+
+        int from = Math.min(safePage * safeSize, ordered.size());
+        int to = Math.min(from + safeSize, ordered.size());
+        List<Map<String, Object>> dtos = ordered.subList(from, to).stream()
                 .map(p -> toDto(p, viewerId, followingIds))
                 .toList();
 
@@ -82,10 +146,25 @@ public class CommunityController {
         resp.put("posts", dtos);
         resp.put("page", safePage);
         resp.put("size", safeSize);
-        resp.put("hasMore", pageResult.hasNext());
-        resp.put("nextPage", pageResult.hasNext() ? safePage + 1 : null);
-        resp.put("totalElements", pageResult.getTotalElements());
+        resp.put("hasMore", to < ordered.size());
+        resp.put("nextPage", to < ordered.size() ? safePage + 1 : null);
+        resp.put("totalElements", ordered.size());
         return resp;
+    }
+
+    @GetMapping("/posts/{id}")
+    public Map<String, Object> getPost(@PathVariable UUID id, HttpServletRequest request) {
+        UUID viewerId = getAccountId(request);
+        BaiVietCongDong post = postRepo.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bài viết."));
+        if ("private".equals(post.getPrivacy())
+                && (viewerId == null || post.getAuthor() == null || !post.getAuthor().getId().equals(viewerId))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem bài viết riêng tư này.");
+        }
+        Set<UUID> followingIds = viewerId == null
+                ? Collections.emptySet()
+                : new HashSet<>(followRepo.findFollowingIds(viewerId));
+        return Map.of("post", toDto(post, viewerId, followingIds));
     }
 
     /**
@@ -206,6 +285,11 @@ public class CommunityController {
         String text = (String) body.get("text");
         String dishName = (String) body.get("dishName");
         String imageUrl = (String) body.get("imageUrl");
+        String videoUrl = body.get("videoUrl") != null ? body.get("videoUrl").toString().trim() : null;
+        if (videoUrl != null && videoUrl.isBlank()) videoUrl = null;
+        if (videoUrl != null && videoUrl.length() > 500) videoUrl = videoUrl.substring(0, 500);
+        String rawType = body.get("postType") != null ? body.get("postType").toString().trim().toLowerCase(Locale.ROOT) : "post";
+        String postType = ALLOWED_POST_TYPES.contains(rawType) ? rawType : "post";
         String privacy = normalizePrivacy(body.get("privacy") != null ? body.get("privacy").toString() : "public");
         Object rawUrls = body.get("imageUrls");
 
@@ -225,10 +309,12 @@ public class CommunityController {
 
         BaiVietCongDong p = new BaiVietCongDong();
         p.setAuthor(author);
-        p.setTitle(dishName != null && !dishName.isBlank() ? "Thành phẩm: " + dishName.trim() : "Bếp nhà hôm nay");
+        p.setPostType(postType);
+        p.setVideoUrl(videoUrl);
+        p.setTitle(resolvePostTitle(postType, dishName));
         p.setContent(text != null ? text.trim() : "");
         p.setDishName(dishName != null && !dishName.isBlank() ? dishName.trim() : null);
-        p.setImageUrl(storedImages != null ? storedImages : "assets/images/food_hero.png");
+        p.setImageUrl(storedImages);
         p.setPrivacy(privacy);
         p.setLikes(0);
 
@@ -261,6 +347,10 @@ public class CommunityController {
             Object raw = body.get("dishName");
             post.setDishName(raw == null || raw.toString().isBlank() ? null : raw.toString().trim());
         }
+        if (body.containsKey("postType") && body.get("postType") != null) {
+            String pt = body.get("postType").toString().trim().toLowerCase(Locale.ROOT);
+            if (ALLOWED_POST_TYPES.contains(pt)) post.setPostType(pt);
+        }
         post = postRepo.save(post);
         return Map.of("post", toDto(post, accountId, Collections.emptySet()));
     }
@@ -277,13 +367,151 @@ public class CommunityController {
         if (post.getAuthor() == null || !post.getAuthor().getId().equals(accountId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn chỉ có thể xóa bài viết của chính mình.");
         }
+        if (engagementService != null) {
+            engagementService.cleanupPost(id);
+        }
+        bookmarkRepo.deleteByIdPostId(id);
         postRepo.delete(post);
         return Map.of("message", "Đã xóa bài viết.");
     }
 
+    @PostMapping("/posts/{id}/share")
+    @Transactional
+    public Map<String, Object> sharePost(@PathVariable UUID id, HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        BaiVietCongDong post = postRepo.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bài viết."));
+        post.setShares(post.getShares() + 1);
+        postRepo.save(post);
+        if (engagementService != null && accountId != null && post.getAuthor() != null) {
+            engagementService.notifyUser(
+                    post.getAuthor().getId(),
+                    accountId,
+                    "share",
+                    "Bài viết được chia sẻ",
+                    engagementService.displayName(accountId) + " đã chia sẻ bài viết \"" + post.getTitle() + "\".",
+                    post.getId()
+            );
+        }
+        return Map.of(
+                "shares", post.getShares(),
+                "shareLink", "https://smartcook.app/posts/" + post.getId(),
+                "message", "Đã chia sẻ bài viết!"
+        );
+    }
+
+    @PostMapping("/posts/{id}/vote")
+    @Transactional
+    public Map<String, Object> votePost(@PathVariable UUID id, HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập để bình chọn.");
+        }
+        if (!postRepo.existsById(id)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bài viết.");
+        }
+        boolean voted = engagementService != null && engagementService.toggleVote(accountId, id);
+        int count = engagementService != null ? engagementService.voteCount(id) : (voted ? 1 : 0);
+        return Map.of(
+                "voted", voted,
+                "voteCount", count,
+                "message", voted ? "Đã bình chọn cho món ăn này!" : "Đã bỏ bình chọn."
+        );
+    }
+
+    @PostMapping("/posts/{id}/hide")
+    @Transactional
+    public Map<String, Object> hidePost(@PathVariable UUID id, HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        if (!postRepo.existsById(id)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bài viết.");
+        }
+        if (engagementService != null) engagementService.hidePost(accountId, id);
+        return Map.of("hidden", true, "message", "Đã ẩn bài viết khỏi bảng tin của bạn.");
+    }
+
+    @DeleteMapping("/posts/{id}/hide")
+    @Transactional
+    public Map<String, Object> unhidePost(@PathVariable UUID id, HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        if (engagementService != null) engagementService.unhidePost(accountId, id);
+        return Map.of("hidden", false, "message", "Đã hiển thị lại bài viết.");
+    }
+
+    /**
+     * Lấy danh sách bài viết cộng đồng mà người dùng hiện tại đã đánh dấu lưu.
+     */
+    @GetMapping("/bookmarks")
+    public Map<String, Object> listBookmarkedPosts(HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập để xem bài viết đã lưu.");
+        }
+        List<LuuBaiViet> bookmarks = bookmarkRepo.findByIdAccountIdOrderByCreatedAtDesc(accountId);
+        if (bookmarks.isEmpty()) {
+            return Map.of("posts", Collections.emptyList());
+        }
+        List<UUID> postIds = bookmarks.stream()
+                .map(b -> b.getId().getPostId())
+                .toList();
+        Map<UUID, BaiVietCongDong> byId = new HashMap<>();
+        for (BaiVietCongDong post : postRepo.findAllById(postIds)) {
+            byId.put(post.getId(), post);
+        }
+        Set<UUID> followingIds = new HashSet<>(followRepo.findFollowingIds(accountId));
+        List<Map<String, Object>> dtos = new ArrayList<>();
+        for (UUID postId : postIds) {
+            BaiVietCongDong post = byId.get(postId);
+            if (post == null) continue;
+            boolean canView = !"private".equals(post.getPrivacy())
+                    || (post.getAuthor() != null && post.getAuthor().getId().equals(accountId));
+            if (!canView) continue;
+            dtos.add(toDto(post, accountId, followingIds));
+        }
+        return Map.of("posts", dtos);
+    }
+
+    @PostMapping("/posts/{id}/bookmark")
+    @Transactional
+    public Map<String, Object> toggleBookmark(@PathVariable UUID id, HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập để lưu bài viết.");
+        }
+        BaiVietCongDong post = postRepo.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bài viết."));
+        if ("private".equals(post.getPrivacy())
+                && (post.getAuthor() == null || !post.getAuthor().getId().equals(accountId))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền lưu bài viết riêng tư này.");
+        }
+
+        boolean alreadySaved = bookmarkRepo.existsByIdPostIdAndIdAccountId(id, accountId);
+        boolean nowBookmarked;
+        if (alreadySaved) {
+            bookmarkRepo.deleteByIdPostIdAndIdAccountId(id, accountId);
+            nowBookmarked = false;
+        } else {
+            bookmarkRepo.save(new LuuBaiViet(id, accountId));
+            nowBookmarked = true;
+        }
+        return Map.of(
+                "bookmarked", nowBookmarked,
+                "message", nowBookmarked ? "Đã lưu bài viết vào dữ liệu cá nhân." : "Đã bỏ lưu bài viết."
+        );
+    }
+
     @PostMapping("/posts/{id}/like")
     @Transactional
-    public Map<String, Object> likePost(@PathVariable UUID id, HttpServletRequest request) {
+    public Map<String, Object> likePost(
+            @PathVariable UUID id,
+            @RequestBody(required = false) Map<String, Object> body,
+            HttpServletRequest request) {
         UUID accountId = getAccountId(request);
         if (accountId == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
@@ -295,23 +523,54 @@ public class CommunityController {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền truy cập bài viết này.");
         }
 
-        boolean alreadyLiked = likeRepo.existsByIdPostIdAndIdAccountId(id, accountId);
-        boolean nowLiked;
-        if (alreadyLiked) {
-            likeRepo.deleteByIdPostIdAndIdAccountId(id, accountId);
-            post.setLikes(Math.max(0, post.getLikes() - 1));
-            nowLiked = false;
-        } else {
-            likeRepo.save(new LuotThichBaiViet(id, accountId));
+        String rawReaction = (body != null && body.get("reaction") != null)
+                ? body.get("reaction").toString().trim()
+                : null;
+        String requestedReaction = (rawReaction != null && !rawReaction.isEmpty())
+                ? normalizeReaction(rawReaction)
+                : null;
+
+        Optional<LuotThichBaiViet> existingOpt = likeRepo.findByIdPostIdAndIdAccountId(id, accountId);
+        String myReaction;
+        if (existingOpt.isEmpty()) {
+            String chosen = requestedReaction != null ? requestedReaction : "love";
+            likeRepo.save(new LuotThichBaiViet(id, accountId, chosen));
             post.setLikes(post.getLikes() + 1);
-            nowLiked = true;
+            myReaction = chosen;
+        } else {
+            LuotThichBaiViet existing = existingOpt.get();
+            String currentType = normalizeReaction(existing.getReactionType());
+            if (requestedReaction == null || requestedReaction.equals(currentType)) {
+                likeRepo.delete(existing);
+                post.setLikes(Math.max(0, post.getLikes() - 1));
+                myReaction = null;
+            } else {
+                existing.setReactionType(requestedReaction);
+                likeRepo.save(existing);
+                myReaction = requestedReaction;
+            }
         }
         postRepo.save(post);
-        return Map.of(
-                "likes", post.getLikes(),
-                "liked", nowLiked,
-                "message", nowLiked ? "Đã thả tim bài viết." : "Đã bỏ thích bài viết."
-        );
+
+        if (myReaction != null && engagementService != null && post.getAuthor() != null) {
+            engagementService.notifyUser(
+                    post.getAuthor().getId(),
+                    accountId,
+                    "reaction",
+                    "Có người thả cảm xúc",
+                    engagementService.displayName(accountId) + " đã thả cảm xúc vào bài viết \"" + post.getTitle() + "\".",
+                    post.getId()
+            );
+        }
+
+        Map<String, Integer> reactionCounts = computeReactionCounts(id, post.getLikes());
+        Map<String, Object> resp = new HashMap<>();
+        resp.put("likes", post.getLikes());
+        resp.put("liked", myReaction != null);
+        resp.put("myReaction", myReaction);
+        resp.put("reactions", reactionCounts);
+        resp.put("message", myReaction != null ? "Đã thả cảm xúc bài viết." : "Đã bỏ cảm xúc bài viết.");
+        return resp;
     }
 
     @GetMapping("/posts/{id}/comments")
@@ -324,17 +583,13 @@ public class CommunityController {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem bài viết riêng tư này.");
         }
 
+        UUID postAuthorId = post.getAuthor() != null ? post.getAuthor().getId() : null;
         List<BinhLuanBaiViet> comments = commentRepo.findByPostIdOrderByCreatedAtAsc(id);
-        List<Map<String, Object>> dtos = comments.stream().map(c -> {
-            Map<String, Object> m = new HashMap<>();
-            m.put("id", c.getId().toString());
-            m.put("authorId", c.getAuthor() != null ? c.getAuthor().getId().toString() : null);
-            m.put("author", c.getAuthor() != null ? c.getAuthor().getFullName() : "Đầu bếp SmartCook");
-            m.put("authorAvatarUrl", c.getAuthor() != null ? c.getAuthor().getAvatarUrl() : null);
-            m.put("content", c.getContent());
-            m.put("createdAt", c.getCreatedAt().toString());
-            return m;
-        }).toList();
+        List<BinhLuanBaiViet> sorted = new ArrayList<>(comments);
+        sorted.sort((a, b) -> Boolean.compare(b.isPinned(), a.isPinned()));
+        List<Map<String, Object>> dtos = sorted.stream()
+                .map(c -> commentToDto(c, postAuthorId, viewerId))
+                .toList();
         return Map.of("comments", dtos);
     }
 
@@ -359,20 +614,183 @@ public class CommunityController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nội dung bình luận không được để trống.");
         }
 
+        UUID rootParentId = null;
+        String replyToAuthor = null;
+        UUID targetCommentAuthorId = null;
+        String rawParentId = body.get("parentId");
+        if (rawParentId != null && !rawParentId.isBlank()) {
+            UUID targetParentUuid;
+            try {
+                targetParentUuid = UUID.fromString(rawParentId.trim());
+            } catch (IllegalArgumentException ex) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mã bình luận cần trả lời không hợp lệ.");
+            }
+            BinhLuanBaiViet targetComment = commentRepo.findById(targetParentUuid)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bình luận cần trả lời."));
+            if (targetComment.getPost() == null || !targetComment.getPost().getId().equals(id)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Bình luận cần trả lời không thuộc bài viết này.");
+            }
+            rootParentId = targetComment.getParentId() != null ? targetComment.getParentId() : targetComment.getId();
+            replyToAuthor = targetComment.getAuthor() != null ? targetComment.getAuthor().getFullName() : "Đầu bếp SmartCook";
+            if (targetComment.getAuthor() != null) targetCommentAuthorId = targetComment.getAuthor().getId();
+        }
+
         BinhLuanBaiViet comment = new BinhLuanBaiViet();
         comment.setPost(post);
         comment.setAuthor(author);
         comment.setContent(text.trim());
+        comment.setParentId(rootParentId);
+        comment.setReplyToAuthor(replyToAuthor);
         comment = commentRepo.save(comment);
 
-        Map<String, Object> res = new HashMap<>();
-        res.put("id", comment.getId().toString());
-        res.put("authorId", author.getId().toString());
-        res.put("author", author.getFullName());
-        res.put("authorAvatarUrl", author.getAvatarUrl());
-        res.put("content", comment.getContent());
-        res.put("createdAt", comment.getCreatedAt().toString());
-        return Map.of("comment", res);
+        if (engagementService != null) {
+            if (targetCommentAuthorId != null) {
+                engagementService.notifyUser(
+                        targetCommentAuthorId,
+                        accountId,
+                        "reply",
+                        "Có người trả lời bình luận",
+                        author.getFullName() + " đã trả lời bạn: \"" + comment.getContent() + "\"",
+                        post.getId()
+                );
+            } else if (post.getAuthor() != null) {
+                engagementService.notifyUser(
+                        post.getAuthor().getId(),
+                        accountId,
+                        "comment",
+                        "Bình luận mới trên bài viết",
+                        author.getFullName() + " đã bình luận: \"" + comment.getContent() + "\"",
+                        post.getId()
+                );
+            }
+        }
+
+        UUID postAuthorId = post.getAuthor() != null ? post.getAuthor().getId() : null;
+        return Map.of("comment", commentToDto(comment, postAuthorId, accountId));
+    }
+
+    @PatchMapping("/posts/{id}/comments/{commentId}/pin")
+    @Transactional
+    public Map<String, Object> togglePinComment(
+            @PathVariable UUID id,
+            @PathVariable UUID commentId,
+            HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        BaiVietCongDong post = postRepo.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bài viết."));
+        if (post.getAuthor() == null || !post.getAuthor().getId().equals(accountId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ chủ bài viết mới có thể ghim bình luận nổi bật.");
+        }
+        BinhLuanBaiViet comment = commentRepo.findById(commentId)
+                .filter(c -> c.getPost() != null && c.getPost().getId().equals(id))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bình luận."));
+        comment.setPinned(!comment.isPinned());
+        comment = commentRepo.save(comment);
+        return Map.of(
+                "comment", commentToDto(comment, post.getAuthor().getId(), accountId),
+                "message", comment.isPinned() ? "Đã ghim bình luận nổi bật." : "Đã bỏ ghim bình luận."
+        );
+    }
+
+    @PostMapping("/posts/{id}/comments/{commentId}/react")
+    @Transactional
+    public Map<String, Object> reactComment(
+            @PathVariable UUID id,
+            @PathVariable UUID commentId,
+            @RequestBody(required = false) Map<String, Object> body,
+            HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        BinhLuanBaiViet comment = commentRepo.findById(commentId)
+                .filter(c -> c.getPost() != null && c.getPost().getId().equals(id))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bình luận."));
+        String raw = body != null && body.get("reaction") != null ? body.get("reaction").toString().trim() : null;
+        String chosen = (raw != null && !raw.isEmpty()) ? normalizeReaction(raw) : null;
+        String myReaction = engagementService != null ? engagementService.reactToComment(accountId, commentId, chosen) : null;
+        Map<String, Integer> counts = engagementService != null ? engagementService.commentReactionCounts(commentId) : Map.of();
+        if (myReaction != null && engagementService != null && comment.getAuthor() != null) {
+            engagementService.notifyUser(
+                    comment.getAuthor().getId(),
+                    accountId,
+                    "reaction",
+                    "Có người thích bình luận của bạn",
+                    engagementService.displayName(accountId) + " đã thả cảm xúc vào bình luận của bạn.",
+                    id
+            );
+        }
+        return Map.of("myReaction", myReaction == null ? "" : myReaction, "reactions", counts);
+    }
+
+    @DeleteMapping("/posts/{id}/comments/{commentId}")
+    @Transactional
+    public Map<String, Object> deleteComment(
+            @PathVariable UUID id,
+            @PathVariable UUID commentId,
+            HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        BinhLuanBaiViet comment = commentRepo.findById(commentId)
+                .filter(c -> c.getPost() != null && c.getPost().getId().equals(id))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bình luận."));
+        UUID postAuthorId = comment.getPost() != null && comment.getPost().getAuthor() != null
+                ? comment.getPost().getAuthor().getId() : null;
+        UUID commentAuthorId = comment.getAuthor() != null ? comment.getAuthor().getId() : null;
+        if (!accountId.equals(commentAuthorId) && !accountId.equals(postAuthorId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xóa bình luận này.");
+        }
+        commentRepo.delete(comment);
+        return Map.of("deleted", true, "message", "Đã xóa bình luận.");
+    }
+
+    @GetMapping("/my-comments")
+    public Map<String, Object> listMyComments(HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (BinhLuanBaiViet c : commentRepo.findAll()) {
+            if (c.getAuthor() != null && accountId.equals(c.getAuthor().getId())) {
+                BaiVietCongDong p = c.getPost();
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("id", c.getId().toString());
+                m.put("postId", p != null ? p.getId().toString() : null);
+                m.put("postTitle", p != null ? p.getTitle() : "Bài viết");
+                m.put("content", c.getContent());
+                m.put("pinned", c.isPinned());
+                m.put("createdAt", c.getCreatedAt().toString());
+                out.add(m);
+            }
+        }
+        out.sort((a, b) -> String.valueOf(b.get("createdAt")).compareTo(String.valueOf(a.get("createdAt"))));
+        return Map.of("comments", out);
+    }
+
+    private Map<String, Object> commentToDto(BinhLuanBaiViet c, UUID postAuthorId, UUID viewerId) {
+        UUID commentAuthorId = c.getAuthor() != null ? c.getAuthor().getId() : null;
+        boolean isPostAuthor = postAuthorId != null && postAuthorId.equals(commentAuthorId);
+        Map<String, Object> m = new HashMap<>();
+        m.put("id", c.getId().toString());
+        m.put("authorId", commentAuthorId != null ? commentAuthorId.toString() : null);
+        m.put("author", c.getAuthor() != null ? c.getAuthor().getFullName() : "Đầu bếp SmartCook");
+        m.put("authorAvatarUrl", c.getAuthor() != null ? c.getAuthor().getAvatarUrl() : null);
+        m.put("content", c.getContent());
+        m.put("parentId", c.getParentId() != null ? c.getParentId().toString() : null);
+        m.put("replyToAuthor", c.getReplyToAuthor());
+        m.put("isPostAuthor", isPostAuthor);
+        m.put("isOwner", viewerId != null && viewerId.equals(commentAuthorId));
+        m.put("pinned", c.isPinned());
+        m.put("reactions", engagementService != null ? engagementService.commentReactionCounts(c.getId()) : Collections.emptyMap());
+        m.put("myReaction", engagementService != null ? engagementService.myCommentReaction(viewerId, c.getId()) : null);
+        m.put("createdAt", c.getCreatedAt().toString());
+        return m;
     }
 
     private List<BaiVietCongDong> initSamplePosts() {
@@ -386,7 +804,7 @@ public class CommunityController {
         p1.setTitle("Cá hồi sốt mật ong cực ngon");
         p1.setContent("Hôm nay mình vừa thử làm món Cá hồi sốt mật ong theo công thức của SmartCook. Sốt chua ngọt đậm đà, da cá giòn rụm, cả nhà ai cũng khen!");
         p1.setDishName("Cá hồi sốt mật ong");
-        p1.setImageUrl("assets/images/food_hero.png");
+        p1.setImageUrl("assets/images/recipes/real_ca_hoi_sot_mat_ong.jpg");
         p1.setPrivacy("public");
         p1.setLikes(142);
         samples.add(p1);
@@ -396,7 +814,7 @@ public class CommunityController {
         p2.setTitle("Bữa trưa nhanh gọn với bún gà");
         p2.setContent("Tận dụng thịt gà còn trong tủ lạnh làm ngay bát bún gà trộn thanh mát cho trưa hè. Nhanh gọn chỉ mất 15 phút mà đủ chất!");
         p2.setDishName("Bún gà trộn thanh mát");
-        p2.setImageUrl("assets/images/food_hero.png");
+        p2.setImageUrl("assets/images/recipes/real_bun_ga_tron.jpg");
         p2.setPrivacy("public");
         p2.setLikes(89);
         samples.add(p2);
@@ -406,9 +824,24 @@ public class CommunityController {
 
     private Map<String, Object> toDto(BaiVietCongDong p, UUID viewerId, Set<UUID> followingIds) {
         List<String> imageUrls = splitImageUrls(p.getImageUrl());
-        String primaryImage = imageUrls.isEmpty() ? "assets/images/food_hero.png" : imageUrls.get(0);
+        String primaryImage = imageUrls.isEmpty() ? null : imageUrls.get(0);
         UUID authorId = p.getAuthor() != null ? p.getAuthor().getId() : null;
-        boolean liked = viewerId != null && likeRepo.existsByIdPostIdAndIdAccountId(p.getId(), viewerId);
+        List<LuotThichBaiViet> allLikes = likeRepo.findByIdPostId(p.getId());
+        String myReaction = null;
+        if (viewerId != null) {
+            for (LuotThichBaiViet like : allLikes) {
+                if (like.getId() != null && viewerId.equals(like.getId().getAccountId())) {
+                    myReaction = normalizeReaction(like.getReactionType());
+                    break;
+                }
+            }
+            if (myReaction == null && likeRepo.existsByIdPostIdAndIdAccountId(p.getId(), viewerId)) {
+                myReaction = "love";
+            }
+        }
+        boolean liked = myReaction != null;
+        Map<String, Integer> reactionCounts = buildReactionMapFromList(allLikes, p.getLikes());
+        boolean bookmarked = viewerId != null && bookmarkRepo.existsByIdPostIdAndIdAccountId(p.getId(), viewerId);
         boolean followingAuthor = authorId != null && followingIds.contains(authorId);
         boolean isOwner = viewerId != null && authorId != null && viewerId.equals(authorId);
 
@@ -426,11 +859,86 @@ public class CommunityController {
         map.put("privacyKey", p.getPrivacy());
         map.put("likes", p.getLikes());
         map.put("liked", liked);
+        map.put("myReaction", myReaction);
+        map.put("reactions", reactionCounts);
+        map.put("bookmarked", bookmarked);
         map.put("followingAuthor", followingAuthor);
         map.put("isOwner", isOwner);
+        map.put("postType", p.getPostType());
+        map.put("shares", p.getShares());
+        map.put("videoUrl", p.getVideoUrl());
+        map.put("voteCount", engagementService != null ? engagementService.voteCount(p.getId()) : 0);
+        map.put("voted", engagementService != null && engagementService.hasVoted(viewerId, p.getId()));
         map.put("comments", p.getComments() != null ? p.getComments().size() : 0);
         map.put("createdAt", p.getCreatedAt().toString());
         return map;
+    }
+
+    private boolean matchesSearch(BaiVietCongDong p, String query) {
+        String author = p.getAuthor() != null && p.getAuthor().getFullName() != null
+                ? p.getAuthor().getFullName().toLowerCase(Locale.ROOT) : "";
+        String title = p.getTitle() != null ? p.getTitle().toLowerCase(Locale.ROOT) : "";
+        String text = p.getContent() != null ? p.getContent().toLowerCase(Locale.ROOT) : "";
+        String dish = p.getDishName() != null ? p.getDishName().toLowerCase(Locale.ROOT) : "";
+        return author.contains(query) || title.contains(query) || text.contains(query) || dish.contains(query);
+    }
+
+    private int trendingScore(BaiVietCongDong p) {
+        int comments = p.getComments() != null ? p.getComments().size() : 0;
+        int votes = engagementService != null ? engagementService.voteCount(p.getId()) : 0;
+        return p.getLikes() * 2 + comments * 3 + p.getShares() * 2 + votes * 2;
+    }
+
+    private String resolvePostTitle(String postType, String dishName) {
+        if (dishName != null && !dishName.isBlank()) {
+            return switch (postType) {
+                case "question" -> "Hỏi đáp: " + dishName.trim();
+                case "recipe" -> "Công thức: " + dishName.trim();
+                case "menu" -> "Thực đơn: " + dishName.trim();
+                case "video" -> "Video: " + dishName.trim();
+                default -> "Thành phẩm: " + dishName.trim();
+            };
+        }
+        return switch (postType) {
+            case "question" -> "Hỏi đáp & Giải cứu món ăn";
+            case "recipe" -> "Chia sẻ công thức cá nhân";
+            case "menu" -> "Thực đơn gia đình hôm nay";
+            case "video" -> "Video vào bếp cùng SmartCook";
+            default -> "Kinh nghiệm vào bếp";
+        };
+    }
+
+    private Map<String, Integer> computeReactionCounts(UUID postId, int totalLikes) {
+        return buildReactionMapFromList(likeRepo.findByIdPostId(postId), totalLikes);
+    }
+
+    private Map<String, Integer> buildReactionMapFromList(List<LuotThichBaiViet> likesList, int totalLikes) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        int tracked = 0;
+        for (LuotThichBaiViet item : likesList) {
+            String key = normalizeReaction(item.getReactionType());
+            counts.put(key, counts.getOrDefault(key, 0) + 1);
+            tracked++;
+        }
+        int seedRemainder = Math.max(0, totalLikes - tracked);
+        if (seedRemainder > 0) {
+            counts.put("love", counts.getOrDefault("love", 0) + seedRemainder);
+        }
+        return counts;
+    }
+
+    private String normalizeReaction(String raw) {
+        if (raw == null) return "love";
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        if (ALLOWED_REACTIONS.contains(lower)) return lower;
+        return switch (lower) {
+            case "thích" -> "like";
+            case "yêu thích", "tim" -> "love";
+            case "thương thương" -> "care";
+            case "buồn" -> "sad";
+            case "phẫn nộ", "giận" -> "angry";
+            default -> "love";
+        };
     }
 
     private String normalizePrivacy(String raw) {
@@ -446,7 +954,11 @@ public class CommunityController {
         List<String> list = new ArrayList<>();
         for (String part : raw.split("\\|")) {
             String trimmed = part.trim();
-            if (!trimmed.isEmpty()) list.add(trimmed);
+            if (!trimmed.isEmpty()
+                    && !"assets/images/food_hero.png".equals(trimmed)
+                    && !"assets/images/banners/home_hero.png".equals(trimmed)) {
+                list.add(trimmed);
+            }
         }
         return list;
     }
@@ -468,6 +980,7 @@ public class CommunityController {
     private String resolveExtension(String originalFilename, String contentType) {
         if (originalFilename != null && originalFilename.contains(".")) {
             String ext = originalFilename.substring(originalFilename.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+            if ("jfif".equals(ext)) return "jpg";
             if (!ext.isBlank()) return ext;
         }
         if (contentType != null) {
@@ -490,6 +1003,9 @@ public class CommunityController {
         if (lower.endsWith(".gif")) return "image/gif";
         if (lower.endsWith(".heic")) return "image/heic";
         if (lower.endsWith(".heif")) return "image/heif";
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".webm")) return "video/webm";
         return "image/jpeg";
     }
 

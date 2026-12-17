@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
+import '../services/image_capture.dart';
 import '../core/zodiac_data.dart';
 import '../models/app_models.dart';
 import '../state/app_state.dart';
@@ -9,7 +10,10 @@ import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
 import '../widgets/sc_icon.dart';
 import '../widgets/smartcook_media_cache.dart';
+import 'community_hub_sheets.dart';
+import 'family_personalization_screen.dart';
 import 'notifications_screen.dart';
+import 'personal_data_screen.dart';
 import 'theme_settings_screen.dart';
 import 'zodiac_explorer_screen.dart';
 
@@ -37,6 +41,113 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void dispose() {
     widget.state.removeListener(_onChange);
     super.dispose();
+  }
+
+  Future<void> _openChangePasswordDialog(BuildContext outerCtx, AppState state) async {
+    final currentCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    bool showPass = false;
+    bool saving = false;
+    String? errorMsg;
+
+    await showDialog<void>(
+      context: outerCtx,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('Đổi mật khẩu'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SmartCookTextField(
+                  controller: currentCtrl,
+                  label: 'Mật khẩu hiện tại',
+                  prefixIcon: 'lock',
+                  obscure: !showPass,
+                ),
+                const SizedBox(height: 12),
+                SmartCookTextField(
+                  controller: newCtrl,
+                  label: 'Mật khẩu mới (tối thiểu 8 ký tự)',
+                  prefixIcon: 'lock',
+                  obscure: !showPass,
+                ),
+                const SizedBox(height: 12),
+                SmartCookTextField(
+                  controller: confirmCtrl,
+                  label: 'Xác nhận mật khẩu mới',
+                  prefixIcon: 'lock',
+                  obscure: !showPass,
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Checkbox(
+                      value: showPass,
+                      onChanged: (v) => setDlg(() => showPass = v == true),
+                    ),
+                    const Text('Hiện mật khẩu'),
+                  ],
+                ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 6),
+                  Text(errorMsg!, style: TextStyle(color: ctx.scColors.error, fontSize: 12.5)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(ctx),
+              child: const Text('Hủy'),
+            ),
+            ElevatedButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      if (currentCtrl.text.isEmpty) {
+                        setDlg(() => errorMsg = 'Vui lòng nhập mật khẩu hiện tại.');
+                        return;
+                      }
+                      if (newCtrl.text.length < 8) {
+                        setDlg(() => errorMsg = 'Mật khẩu mới phải có ít nhất 8 ký tự.');
+                        return;
+                      }
+                      if (confirmCtrl.text != newCtrl.text) {
+                        setDlg(() => errorMsg = 'Mật khẩu xác nhận chưa khớp.');
+                        return;
+                      }
+                      setDlg(() {
+                        saving = true;
+                        errorMsg = null;
+                      });
+                      try {
+                        final msg = await state.changePassword(
+                          currentPassword: currentCtrl.text,
+                          newPassword: newCtrl.text,
+                        );
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (!outerCtx.mounted) return;
+                        ScaffoldMessenger.of(outerCtx).showSnackBar(SnackBar(content: Text(msg)));
+                      } catch (e) {
+                        setDlg(() {
+                          saving = false;
+                          errorMsg = e.toString().replaceFirst('Exception: ', '');
+                        });
+                      }
+                    },
+              child: Text(saving ? 'Đang lưu...' : 'Lưu mật khẩu'),
+            ),
+          ],
+        ),
+      ),
+    );
+    currentCtrl.dispose();
+    newCtrl.dispose();
+    confirmCtrl.dispose();
   }
 
   @override
@@ -70,11 +181,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           _SettingsTile(
+            icon: 'community',
+            title: 'Sở thích ăn uống & Gia đình',
+            subtitle:
+                '${state.familyMembers.length} thành viên • ${state.allFamilyAllergies.length} dị ứng • Lọc theo độ tuổi & chế độ ăn',
+            onTap: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, FamilyPersonalizationScreen(state: state)),
+            ),
+          ),
+          _SettingsTile(
             icon: 'shield',
             title: 'Tài khoản và bảo mật',
             subtitle: state.phoneVerified
-                ? 'Đã xác thực SMS OTP • Mật khẩu BCrypt'
-                : 'Email, số điện thoại và bảo vệ phiên đăng nhập',
+                ? 'Đã xác thực SMS OTP • Đổi mật khẩu & bảo mật'
+                : 'Email, số điện thoại và đổi mật khẩu',
             onTap: () => SmartCookDialog.show(
               context: context,
               title: 'Tài khoản & Bảo mật',
@@ -98,6 +219,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               actions: [
+                TextButton(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _openChangePasswordDialog(context, state);
+                  },
+                  child: const Text('Đổi mật khẩu'),
+                ),
                 TextButton(onPressed: () => Navigator.pop(context), child: const Text('Đóng')),
               ],
             ),
@@ -118,6 +246,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () => Navigator.push(
               context,
               smartCookPageRoute(context, NotificationsScreen(state: state)),
+            ),
+          ),
+          _SettingsTile(
+            icon: 'settings',
+            title: 'Quản lý loại thông báo',
+            subtitle: 'Bật hoặc tắt từng loại thông báo (cảm xúc, bình luận, hạn dùng, thực đơn)',
+            onTap: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, NotificationSettingsScreen(state: state)),
+            ),
+          ),
+          _SettingsTile(
+            icon: 'shield',
+            title: 'Người dùng đã chặn',
+            subtitle: 'Quản lý danh sách tài khoản đã chặn',
+            onTap: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, BlockedUsersScreen(state: state)),
             ),
           ),
           const SizedBox(height: 18),
@@ -209,26 +355,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _SettingsTile(
             icon: 'bookmark',
             title: 'Quản lý dữ liệu cá nhân',
-            subtitle: 'Công thức đã lưu, bài viết đánh dấu và bộ nhớ bếp',
-            onTap: () {
-              final savedRecipes = state.recipes.where((e) => e.saved).map((e) => '• ${e.name}').join('\n');
-              final savedPosts = state.posts.where((p) => p.bookmarked).map((p) => '• ${p.dishName ?? p.author}').join('\n');
-              final text = [
-                'Tổng công thức yêu thích: ${state.recipes.where((e) => e.saved).length}',
-                'Nguyên liệu trong tủ lạnh: ${state.fridgeItems.length}',
-                'Bài viết đã lưu: ${state.posts.where((p) => p.bookmarked).length}',
-                if (savedRecipes.isNotEmpty) '\nCông thức yêu thích:\n$savedRecipes',
-                if (savedPosts.isNotEmpty) '\nBài viết đánh dấu:\n$savedPosts',
-              ].join('\n');
-              SmartCookDialog.show(
-                context: context,
-                title: 'Quản lý dữ liệu cá nhân',
-                content: SingleChildScrollView(child: Text(text)),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(context), child: const Text('Đóng')),
-                ],
-              );
-            },
+            subtitle:
+                '${state.savedPosts.length} bài viết đã lưu • ${state.savedRecipes.length} công thức • ${state.fridgeItems.length} nguyên liệu',
+            onTap: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, PersonalDataScreen(state: state)),
+            ),
+          ),
+          _SettingsTile(
+            icon: 'comment',
+            title: 'Quản lý bài viết, bình luận & bài ẩn',
+            subtitle: 'Chỉnh sửa quyền riêng tư, xóa bài/bình luận hoặc khôi phục bài viết đã ẩn',
+            onTap: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, PersonalSafetyModerationScreen(state: state)),
+            ),
           ),
           const SizedBox(height: 20),
           SmartCookButton(
@@ -282,6 +423,8 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
   final ImagePicker _picker = ImagePicker();
 
   XFile? _newAvatar;
+  Uint8List? _newAvatarBytes;
+  bool _clearAvatar = false;
   XFile? _newCover;
   Uint8List? _newCoverBytes;
   DateTime? _birthday;
@@ -316,12 +459,59 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
     super.dispose();
   }
 
-  Future<void> _pickImage({required bool isAvatar}) async {
+  Future<void> _showImageSourceSheet({required bool isAvatar}) async {
+    final profile = widget.state.effectiveMyProfile;
+    final hasAvatar = (_newAvatar != null || (profile.avatarUrl != null && profile.avatarUrl!.isNotEmpty)) && !_clearAvatar;
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Chọn từ thư viện ảnh'),
+              onTap: () => Navigator.pop(ctx, 'gallery'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Chụp ảnh mới bằng Camera'),
+              onTap: () => Navigator.pop(ctx, 'camera'),
+            ),
+            if (isAvatar && hasAvatar)
+              ListTile(
+                leading: Icon(Icons.delete_outline, color: ctx.scColors.error),
+                title: Text('Gỡ ảnh đại diện hiện tại', style: TextStyle(color: ctx.scColors.error)),
+                onTap: () => Navigator.pop(ctx, 'remove'),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    if (!mounted || action == null) return;
+    if (action == 'remove') {
+      setState(() {
+        _newAvatar = null;
+        _newAvatarBytes = null;
+        _clearAvatar = true;
+      });
+      return;
+    }
+    await _pickImage(
+      isAvatar: isAvatar,
+      source: action == 'camera' ? ImageSource.camera : ImageSource.gallery,
+    );
+  }
+
+  Future<void> _pickImage({required bool isAvatar, ImageSource source = ImageSource.gallery}) async {
     try {
       // Tuyệt đối không nén hoặc giảm kích thước ảnh gốc.
-      final xfile = await _picker.pickImage(
-        source: ImageSource.gallery,
-        requestFullMetadata: true,
+      final xfile = await pickSmartCookImage(
+        context,
+        _picker,
+        source: source,
       );
       if (xfile == null || !mounted) return;
       final bytes = await SmartCookMediaCache.cacheXFile(xfile);
@@ -329,6 +519,8 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
       setState(() {
         if (isAvatar) {
           _newAvatar = xfile;
+          _newAvatarBytes = bytes;
+          _clearAvatar = false;
         } else {
           _newCover = xfile;
           _newCoverBytes = bytes;
@@ -337,7 +529,13 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Không thể chọn ảnh: $e')),
+        SnackBar(
+          content: Text(
+            source == ImageSource.camera
+                ? 'Thiết bị hoặc trình duyệt không hỗ trợ mở Camera. Hãy chọn ảnh từ thư viện.'
+                : 'Không thể chọn ảnh: $e',
+          ),
+        ),
       );
     }
   }
@@ -494,12 +692,15 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
         username: _usernameCtrl.text.trim(),
         bio: _bioCtrl.text.trim(),
         avatarFile: _newAvatar,
+        clearAvatar: _clearAvatar,
         coverFile: _newCover,
         birthday: _birthday,
         clearBirthday: _clearBirthday,
       );
       if (!mounted) return;
       _newAvatar = null;
+      _newAvatarBytes = null;
+      _clearAvatar = false;
       _newCover = null;
       _newCoverBytes = null;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -547,7 +748,7 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
                 Text('Ảnh bìa & Ảnh đại diện', style: t.label),
                 const SizedBox(height: 10),
                 GestureDetector(
-                  onTap: () => _pickImage(isAvatar: false),
+                  onTap: () => _showImageSourceSheet(isAvatar: false),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(14),
                     child: Container(
@@ -581,11 +782,24 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    SmartCookAvatar(
-                      name: profile.fullName,
-                      imagePath: _newAvatar?.path ?? profile.avatarUrl,
-                      size: 62,
-                      radius: 22,
+                    GestureDetector(
+                      onTap: () => _showImageSourceSheet(isAvatar: true),
+                      child: _newAvatarBytes != null
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(22),
+                              child: Image.memory(
+                                _newAvatarBytes!,
+                                width: 62,
+                                height: 62,
+                                fit: BoxFit.cover,
+                              ),
+                            )
+                          : SmartCookAvatar(
+                              name: profile.fullName,
+                              imagePath: _clearAvatar ? null : (_newAvatar?.path ?? profile.avatarUrl),
+                              size: 62,
+                              radius: 22,
+                            ),
                     ),
                     const SizedBox(width: 14),
                     Expanded(
@@ -595,14 +809,16 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
                           Text('Ảnh đại diện', style: t.label),
                           const SizedBox(height: 2),
                           Text(
-                            'Ảnh gốc được giữ nguyên độ nét khi tải lên.',
+                            _clearAvatar
+                                ? 'Sẽ gỡ ảnh đại diện sau khi lưu thay đổi.'
+                                : 'Hỗ trợ chọn từ thư viện hoặc chụp ảnh mới.',
                             style: t.caption,
                           ),
                         ],
                       ),
                     ),
                     OutlinedButton(
-                      onPressed: () => _pickImage(isAvatar: true),
+                      onPressed: () => _showImageSourceSheet(isAvatar: true),
                       child: const Text('Đổi ảnh'),
                     ),
                   ],
@@ -913,24 +1129,27 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
           SmartCookCard(
             padding: const EdgeInsets.all(8),
             borderRadius: SmartCookRadius.lg,
-            child: Column(
-              children: dobOptions.map((opt) {
-                final selected = _dobVisibility == opt.$1;
-                return ListTile(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  onTap: () => setState(() => _dobVisibility = opt.$1),
-                  leading: SmartCookSvgIcon(
-                    opt.$1 == 'hidden' ? 'lock' : 'calendar',
-                    color: selected ? c.primary : c.textSecondary,
-                    size: 20,
-                  ),
-                  title: Text(opt.$2, style: t.label),
-                  subtitle: Text(opt.$3, style: t.bodySmall),
-                  trailing: selected
-                      ? SmartCookSvgIcon('check', color: c.primary, size: 18)
-                      : null,
-                );
-              }).toList(),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Column(
+                children: dobOptions.map((opt) {
+                  final selected = _dobVisibility == opt.$1;
+                  return ListTile(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    onTap: () => setState(() => _dobVisibility = opt.$1),
+                    leading: SmartCookSvgIcon(
+                      opt.$1 == 'hidden' ? 'lock' : 'calendar',
+                      color: selected ? c.primary : c.textSecondary,
+                      size: 20,
+                    ),
+                    title: Text(opt.$2, style: t.label),
+                    subtitle: Text(opt.$3, style: t.bodySmall),
+                    trailing: selected
+                        ? SmartCookSvgIcon('check', color: c.primary, size: 18)
+                        : null,
+                  );
+                }).toList(),
+              ),
             ),
           ),
 
@@ -940,26 +1159,29 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
           SmartCookCard(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             borderRadius: SmartCookRadius.lg,
-            child: Column(
-              children: [
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  activeTrackColor: c.primary,
-                  value: _showZodiac,
-                  title: Text('Hiển thị cung hoàng đạo', style: t.label),
-                  subtitle: Text('Cho phép hiển thị thẻ cung hoàng đạo trên hồ sơ của bạn', style: t.bodySmall),
-                  onChanged: (v) => setState(() => _showZodiac = v),
-                ),
-                Divider(height: 1, color: c.divider),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  activeTrackColor: c.primary,
-                  value: _discoverable,
-                  title: Text('Hiển thị trong Khám phá mọi người', style: t.label),
-                  subtitle: Text('Cho phép người dùng khác tìm thấy và gợi ý kết nối với bạn', style: t.bodySmall),
-                  onChanged: (v) => setState(() => _discoverable = v),
-                ),
-              ],
+            child: Material(
+              type: MaterialType.transparency,
+              child: Column(
+                children: [
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    activeTrackColor: c.primary,
+                    value: _showZodiac,
+                    title: Text('Hiển thị cung hoàng đạo', style: t.label),
+                    subtitle: Text('Cho phép hiển thị thẻ cung hoàng đạo trên hồ sơ của bạn', style: t.bodySmall),
+                    onChanged: (v) => setState(() => _showZodiac = v),
+                  ),
+                  Divider(height: 1, color: c.divider),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    activeTrackColor: c.primary,
+                    value: _discoverable,
+                    title: Text('Hiển thị trong Khám phá mọi người', style: t.label),
+                    subtitle: Text('Cho phép người dùng khác tìm thấy và gợi ý kết nối với bạn', style: t.bodySmall),
+                    onChanged: (v) => setState(() => _discoverable = v),
+                  ),
+                ],
+              ),
             ),
           ),
 
@@ -997,7 +1219,7 @@ class _PrivacyModeBtn extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
         decoration: BoxDecoration(
           color: selected ? c.primarySoft : c.surfaceSecondary,
           borderRadius: BorderRadius.circular(12),
@@ -1006,12 +1228,17 @@ class _PrivacyModeBtn extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            SmartCookSvgIcon(icon, size: 17, color: selected ? c.primaryDeep : c.textSecondary),
-            const SizedBox(width: 7),
-            Text(
-              label,
-              style: t.label.copyWith(
-                color: selected ? c.primaryDeep : c.textSecondary,
+            SmartCookSvgIcon(icon, size: 16, color: selected ? c.primaryDeep : c.textSecondary),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: t.label.copyWith(
+                  fontSize: 13,
+                  color: selected ? c.primaryDeep : c.textSecondary,
+                ),
               ),
             ),
           ],

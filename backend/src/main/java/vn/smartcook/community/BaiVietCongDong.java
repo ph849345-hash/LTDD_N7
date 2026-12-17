@@ -41,6 +41,15 @@ public class BaiVietCongDong {
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
+    @Column(name = "loai_bai", nullable = false, length = 30)
+    private String postType = "post";
+
+    @Column(name = "so_chia_se", nullable = false)
+    private int shares = 0;
+
+    @Column(name = "video_url", length = 500)
+    private String videoUrl;
+
     @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @OrderBy("createdAt ASC")
     private List<BinhLuanBaiViet> comments = new ArrayList<>();
@@ -68,5 +77,11 @@ public class BaiVietCongDong {
     public String getPrivacy() { return privacy; }
     public void setPrivacy(String privacy) { this.privacy = privacy; }
     public LocalDateTime getCreatedAt() { return createdAt; }
+    public String getPostType() { return postType == null || postType.isBlank() ? "post" : postType; }
+    public void setPostType(String postType) { this.postType = postType; }
+    public int getShares() { return shares; }
+    public void setShares(int shares) { this.shares = shares; }
+    public String getVideoUrl() { return videoUrl; }
+    public void setVideoUrl(String videoUrl) { this.videoUrl = videoUrl; }
     public List<BinhLuanBaiViet> getComments() { return comments; }
 }

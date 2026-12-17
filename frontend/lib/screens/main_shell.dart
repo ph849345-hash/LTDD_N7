@@ -19,7 +19,9 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   late final PageController _pageController;
-  bool _animatingToTab = false;
+  late int _selectedTab;
+  int? _animatingTarget;
+  int _navEpoch = 0;
 
   static const _navItems = [
     SmartCookNavItem(icon: 'explore', label: 'Khám phá'),
@@ -32,21 +34,30 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
-    _pageController = PageController(initialPage: widget.state.selectedTab);
+    _selectedTab = widget.state.selectedTab;
+    _pageController = PageController(initialPage: _selectedTab);
     widget.state.addListener(_onStateChanged);
   }
 
   void _onStateChanged() {
-    if (!mounted || !_pageController.hasClients) return;
+    if (!mounted) return;
     final target = widget.state.selectedTab;
-    final currentPage = _pageController.page?.round() ?? 0;
-    if (target != currentPage && !_animatingToTab) {
+    if (target != _selectedTab) {
+      setState(() => _selectedTab = target);
+    }
+    if (!_pageController.hasClients) return;
+    final pos = _pageController.position;
+    if (!pos.hasViewportDimension || !pos.hasContentDimensions) return;
+    final currentPage = _pageController.page?.round() ?? _selectedTab;
+    if (target != currentPage && _animatingTarget != target) {
       _animateTo(target);
     }
   }
 
   Future<void> _animateTo(int index) async {
-    _animatingToTab = true;
+    if (!_pageController.hasClients) return;
+    final epoch = ++_navEpoch;
+    _animatingTarget = index;
     try {
       final motion = mounted ? SmartCookMotionScope.of(context) : null;
       if (motion != null && !motion.enabled) {
@@ -59,7 +70,9 @@ class _MainShellState extends State<MainShell> {
         );
       }
     } finally {
-      _animatingToTab = false;
+      if (_navEpoch == epoch) {
+        _animatingTarget = null;
+      }
     }
   }
 
@@ -91,7 +104,7 @@ class _MainShellState extends State<MainShell> {
             controller: _pageController,
             physics: const BouncingScrollPhysics(),
             onPageChanged: (idx) {
-              if (!_animatingToTab && widget.state.selectedTab != idx) {
+              if (_animatingTarget == null && widget.state.selectedTab != idx) {
                 widget.state.setTab(idx);
               }
             },
@@ -101,10 +114,13 @@ class _MainShellState extends State<MainShell> {
       ),
       bottomNavigationBar: SmartCookBottomNavigation(
         items: _navItems,
-        currentIndex: widget.state.selectedTab,
+        currentIndex: _selectedTab,
         onTap: (idx) {
-          widget.state.setTab(idx);
-          _animateTo(idx);
+          if (widget.state.selectedTab != idx) {
+            widget.state.setTab(idx);
+          } else if (_animatingTarget == null) {
+            _animateTo(idx);
+          }
         },
       ),
     );

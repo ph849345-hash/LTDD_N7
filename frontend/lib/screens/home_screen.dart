@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import '../core/app_theme.dart';
+import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/sc_icon.dart';
 import '../widgets/theme_artwork.dart';
 import 'ai_screen.dart';
+import 'family_personalization_screen.dart';
 import 'notifications_screen.dart';
 import 'recipe_screen.dart';
 import 'shopping_screen.dart';
@@ -136,10 +138,11 @@ class HomeScreen extends StatelessWidget {
                           ),
                           Positioned(
                             left: 18,
-                            top: 16,
-                            bottom: 16,
+                            top: 12,
+                            bottom: 12,
                             width: constraints.maxWidth * 0.62,
                             child: Column(
+                              mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
@@ -148,23 +151,27 @@ class HomeScreen extends StatelessWidget {
                                   color: Colors.white.withValues(alpha: 0.22),
                                   textColor: Colors.white,
                                 ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  'Bữa ngon\ncho cả nhà',
-                                  style: t.display.copyWith(
-                                    color: Colors.white,
-                                    fontSize: 23,
-                                    height: 1.12,
-                                  ),
-                                ),
                                 const SizedBox(height: 6),
                                 Text(
+                                  'Bữa ngon\ncho cả nhà',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: t.display.copyWith(
+                                    color: Colors.white,
+                                    fontSize: 22,
+                                    height: 1.1,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
                                   'Khám phá món dễ nấu từ nguyên liệu sẵn có.',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                   style: t.bodySmall.copyWith(
                                     color: Colors.white.withValues(alpha: 0.92),
                                   ),
                                 ),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: 8),
                                 InkWell(
                                   onTap: () => Navigator.push(
                                     context,
@@ -311,13 +318,67 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
           ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(22, 12, 22, 0),
+            sliver: SliverToBoxAdapter(
+              child: SmartCookCard(
+                onTap: () => Navigator.push(
+                  context,
+                  smartCookPageRoute(context, FamilyPersonalizationScreen(state: state)),
+                ),
+                backgroundColor: c.primarySoft,
+                borderColor: c.primary.withValues(alpha: 0.28),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                borderRadius: SmartCookRadius.md,
+                child: Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: c.primary.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Center(
+                        child: SmartCookSvgIcon('community', size: 19, color: c.primary),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Cá nhân hóa & Hồ sơ gia đình',
+                            style: t.label.copyWith(color: c.primaryDeep),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            state.hasFamilyPersonalization
+                                ? '${state.familyMembers.length} thành viên • ${state.allFamilyAllergies.length} dị ứng • Tự lọc món phù hợp'
+                                : 'Thiết lập sở thích, thành viên gia đình, dị ứng & chế độ ăn',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t.caption.copyWith(color: c.primaryDeep),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SmartCookSvgIcon('chevron', size: 16, color: c.primary),
+                  ],
+                ),
+              ),
+            ),
+          ),
 
-          // Recommended / Trending Recipes
+          // Recommended / Trending Recipes (ưu tiên món phù hợp gia đình khi đã thiết lập)
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(22, 24, 22, 12),
             sliver: SliverToBoxAdapter(
               child: SectionTitle(
-                'Đề xuất & Thịnh hành',
+                state.hasFamilyPersonalization
+                    ? 'Đề xuất cho gia đình bạn'
+                    : 'Đề xuất & Thịnh hành',
                 trailing: 'Xem tất cả',
                 onTap: () => Navigator.push(
                   context,
@@ -326,30 +387,48 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
           ),
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
-            sliver: SliverList.separated(
-              itemCount: state.recipes.take(3).length,
-              separatorBuilder: (_, __) => const SizedBox(height: 12),
-              itemBuilder: (context, i) {
-                final r = state.recipes[i];
-                return SmartCookReveal(
-                  delayMs: 80 + i * 35,
-                  child: SmartCookRecipeCard(
-                    recipe: r,
-                    heroTagPrefix: 'home-recipe',
-                    onFavorite: () => state.toggleSaved(r),
-                    onTap: () => Navigator.push(
-                      context,
-                      smartCookPageRoute(
-                        context,
-                        RecipeDetailScreen(state: state, recipe: r),
+          Builder(
+            builder: (_) {
+              List<Recipe> recommended = state.recipes;
+              if (state.hasFamilyPersonalization) {
+                final strict = state.recipes.where(state.recipeFitsFamily).toList();
+                if (strict.isNotEmpty) {
+                  recommended = strict;
+                } else {
+                  final safe = state.recipes
+                      .where((r) => state.recipeAllergyConflicts(r).isEmpty)
+                      .toList();
+                  if (safe.isNotEmpty) recommended = safe;
+                }
+              }
+              final topRecipes = recommended.take(3).toList();
+              return SliverPadding(
+                padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
+                sliver: SliverList.separated(
+                  itemCount: topRecipes.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (context, i) {
+                    final r = topRecipes[i];
+                    return SmartCookReveal(
+                      delayMs: 80 + i * 35,
+                      child: SmartCookRecipeCard(
+                        recipe: r,
+                        heroTagPrefix: 'home-recipe',
+                        allergyWarnings: state.recipeAllergyConflicts(r),
+                        onFavorite: () => state.toggleSaved(r),
+                        onTap: () => Navigator.push(
+                          context,
+                          smartCookPageRoute(
+                            context,
+                            RecipeDetailScreen(state: state, recipe: r),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                );
-              },
-            ),
+                    );
+                  },
+                ),
+              );
+            },
           ),
 
           // Community Snapshot
@@ -373,14 +452,21 @@ class HomeScreen extends StatelessWidget {
                   elevated: true,
                   child: Row(
                     children: [
-                      SmartCookFoodImage(
-                        imagePath: latestPost.imageUrl,
-                        title: latestPost.dishName ?? 'Món ngon',
-                        width: 64,
-                        height: 64,
-                        borderRadius: 14,
-                        compact: true,
-                      ),
+                      if (latestPost.hasImages)
+                        SmartCookFoodImage(
+                          imagePath: latestPost.imageUrl,
+                          title: latestPost.dishName ?? 'Món ngon',
+                          width: 64,
+                          height: 64,
+                          borderRadius: 14,
+                          compact: true,
+                        )
+                      else
+                        SmartCookAvatar(
+                          name: latestPost.author,
+                          size: 48,
+                          radius: 14,
+                        ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(

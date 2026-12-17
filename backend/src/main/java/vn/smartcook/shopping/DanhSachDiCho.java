@@ -26,8 +26,14 @@ public class DanhSachDiCho {
     @Column(name = "gia_du_kien", nullable = false)
     private int price;
 
+    @Column(name = "gia_thuc_te")
+    private Integer actualPrice;
+
     @Column(name = "da_mua", nullable = false)
     private boolean bought = false;
+
+    @Column(name = "ghi_chu", length = 200)
+    private String sourceNote;
 
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
@@ -50,7 +56,11 @@ public class DanhSachDiCho {
     public void setUnit(String unit) { this.unit = unit; }
     public int getPrice() { return price; }
     public void setPrice(int price) { this.price = price; }
+    public Integer getActualPrice() { return actualPrice; }
+    public void setActualPrice(Integer actualPrice) { this.actualPrice = actualPrice; }
     public boolean isBought() { return bought; }
     public void setBought(boolean bought) { this.bought = bought; }
+    public String getSourceNote() { return sourceNote; }
+    public void setSourceNote(String sourceNote) { this.sourceNote = sourceNote; }
     public LocalDateTime getCreatedAt() { return createdAt; }
 }

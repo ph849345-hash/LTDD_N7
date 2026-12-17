@@ -67,6 +67,7 @@ class PhoneSimulatorShell extends StatefulWidget {
 }
 
 class _PhoneSimulatorShellState extends State<PhoneSimulatorShell> {
+  final GlobalKey _appContentKey = GlobalKey();
   int _presetIndex = 0;
   bool _frameEnabled = true;
 
@@ -80,16 +81,45 @@ class _PhoneSimulatorShellState extends State<PhoneSimulatorShell> {
 
   @override
   Widget build(BuildContext context) {
+    final outerMq = MediaQuery.of(context);
+    final preset = _simPresets[_presetIndex];
+
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (!_shouldUseSimulator(constraints)) {
-          return widget.child;
+        final useSim = _shouldUseSimulator(constraints);
+        final showFrame = useSim && _frameEnabled;
+
+        final effectiveMq = showFrame
+            ? outerMq.copyWith(
+                size: preset.size,
+                padding: EdgeInsets.only(
+                  top: preset.topPadding,
+                  bottom: preset.bottomPadding,
+                ),
+                viewPadding: EdgeInsets.only(
+                  top: preset.topPadding,
+                  bottom: preset.bottomPadding,
+                ),
+                viewInsets: EdgeInsets.zero,
+              )
+            : outerMq;
+
+        // Giữ nguyên MediaQuery + GlobalKey xuyên suốt các chế độ để không bao giờ
+        // huỷ InheritedElement còn dependent khi chuyển Toàn màn hình / đổi kích thước.
+        final stableAppChild = MediaQuery(
+          key: _appContentKey,
+          data: effectiveMq,
+          child: widget.child,
+        );
+
+        if (!useSim) {
+          return stableAppChild;
         }
 
         if (!_frameEnabled) {
           return Stack(
             children: [
-              widget.child,
+              Positioned.fill(child: stableAppChild),
               Positioned(
                 right: 14,
                 bottom: 14,
@@ -120,8 +150,6 @@ class _PhoneSimulatorShellState extends State<PhoneSimulatorShell> {
           );
         }
 
-        final preset = _simPresets[_presetIndex];
-        final outerMq = MediaQuery.of(context);
         final isDarkApp = Theme.of(context).brightness == Brightness.dark;
         final statusFg = isDarkApp ? Colors.white : const Color(0xFF16201B);
         final now = TimeOfDay.now();
@@ -155,23 +183,7 @@ class _PhoneSimulatorShellState extends State<PhoneSimulatorShell> {
                               height: preset.size.height,
                               child: Stack(
                                 children: [
-                                  Positioned.fill(
-                                    child: MediaQuery(
-                                      data: outerMq.copyWith(
-                                        size: preset.size,
-                                        padding: EdgeInsets.only(
-                                          top: preset.topPadding,
-                                          bottom: preset.bottomPadding,
-                                        ),
-                                        viewPadding: EdgeInsets.only(
-                                          top: preset.topPadding,
-                                          bottom: preset.bottomPadding,
-                                        ),
-                                        viewInsets: EdgeInsets.zero,
-                                      ),
-                                      child: widget.child,
-                                    ),
-                                  ),
+                                  Positioned.fill(child: stableAppChild),
                                   Positioned(
                                     top: 0,
                                     left: 0,

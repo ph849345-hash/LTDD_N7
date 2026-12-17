@@ -2,7 +2,9 @@ package vn.smartcook.common;
 
 import java.time.LocalDate;
 import java.util.*;
-import org.springframework.beans.factory.annotation.Value;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -10,81 +12,101 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequestMapping("/api/ai")
 public class AiController {
-    @Value("${smartcook.ai.enabled:true}")
-    private boolean enabled;
+    private static final Logger log = LoggerFactory.getLogger(AiController.class);
+    private static final long MAX_IMAGE_BYTES = 15L * 1024L * 1024L;
 
-    @Value("${smartcook.ai.provider-url:}")
-    private String providerUrl;
+    private final AiProperties properties;
+    private final GeminiVisionService geminiVisionService;
 
-    @Value("${smartcook.ai.api-key:}")
-    private String apiKey;
+    public AiController(AiProperties properties, GeminiVisionService geminiVisionService) {
+        this.properties = properties;
+        this.geminiVisionService = geminiVisionService;
+    }
 
-    public record ChatRequest(String message) { }
+    public record ChatRequest(String message, Map<String, Object> context) {
+        public ChatRequest(String message) {
+            this(message, null);
+        }
+    }
 
     @PostMapping("/ingredients/recognize")
-    public ResponseEntity<Map<String, Object>> recognizeIngredients(@RequestParam(value = "image", required = false) MultipartFile image) {
-        // AI Vision Processor: Phan tich hinh anh tu lanh / nguyen lieu
-        List<Map<String, Object>> recognized = new ArrayList<>();
-        recognized.add(makeItem("Cà chua bi", 4.0, "quả", "Rau củ", LocalDate.now().plusDays(5)));
-        recognized.add(makeItem("Trứng gà tươi", 6.0, "quả", "Thực phẩm", LocalDate.now().plusDays(10)));
-        recognized.add(makeItem("Cải thìa", 300.0, "g", "Rau củ", LocalDate.now().plusDays(2)));
-        recognized.add(makeItem("Sữa tươi tiệt trùng", 1.0, "hộp", "Sữa & Đồ uống", LocalDate.now().plusDays(7)));
+    public ResponseEntity<Map<String, Object>> recognizeIngredients(
+            @RequestParam(value = "image", required = false) MultipartFile image) {
+        if (image == null || image.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "message", "Vui lòng chọn hoặc chụp một bức ảnh nguyên liệu để AI nhận diện."
+            ));
+        }
+        if (image.getSize() > MAX_IMAGE_BYTES) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "message", "Ảnh quá lớn (tối đa 15MB). Vui lòng chọn ảnh nhẹ hơn."
+            ));
+        }
+        if (!properties.isReady()) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "message",
+                    "Nhận diện AI thật chưa được kích hoạt. Vui lòng thêm AI_ENABLED=true và AI_API_KEY (Gemini API Key) vào backend/.env rồi khởi động lại Backend."
+            ));
+        }
 
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("status", "SUCCESS");
-        response.put("provider", (apiKey != null && !apiKey.isBlank()) ? "SmartCook Cloud Vision" : "SmartCook Culinary AI Core");
-        response.put("detectedCount", recognized.size());
-        response.put("suggestedItems", recognized);
-        response.put("message", "AI đã nhận diện " + recognized.size() + " nguyên liệu từ hình ảnh. Hãy kiểm tra và xác nhận trước khi lưu vào tủ lạnh.");
+        try {
+            byte[] bytes = image.getBytes();
+            GeminiVisionService.RecognitionOutcome outcome =
+                    geminiVisionService.recognizeIngredientsWithModel(bytes, image.getContentType());
 
-        return ResponseEntity.ok(response);
+            List<Map<String, Object>> suggestedItems = new ArrayList<>();
+            for (var item : outcome.items()) {
+                suggestedItems.add(makeItem(
+                        item.name(),
+                        item.quantity(),
+                        item.unit(),
+                        item.category(),
+                        LocalDate.now().plusDays(item.shelfLifeDays())
+                ));
+            }
+
+            String message = suggestedItems.isEmpty()
+                    ? "AI không thấy nguyên liệu thực phẩm nào rõ ràng trong ảnh. Hãy thử chụp gần và đủ sáng hơn."
+                    : "AI đã nhận diện " + suggestedItems.size()
+                            + " nguyên liệu từ hình ảnh. Hãy kiểm tra và xác nhận trước khi lưu vào tủ lạnh.";
+
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("status", "SUCCESS");
+            response.put("provider", "Google Gemini (" + outcome.modelUsed() + ")");
+            response.put("detectedCount", suggestedItems.size());
+            response.put("suggestedItems", suggestedItems);
+            response.put("message", message);
+
+            return ResponseEntity.ok(response);
+        } catch (IllegalStateException e) {
+            log.warn("POST /api/ai/ingredients/recognize failed (502): {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
+                    "message", e.getMessage()
+            ));
+        } catch (Exception e) {
+            log.error("POST /api/ai/ingredients/recognize failed (500): {}", e.getMessage(), e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of(
+                    "message", "Không thể đọc dữ liệu ảnh tải lên: " + e.getMessage()
+            ));
+        }
     }
 
     @PostMapping("/chat")
     public ResponseEntity<Map<String, Object>> chat(@RequestBody(required = false) ChatRequest body) {
         String message = (body != null && body.message() != null) ? body.message() : "";
-        String normalized = message.toLowerCase().trim();
+        Map<String, Object> context = body != null ? body.context() : null;
 
+        Optional<String> liveReply = geminiVisionService.chat(message, context);
         String answer;
         List<String> suggestedFollowUps = new ArrayList<>();
 
-        if (normalized.contains("mặn") || normalized.contains("cứu món") || normalized.contains("cháy")) {
-            answer = "💡 **Cách xử lý khi món ăn bị mặn:**\n\n"
-                    + "1. **Thêm khoai tây sống:** Cắt lát dày thả vào nồi canh hoặc món kho đun 5 phút. Tinh bột khoai tây hút bớt muối dư thừa rất nhanh.\n"
-                    + "2. **Thêm vị chua dịu:** Vắt vài giọt nước cốt chanh hoặc chút giấm táo giúp trung hòa vị mặn gắt mà không làm loãng nước sốt.\n"
-                    + "3. **Bổ sung rau củ hoặc đậu phụ:** Cho thêm bí, cà rốt hoặc đậu non để dàn trải độ đậm đà.\n"
-                    + "4. **Thêm nước sôi hoặc nước dùng không nêm:** Không nên cho nước lạnh vào món đang sôi vì làm giảm nhiệt độ đột ngột.";
-            suggestedFollowUps.addAll(List.of("Món bị ngọt quá thì làm sao?", "Cách xử lý thịt kho bị cháy đáy nồi?"));
-        } else if (normalized.contains("thay thế") || normalized.contains("hết") || normalized.contains("đổi")) {
-            answer = "🔄 **Gợi ý nguyên liệu thay thế trong nấu nướng:**\n\n"
-                    + "• **Mật ong:** Có thể thay bằng siro thốt nốt, đường nâu hoặc đường phèn nấu chảy theo tỉ lệ 1:1.\n"
-                    + "• **Kem béo (whipping cream):** Thay bằng sữa chua Hy Lạp hoặc sữa tươi nấu sệt với chút bơ lạt.\n"
-                    + "• **Rượu mai quế lộ / rượu nấu ăn:** Thay bằng rượu nếp trắng thêm vài hoa hồi và quế giã nhuyễn.\n"
-                    + "• **Bột bắp:** Thay bằng bột năng hoặc bột củ năng tạo độ sánh tương đương.";
-            suggestedFollowUps.addAll(List.of("Thay bơ lạt bằng dầu ăn được không?", "Gia vị ướp gà nướng đơn giản"));
-        } else if (normalized.contains("tủ lạnh") || normalized.contains("có gì") || normalized.contains("nấu gì")) {
-            answer = "🍳 **Gợi ý món ngon từ nguyên liệu sẵn có:**\n\n"
-                    + "Dựa trên nguyên liệu trong tủ lạnh của bạn (Cá hồi, Thịt gà, Trứng gà, Cà chua, Cải thìa):\n\n"
-                    + "1. **Cá hồi sốt mật ong chanh (25 phút):** Da giòn, sốt ngọt thanh vừa miệng, ăn kèm cải thìa luộc.\n"
-                    + "2. **Bún gà xé trộn chua ngọt (20 phút):** Thanh mát, nhẹ bụng cho bữa trưa.\n"
-                    + "3. **Trứng cuộn cà chua hành hoa (12 phút):** Cực kỳ nhanh gọn, tiết kiệm chi phí mà vẫn đủ đạm cho bữa tối.";
-            suggestedFollowUps.addAll(List.of("Cách làm sốt mật ong cá hồi?", "Tạo thực đơn 3 món cho gia đình"));
-        } else if (normalized.contains("ngân sách") || normalized.contains("tiết kiệm") || normalized.contains("tiền")) {
-            answer = "💰 **Gợi ý mâm cơm gia đình tiết kiệm dưới 100.000đ (3-4 người):**\n\n"
-                    + "• Món chính: Đậu phụ sốt cà chua thịt băm (40.000đ)\n"
-                    + "• Món canh: Canh bí xanh nấu tôm khô hoặc thịt nạc (25.000đ)\n"
-                    + "• Món phụ: Rau muống luộc chấm tương tỏi (15.000đ)\n"
-                    + "• Tráng miệng: Chuối chín hoặc ổi (15.000đ)\n\n"
-                    + "👉 *Tổng chi phí: ~95.000đ, đầy đủ 4 nhóm chất và rất ngon miệng!*";
-            suggestedFollowUps.addAll(List.of("Lập thực đơn cả tuần 500k", "Mẹo đi chợ mua thực phẩm tươi rẻ"));
+        if (liveReply.isPresent()) {
+            answer = liveReply.get();
+            suggestedFollowUps.addAll(List.of("Hôm nay nên nấu món gì?", "Cứu món mặn/nhạt/cháy", "Món theo ngân sách"));
         } else {
-            answer = "Chào bạn! Tôi là **Trợ lý Bếp AI SmartCook**. Tôi có thể hỗ trợ bạn:\n\n"
-                    + "• Gợi ý món ăn thông minh từ những gì còn trong tủ lạnh của bạn.\n"
-                    + "• Cân đối khẩu phần và lập thực đơn theo đúng ngân sách gia đình.\n"
-                    + "• Hướng dẫn mẹo nấu nướng, cách nêm nếm và sơ chế chuẩn nhà hàng.\n"
-                    + "• Đề xuất nguyên liệu thay thế và giải cứu các món ăn gặp sự cố.\n\n"
-                    + "Hôm nay gian bếp nhà bạn đang cần trợ giúp điều gì?";
-            suggestedFollowUps.addAll(List.of("Tủ lạnh có gì nấu nấy", "Cứu món bị mặn", "Thực đơn tuần này"));
+            AiChatContext.Reply fallback = AiChatContext.fallbackReply(message, context);
+            answer = fallback.answer();
+            suggestedFollowUps.addAll(fallback.suggestions());
         }
 
         Map<String, Object> res = new LinkedHashMap<>();

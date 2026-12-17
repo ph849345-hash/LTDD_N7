@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -12,6 +13,8 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.auth.TaiKhoan;
 import vn.smartcook.auth.TaiKhoanRepository;
 import vn.smartcook.community.BaiVietRepository;
+import vn.smartcook.engagement.EngagementService;
+import vn.smartcook.recipe.CongThucRepository;
 
 @Service
 public class ProfileService {
@@ -21,15 +24,33 @@ public class ProfileService {
     private final TaiKhoanRepository accountRepo;
     private final TheoDoiRepository followRepo;
     private final BaiVietRepository postRepo;
+    private final CongThucRepository recipeRepo;
+    private EngagementService engagementService;
+
+    @Autowired(required = false)
+    public void setEngagementService(EngagementService engagementService) {
+        this.engagementService = engagementService;
+    }
 
     public ProfileService(
             TaiKhoanRepository accountRepo,
             TheoDoiRepository followRepo,
             BaiVietRepository postRepo
     ) {
+        this(accountRepo, followRepo, postRepo, null);
+    }
+
+    @Autowired
+    public ProfileService(
+            TaiKhoanRepository accountRepo,
+            TheoDoiRepository followRepo,
+            BaiVietRepository postRepo,
+            CongThucRepository recipeRepo
+    ) {
         this.accountRepo = accountRepo;
         this.followRepo = followRepo;
         this.postRepo = postRepo;
+        this.recipeRepo = recipeRepo;
     }
 
     public Map<String, Object> getMyProfile(UUID viewerId) {
@@ -190,8 +211,20 @@ public class ProfileService {
                 .filter(TaiKhoan::isActive)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy người dùng."));
 
-        if (!followRepo.existsByIdFollowerIdAndIdFollowingId(viewerId, targetUserId)) {
+        boolean newlyFollowed = !followRepo.existsByIdFollowerIdAndIdFollowingId(viewerId, targetUserId);
+        if (newlyFollowed) {
             followRepo.save(new TheoDoiNguoiDung(viewerId, targetUserId));
+            if (engagementService != null) {
+                String actorName = engagementService.displayName(viewerId);
+                engagementService.notifyUser(
+                        targetUserId,
+                        viewerId,
+                        "follow",
+                        "Người theo dõi mới",
+                        actorName + " đã bắt đầu theo dõi bếp của bạn.",
+                        viewerId
+                );
+            }
         }
 
         boolean isFollowedBy = followRepo.existsByIdFollowerIdAndIdFollowingId(targetUserId, viewerId);
@@ -318,6 +351,11 @@ public class ProfileService {
         long postsCount = isOwner
                 ? postRepo.countByAuthorId(u.getId())
                 : postRepo.countByAuthorIdAndPrivacy(u.getId(), "public");
+        long recipesCount = recipeRepo == null
+                ? 0L
+                : (isOwner
+                        ? recipeRepo.countByAuthorId(u.getId())
+                        : recipeRepo.countByAuthorIdAndPrivacy(u.getId(), "public"));
 
         boolean isFollowing = viewerId != null && !isOwner
                 && followRepo.existsByIdFollowerIdAndIdFollowingId(viewerId, u.getId());
@@ -332,6 +370,7 @@ public class ProfileService {
         m.put("coverUrl", u.getCoverUrl());
         m.put("bio", u.getBio());
         m.put("postsCount", postsCount);
+        m.put("recipesCount", recipesCount);
         m.put("followersCount", followersCount);
         m.put("followingCount", followingCount);
         m.put("isOwner", isOwner);

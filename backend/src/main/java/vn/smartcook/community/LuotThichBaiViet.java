@@ -17,21 +17,34 @@ public class LuotThichBaiViet {
     @EmbeddedId
     private LikeId id;
 
+    @Column(name = "loai_cam_xuc", nullable = false, length = 20)
+    private String reactionType = "love";
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
     public LuotThichBaiViet() {}
 
     public LuotThichBaiViet(UUID postId, UUID accountId) {
+        this(postId, accountId, "love");
+    }
+
+    public LuotThichBaiViet(UUID postId, UUID accountId, String reactionType) {
         this.id = new LikeId(postId, accountId);
+        this.reactionType = (reactionType == null || reactionType.isBlank()) ? "love" : reactionType;
     }
 
     @PrePersist
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
+        if (reactionType == null || reactionType.isBlank()) reactionType = "love";
     }
 
     public LikeId getId() { return id; }
+    public String getReactionType() { return reactionType; }
+    public void setReactionType(String reactionType) {
+        this.reactionType = (reactionType == null || reactionType.isBlank()) ? "love" : reactionType;
+    }
 
     @Embeddable
     public static class LikeId implements Serializable {

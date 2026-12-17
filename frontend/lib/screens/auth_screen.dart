@@ -17,8 +17,8 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  final identifier = TextEditingController(text: 'demo@smartcook.local');
-  final password = TextEditingController(text: 'SmartCook123!');
+  final identifier = TextEditingController();
+  final password = TextEditingController();
   bool showPassword = false;
   SmartCookButtonState btnState = SmartCookButtonState.idle;
   String? identifierError;
@@ -198,10 +198,23 @@ class _AuthScreenState extends State<AuthScreen> {
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const ForgotPasswordScreen()),
-                      ),
+                      onPressed: () async {
+                        final resetId = await Navigator.push<String>(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ForgotPasswordScreen(state: widget.state),
+                          ),
+                        );
+                        if (resetId != null && mounted) {
+                          setState(() {
+                            identifier.text = resetId;
+                            password.clear();
+                            btnState = SmartCookButtonState.idle;
+                            identifierError = null;
+                            passwordError = null;
+                          });
+                        }
+                      },
                       child: Text(
                         'Quên mật khẩu?',
                         style: t.label.copyWith(color: c.primary),
@@ -225,7 +238,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         borderRadius: BorderRadius.circular(SmartCookRadius.md),
                       ),
                       child: Text(
-                        'Tài khoản demo đã điền sẵn. Nhấn “Đăng nhập” để khám phá giao diện, hoặc chạy Backend để dùng xác thực SMS OTP thực tế.',
+                        'Chế độ Demo: nhập email hoặc SĐT bất kỳ và mật khẩu từ 6 ký tự để khám phá giao diện, hoặc kết nối Backend để dùng SMS OTP thực tế.',
                         style: t.bodySmall.copyWith(color: c.primaryDeep, height: 1.45),
                       ),
                     ),
@@ -757,70 +770,333 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
 }
 
 class ForgotPasswordScreen extends StatefulWidget {
-  const ForgotPasswordScreen({super.key});
+  const ForgotPasswordScreen({super.key, required this.state});
+  final AppState state;
 
   @override
   State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
 }
 
 class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
-  final controller = TextEditingController();
+  final identifierCtrl = TextEditingController();
+  final otpCtrl = TextEditingController();
+  final newPasswordCtrl = TextEditingController();
+  final confirmCtrl = TextEditingController();
+
+  bool _otpSent = false;
+  bool _showPassword = false;
+  Timer? _ticker;
+  int _cooldown = 0;
+  int _expiresIn = 0;
+  String _deliveryMode = 'SMS_PROVIDER';
+  String _providerName = 'Android SMS Gateway';
+  String _maskedPhone = '';
+  String _statusMessage = '';
+  String? _devPreview;
+  String? _identifierError;
+  String? _otpError;
+  String? _passwordError;
+  String? _confirmError;
 
   @override
   void dispose() {
-    controller.dispose();
+    _ticker?.cancel();
+    identifierCtrl.dispose();
+    otpCtrl.dispose();
+    newPasswordCtrl.dispose();
+    confirmCtrl.dispose();
     super.dispose();
+  }
+
+  void _startTicker() {
+    _ticker?.cancel();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        if (_cooldown > 0) _cooldown--;
+        if (_expiresIn > 0) _expiresIn--;
+      });
+    });
+  }
+
+  void _applyDispatch(Map<String, dynamic> data) {
+    _cooldown = (data['cooldownSeconds'] as num?)?.toInt() ?? 60;
+    _expiresIn = (data['expiresInSeconds'] as num?)?.toInt() ?? 300;
+    _deliveryMode = (data['deliveryMode'] ?? 'SMS_PROVIDER').toString();
+    _providerName = (data['providerName'] ?? 'SMS Gateway').toString();
+    _maskedPhone = (data['maskedPhone'] ?? data['phone'] ?? '').toString();
+    _devPreview = data['devOtpPreview']?.toString();
+    _statusMessage = (data['message'] ?? '').toString();
+    _otpSent = true;
+    _startTicker();
+  }
+
+  String _mmss(int seconds) {
+    final m = (seconds ~/ 60).toString().padLeft(2, '0');
+    final s = (seconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  Future<void> _sendOtp() async {
+    final raw = identifierCtrl.text.trim();
+    String? err;
+    if (raw.isEmpty) {
+      err = 'Vui lòng nhập số điện thoại hoặc email đã đăng ký.';
+    } else if (!raw.contains('@') && !AppState.isValidVietnamesePhone(raw)) {
+      err = 'Số điện thoại Việt Nam chưa hợp lệ (vd: 0912345678).';
+    }
+    setState(() => _identifierError = err);
+    if (err != null) return;
+
+    try {
+      final res = await widget.state.requestPasswordResetOtp(raw);
+      if (!mounted) return;
+      setState(() {
+        _applyDispatch(res);
+        otpCtrl.clear();
+        _otpError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    }
+  }
+
+  Future<void> _submitReset() async {
+    if (_expiresIn <= 0) {
+      setState(() => _otpError = 'Mã OTP đã hết hạn. Vui lòng nhấn Gửi lại mã.');
+      return;
+    }
+    final code = otpCtrl.text.trim();
+    setState(() {
+      _otpError = RegExp(r'^\d{6}$').hasMatch(code) ? null : 'Vui lòng nhập đủ 6 chữ số OTP.';
+      _passwordError = newPasswordCtrl.text.length < 8 ? 'Mật khẩu mới phải có ít nhất 8 ký tự.' : null;
+      _confirmError = confirmCtrl.text != newPasswordCtrl.text ? 'Mật khẩu xác nhận chưa khớp.' : null;
+    });
+    if (_otpError != null || _passwordError != null || _confirmError != null) return;
+
+    try {
+      final msg = await widget.state.resetPasswordWithOtp(
+        identifier: identifierCtrl.text.trim(),
+        otp: code,
+        newPassword: newPasswordCtrl.text,
+      );
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Đặt lại mật khẩu thành công'),
+          content: Text(msg),
+          actions: [
+            SmartCookButton(
+              label: 'Về trang Đăng nhập',
+              height: 44,
+              onPressed: () {
+                Navigator.pop(ctx);
+                Navigator.pop(context, identifierCtrl.text.trim());
+              },
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _otpError = e.toString().replaceFirst('Exception: ', ''));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final c = context.scColors;
     final t = context.scText;
-    return Scaffold(
+    final isDevPreview = _deliveryMode == 'DEV_PREVIEW';
+    final isExpired = _otpSent && _expiresIn <= 0;
+
+    return DecorativeScaffold(
       appBar: AppBar(
         leading: IconButton(
           onPressed: () => Navigator.pop(context),
           icon: const SmartCookSvgIcon('back'),
         ),
+        title: const Text('Quên mật khẩu'),
       ),
-      body: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Khôi phục mật khẩu', style: t.h1),
-            const SizedBox(height: 9),
-            Text(
-              'Nhập email hoặc số điện thoại đã đăng ký để nhận hướng dẫn đặt lại mật khẩu.',
-              style: t.bodySmall.copyWith(height: 1.5, fontSize: 13.5),
-            ),
-            const SizedBox(height: 24),
-            SmartCookTextField(
-              controller: controller,
-              label: 'Email hoặc Số điện thoại',
-              hint: '0912345678 hoặc email@domain.com',
-              prefixIcon: 'user',
-              keyboardType: TextInputType.emailAddress,
-            ),
-            const SizedBox(height: 18),
-            SmartCookButton(
-              label: 'Gửi yêu cầu khôi phục',
-              onPressed: () => showDialog(
-                context: context,
-                builder: (_) => AlertDialog(
-                  title: const Text('Yêu cầu đã ghi nhận'),
-                  content: const Text(
-                    'Chức năng khôi phục qua SMS/Email yêu cầu cấu hình SMTP hoặc nhà cung cấp SMS ở Backend.',
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 500),
+            child: ListView(
+              padding: const EdgeInsets.all(24),
+              children: [
+                Text('Khôi phục mật khẩu qua SMS OTP', style: t.h1),
+                const SizedBox(height: 8),
+                Text(
+                  _otpSent
+                      ? 'Mã OTP đã được gửi tới $_maskedPhone. Hiệu lực còn ${_mmss(_expiresIn)}.'
+                      : 'Nhập số điện thoại (hoặc email đã liên kết SĐT) để nhận mã SMS OTP đặt lại mật khẩu mới.',
+                  style: t.bodySmall.copyWith(
+                    height: 1.5,
+                    fontSize: 13.5,
+                    color: isExpired ? c.error : c.textSecondary,
                   ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Đã hiểu'),
-                    ),
-                  ],
                 ),
-              ),
+                const SizedBox(height: 20),
+                if (!_otpSent) ...[
+                  SmartCookTextField(
+                    controller: identifierCtrl,
+                    label: 'Số điện thoại hoặc Email',
+                    hint: '0912345678 hoặc email@domain.com',
+                    prefixIcon: 'phone',
+                    keyboardType: TextInputType.emailAddress,
+                    errorText: _identifierError,
+                    onChanged: (_) {
+                      if (_identifierError != null) setState(() => _identifierError = null);
+                    },
+                  ),
+                  const SizedBox(height: 18),
+                  SmartCookButton(
+                    label: 'Gửi mã OTP khôi phục',
+                    icon: 'arrow',
+                    loading: widget.state.busy,
+                    onPressed: widget.state.busy ? null : _sendOtp,
+                  ),
+                ] else ...[
+                  SmartCookCard(
+                    backgroundColor: isDevPreview ? c.warning.withValues(alpha: 0.12) : c.primarySoft,
+                    borderColor: isDevPreview ? c.warning.withValues(alpha: 0.45) : c.divider,
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            SmartCookSvgIcon(
+                              isDevPreview ? 'shield' : 'check',
+                              size: 18,
+                              color: isDevPreview ? c.warning : c.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                isDevPreview
+                                    ? 'Môi trường phát triển (DEV_PREVIEW)'
+                                    : 'Đã gửi SMS qua $_providerName',
+                                style: t.label.copyWith(
+                                  color: isDevPreview ? c.warning : c.primaryDeep,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          isDevPreview && _devPreview != null
+                              ? '$_statusMessage\nMã thử nghiệm nội bộ: $_devPreview'
+                              : _statusMessage,
+                          style: t.bodySmall.copyWith(color: c.textPrimary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  SmartCookTextField(
+                    controller: otpCtrl,
+                    label: 'Mã OTP (6 chữ số)',
+                    hint: '••••••',
+                    prefixIcon: 'lock',
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    autofocus: true,
+                    textAlign: TextAlign.center,
+                    autofillHints: const [AutofillHints.oneTimeCode],
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    textStyle: t.h2.copyWith(
+                      letterSpacing: 8,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                    errorText: _otpError,
+                    onChanged: (_) {
+                      if (_otpError != null) setState(() => _otpError = null);
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  SmartCookTextField(
+                    controller: newPasswordCtrl,
+                    label: 'Mật khẩu mới',
+                    hint: 'Tối thiểu 8 ký tự',
+                    prefixIcon: 'lock',
+                    obscure: !_showPassword,
+                    errorText: _passwordError,
+                    onChanged: (_) {
+                      if (_passwordError != null) setState(() => _passwordError = null);
+                    },
+                    suffix: IconButton(
+                      onPressed: () => setState(() => _showPassword = !_showPassword),
+                      icon: SmartCookSvgIcon(
+                        _showPassword ? 'eye-off' : 'eye',
+                        size: 20,
+                        color: c.textSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  SmartCookTextField(
+                    controller: confirmCtrl,
+                    label: 'Xác nhận mật khẩu mới',
+                    hint: 'Nhập lại mật khẩu mới',
+                    prefixIcon: 'lock',
+                    obscure: !_showPassword,
+                    errorText: _confirmError,
+                    onChanged: (_) {
+                      if (_confirmError != null) setState(() => _confirmError = null);
+                    },
+                  ),
+                  const SizedBox(height: 18),
+                  SmartCookButton(
+                    label: 'Đặt lại mật khẩu',
+                    icon: 'check',
+                    loading: widget.state.busy,
+                    onPressed: (widget.state.busy || isExpired) ? null : _submitReset,
+                  ),
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 4,
+                      children: [
+                        TextButton(
+                          onPressed: (_cooldown > 0 || widget.state.busy) ? null : _sendOtp,
+                          child: Text(
+                            _cooldown > 0 ? 'Gửi lại mã sau ${_cooldown}s' : 'Gửi lại mã OTP',
+                            style: t.label.copyWith(
+                              color: _cooldown > 0 ? c.textSecondary : c.primary,
+                            ),
+                          ),
+                        ),
+                        Text('•', style: t.bodySmall),
+                        TextButton(
+                          onPressed: widget.state.busy
+                              ? null
+                              : () => setState(() {
+                                    _ticker?.cancel();
+                                    _otpSent = false;
+                                    _otpError = null;
+                                  }),
+                          child: Text(
+                            'Đổi tài khoản khác',
+                            style: t.label.copyWith(color: c.textSecondary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

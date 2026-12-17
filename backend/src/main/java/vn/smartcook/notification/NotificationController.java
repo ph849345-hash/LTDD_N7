@@ -1,31 +1,52 @@
 package vn.smartcook.notification;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
+import vn.smartcook.engagement.EngagementService;
+import vn.smartcook.fridge.NguyenLieuRepository;
+import vn.smartcook.fridge.NguyenLieuTuLanh;
 
 @RestController
 @RequestMapping("/api/notifications")
 public class NotificationController {
     private final ThongBaoRepository notifRepo;
+    private final NguyenLieuRepository fridgeRepo;
+    private final EngagementService engagementService;
 
-    public NotificationController(ThongBaoRepository notifRepo) {
+    public NotificationController(ThongBaoRepository notifRepo, NguyenLieuRepository fridgeRepo) {
+        this(notifRepo, fridgeRepo, null);
+    }
+
+    @Autowired
+    public NotificationController(
+            ThongBaoRepository notifRepo,
+            NguyenLieuRepository fridgeRepo,
+            EngagementService engagementService
+    ) {
         this.notifRepo = notifRepo;
+        this.fridgeRepo = fridgeRepo;
+        this.engagementService = engagementService;
     }
 
     @GetMapping
+    @Transactional
     public Map<String, Object> listNotifications(HttpServletRequest request) {
         UUID accountId = getAccountId(request);
         if (accountId == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
         }
+
+        // Đồng bộ cảnh báo hạn sử dụng THẬT từ tủ lạnh của người dùng
+        syncRealFridgeExpiryNotifications(accountId);
+
         List<ThongBao> list = notifRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
-        if (list.isEmpty()) {
-            list = initSampleNotifications(accountId);
-        }
         List<Map<String, Object>> dtos = list.stream().map(this::toDto).toList();
         return Map.of("notifications", dtos);
     }
@@ -34,6 +55,9 @@ public class NotificationController {
     @Transactional
     public Map<String, Object> markAsRead(@PathVariable UUID id, HttpServletRequest request) {
         UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
         ThongBao tb = notifRepo.findById(id)
                 .filter(t -> t.getAccountId().equals(accountId))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy thông báo."));
@@ -42,30 +66,139 @@ public class NotificationController {
         return Map.of("notification", toDto(tb));
     }
 
-    private List<ThongBao> initSampleNotifications(UUID accountId) {
-        List<ThongBao> samples = new ArrayList<>();
-        ThongBao t1 = new ThongBao();
-        t1.setAccountId(accountId);
-        t1.setTitle("Cảnh báo hạn sử dụng");
-        t1.setContent("Cải thìa trong tủ lạnh sẽ hết hạn vào ngày mai. Hãy ưu tiên dùng ngay!");
-        t1.setType("expiry");
-        samples.add(t1);
+    @PostMapping("/read-all")
+    @Transactional
+    public Map<String, Object> markAllAsRead(HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        List<ThongBao> list = notifRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
+        int updated = 0;
+        for (ThongBao tb : list) {
+            if (!tb.isRead()) {
+                tb.setRead(true);
+                updated++;
+            }
+        }
+        if (updated > 0) notifRepo.saveAll(list);
+        return Map.of("updated", updated, "message", "Đã đánh dấu tất cả thông báo là đã đọc.");
+    }
 
-        ThongBao t2 = new ThongBao();
-        t2.setAccountId(accountId);
-        t2.setTitle("Gợi ý bữa tối");
-        t2.setContent("Tủ lạnh bạn đang có cá hồi và mật ong. Món 'Cá hồi sốt mật ong' là lựa chọn tuyệt vời hôm nay!");
-        t2.setType("suggestion");
-        samples.add(t2);
+    @PostMapping("/reminders")
+    @Transactional
+    public Map<String, Object> createReminder(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        String type = body.get("type") != null ? body.get("type").toString().trim() : "meal_plan";
+        if (engagementService != null && !engagementService.isNotificationEnabled(accountId, type)) {
+            return Map.of("skipped", true, "message", "Bạn đang tắt loại thông báo này.");
+        }
+        String title = body.get("title") != null ? body.get("title").toString().trim() : "Nhắc lịch thực đơn";
+        String content = body.get("content") != null ? body.get("content").toString().trim() : "Đã đến giờ chuẩn bị bữa ăn!";
+        ThongBao tb = new ThongBao();
+        tb.setAccountId(accountId);
+        tb.setTitle(title.length() > 190 ? title.substring(0, 190) : title);
+        tb.setContent(content.length() > 990 ? content.substring(0, 990) : content);
+        tb.setType(type.isEmpty() ? "meal_plan" : type);
+        tb = notifRepo.save(tb);
+        return Map.of("notification", toDto(tb));
+    }
 
-        ThongBao t3 = new ThongBao();
-        t3.setAccountId(accountId);
-        t3.setTitle("Tương tác cộng đồng");
-        t3.setContent("Bếp nhà Linh và 12 người khác đã thả tim bài viết của bạn.");
-        t3.setType("community");
-        samples.add(t3);
+    @GetMapping("/settings")
+    public Map<String, Object> getSettings(HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        Map<String, Boolean> settings = engagementService != null
+                ? engagementService.getNotificationSettings(accountId)
+                : defaultSettings();
+        return Map.of("settings", settings);
+    }
 
-        return notifRepo.saveAll(samples);
+    @PutMapping("/settings")
+    @Transactional
+    public Map<String, Object> updateSettings(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        Object raw = body.get("settings") instanceof Map<?, ?> ? body.get("settings") : body;
+        Map<String, Boolean> incoming = new LinkedHashMap<>();
+        if (raw instanceof Map<?, ?> map) {
+            for (var e : map.entrySet()) {
+                if (e.getKey() != null && e.getValue() instanceof Boolean b) {
+                    incoming.put(e.getKey().toString(), b);
+                }
+            }
+        }
+        if (engagementService != null) {
+            engagementService.saveNotificationSettings(accountId, incoming);
+            return Map.of("settings", engagementService.getNotificationSettings(accountId),
+                    "message", "Đã lưu cài đặt thông báo.");
+        }
+        Map<String, Boolean> merged = defaultSettings();
+        merged.putAll(incoming);
+        return Map.of("settings", merged, "message", "Đã lưu cài đặt thông báo.");
+    }
+
+    private Map<String, Boolean> defaultSettings() {
+        Map<String, Boolean> map = new LinkedHashMap<>();
+        for (String key : EngagementService.SETTING_KEYS) map.put(key, true);
+        return map;
+    }
+
+    private void syncRealFridgeExpiryNotifications(UUID accountId) {
+        if (engagementService != null && !engagementService.isNotificationEnabled(accountId, "expiry")) {
+            return;
+        }
+        List<NguyenLieuTuLanh> fridgeItems = fridgeRepo.findByAccountIdOrderByExpiryDateAsc(accountId);
+        if (fridgeItems.isEmpty()) return;
+
+        List<ThongBao> existing = notifRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
+        Set<String> existingContents = new HashSet<>();
+        for (ThongBao tb : existing) {
+            if (tb.getContent() != null) {
+                existingContents.add(tb.getContent().trim());
+            }
+        }
+
+        LocalDate today = LocalDate.now();
+        List<ThongBao> toCreate = new ArrayList<>();
+        for (NguyenLieuTuLanh item : fridgeItems) {
+            if (item.getExpiryDate() == null) continue;
+            long daysLeft = ChronoUnit.DAYS.between(today, item.getExpiryDate());
+            if (daysLeft > 2) continue;
+
+            String title;
+            String content;
+            if (daysLeft < 0) {
+                title = "Nguyên liệu đã hết hạn";
+                content = item.getName() + " trong tủ lạnh đã hết hạn ("
+                        + item.getExpiryDate() + "). Hãy kiểm tra và loại bỏ.";
+            } else {
+                String when = daysLeft == 0 ? "hôm nay" : (daysLeft == 1 ? "ngày mai" : "trong " + daysLeft + " ngày tới");
+                title = "Cảnh báo hạn sử dụng";
+                content = item.getName() + " sẽ hết hạn vào " + when
+                        + " (" + item.getExpiryDate() + "). Hãy ưu tiên nấu ngay!";
+            }
+
+            if (existingContents.add(content.trim())) {
+                ThongBao tb = new ThongBao();
+                tb.setAccountId(accountId);
+                tb.setTitle(title);
+                tb.setContent(content);
+                tb.setType("expiry");
+                toCreate.add(tb);
+            }
+        }
+
+        if (!toCreate.isEmpty()) {
+            notifRepo.saveAll(toCreate);
+        }
     }
 
     private Map<String, Object> toDto(ThongBao tb) {
@@ -75,7 +208,8 @@ public class NotificationController {
         m.put("content", tb.getContent());
         m.put("type", tb.getType());
         m.put("read", tb.isRead());
-        m.put("createdAt", tb.getCreatedAt().toString());
+        m.put("refId", tb.getRefId() != null ? tb.getRefId().toString() : null);
+        m.put("createdAt", tb.getCreatedAt() != null ? tb.getCreatedAt().toString() : java.time.LocalDateTime.now().toString());
         return m;
     }
 

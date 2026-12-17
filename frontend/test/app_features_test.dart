@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:smartcook/core/design_tokens.dart';
-import 'package:smartcook/core/motion_config.dart';
+import 'package:smartcook/core/app_theme.dart';
 import 'package:smartcook/core/zodiac_data.dart';
 import 'package:smartcook/models/app_models.dart';
+import 'package:smartcook/screens/main_shell.dart';
+import 'package:smartcook/screens/planner_screen.dart';
 import 'package:smartcook/state/app_state.dart';
+import 'package:smartcook/widgets/smartcook_bottom_nav.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -260,6 +262,144 @@ void main() {
       );
       state.stories.add(expiredStory);
       expect(state.activeStories.any((s) => s.id == 'expired-1'), isFalse);
+    });
+
+    test('MealPlanner builds diverse 7-day plan for 11 members and supports meal swap', () {
+      expect(state.recipes.length, greaterThanOrEqualTo(25));
+
+      state.generateMealPlan(
+        1500000,
+        memberCount: 11,
+        maxMinutes: null,
+        preferFridge: true,
+        syncShopping: false,
+        seed: 42,
+      );
+
+      final plan = state.mealPlan;
+      expect(plan, isNotNull);
+      expect(plan!.days.length, equals(7));
+      for (final dayMeals in plan.days) {
+        expect(dayMeals.length, equals(3));
+        // Không trùng món trong cùng 1 ngày
+        expect(dayMeals.map((m) => m.recipe.id).toSet().length, equals(3));
+      }
+      // Hết tình trạng chỉ quanh quẩn 3 món dù chọn 11 người
+      expect(plan.distinctRecipeCount, greaterThanOrEqualTo(12));
+      expect(plan.members, equals(11));
+
+      final beforeSwapId = plan.days[0][1].recipe.id;
+      final swapped = state.swapPlannedMeal(0, 1, seed: 99);
+      expect(swapped, isTrue);
+      expect(plan.days[0][1].recipe.id, isNot(equals(beforeSwapId)));
+    });
+
+    testWidgets('PlannerScreen generates multi-day meals and switches days interactively', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      state.generateMealPlan(800000, memberCount: 5, syncShopping: false, seed: 7);
+      await tester.pumpWidget(
+        SmartCookMotionScope(
+          data: const SmartCookMotionData(userEnabled: false, systemDisableAnimations: true),
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(body: PlannerScreen(state: state)),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final day0FirstDish = state.mealPlan!.days[0][0].recipe.name;
+      await tester.scrollUntilVisible(
+        find.textContaining('Bữa ăn Thứ 2'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      expect(find.textContaining('Bữa ăn Thứ 2'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text(day0FirstDish),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      expect(find.text(day0FirstDish), findsWidgets);
+
+      await tester.scrollUntilVisible(
+        find.text('Thứ 3'),
+        -220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      await tester.tap(find.text('Thứ 3'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      await tester.scrollUntilVisible(
+        find.textContaining('Bữa ăn Thứ 3'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      expect(find.textContaining('Bữa ăn Thứ 3'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.byTooltip('Đổi món khác').first,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      final beforeId = state.mealPlan!.days[1][0].recipe.id;
+      await tester.tap(find.byTooltip('Đổi món khác').first);
+      await tester.pump();
+      expect(state.mealPlan!.days[1][0].recipe.id, isNot(equals(beforeId)));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('MainShell updates bottom nav pill indicator across all 5 tabs', (tester) async {
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+
+      await tester.pumpWidget(
+        SmartCookMotionScope(
+          data: const SmartCookMotionData(userEnabled: false, systemDisableAnimations: true),
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: MainShell(state: state),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final navFinder = find.byType(SmartCookBottomNavigation);
+      final labels = ['Khám phá', 'Tủ lạnh', 'Thực đơn', 'Cộng đồng', 'Cá nhân'];
+
+      for (final i in [1, 2, 3, 4, 0]) {
+        await tester.tap(find.descendant(of: navFinder, matching: find.text(labels[i])));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final nav = tester.widget<SmartCookBottomNavigation>(navFinder);
+        expect(nav.currentIndex, equals(i));
+        final pill = tester.widget<AnimatedPositioned>(
+          find.descendant(of: navFinder, matching: find.byType(AnimatedPositioned)),
+        );
+        expect(pill.left, closeTo(i * pill.width!, 0.01));
+      }
+
+      // Chuyển tab qua state.setTab (ví dụ bấm lối tắt từ trang Khám phá)
+      state.setTab(2);
+      await tester.pump();
+      expect(tester.widget<SmartCookBottomNavigation>(navFinder).currentIndex, equals(2));
+      expect(tester.takeException(), isNull);
     });
   });
 }

@@ -1,14 +1,28 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
+import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/sc_icon.dart';
+import 'community_screen.dart';
 
-/// Chế độ hướng dẫn nấu ăn toàn màn hình với ảnh từng bước và bộ đếm thời gian.
+/// Chế độ hướng dẫn nấu ăn toàn màn hình với ảnh từng bước, bộ đếm thời gian
+/// và tự động trừ nguyên liệu đã dùng khỏi Tủ lạnh sau khi nấu xong.
 class StepCookingScreen extends StatefulWidget {
-  const StepCookingScreen({super.key, required this.recipe});
+  const StepCookingScreen({
+    super.key,
+    required this.recipe,
+    this.state,
+    this.servings,
+  });
   final Recipe recipe;
+  final AppState? state;
+  final int? servings;
 
   @override
   State<StepCookingScreen> createState() => _StepCookingScreenState();
@@ -19,24 +33,341 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   Timer? _timer;
   int _secondsLeft = 300;
   bool _isRunning = false;
+  final Set<int> _completedSteps = {};
+  bool _isFullScreen = false;
+
+  static final RegExp _durationRegex = RegExp(
+    r'(\d+)\s*(?:-\s*\d+\s*)?(phút|tiếng|giờ)',
+    caseSensitive: false,
+  );
 
   @override
   void initState() {
     super.initState();
-    _resetTimerForStep();
+    _resetTimerForStep(notify: false);
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    if (_isFullScreen && !kIsWeb) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
     super.dispose();
   }
 
-  void _resetTimerForStep() {
+  int _initialSecondsForStep(int stepIndex) {
+    if (stepIndex < 0 || stepIndex >= widget.recipe.steps.length) {
+      return (stepIndex + 1) * 120;
+    }
+    final text = widget.recipe.steps[stepIndex];
+    final match = _durationRegex.firstMatch(text);
+    if (match != null) {
+      final value = int.tryParse(match.group(1) ?? '');
+      final unit = (match.group(2) ?? '').toLowerCase();
+      if (value != null && value > 0) {
+        if (unit == 'tiếng' || unit == 'giờ') {
+          return value * 3600;
+        }
+        return value * 60;
+      }
+    }
+    return (stepIndex + 1) * 120;
+  }
+
+  String _stepDurationLabel(int stepIndex) {
+    final secs = _initialSecondsForStep(stepIndex);
+    if (secs >= 3600) {
+      final hours = (secs / 3600).toStringAsFixed(secs % 3600 == 0 ? 0 : 1);
+      return '~$hours giờ';
+    }
+    final mins = math.max(1, (secs / 60).round());
+    return '~$mins phút';
+  }
+
+  String _cookingTipForStep(String stepText) {
+    final s = stepText.toLowerCase();
+    if (s.contains('nước chấm') ||
+        (s.contains('pha') &&
+            (s.contains('nước tương') ||
+                s.contains('nước mắm') ||
+                s.contains('chua ngọt') ||
+                s.contains('chanh') ||
+                s.contains('đường')))) {
+      return 'Mẹo nấu ăn: Khuấy tan đường với nước tương/mắm (hoặc chút nước ấm) trước, rồi mới thêm chanh và tỏi ớt băm để tỏi ớt nổi đẹp và vị hài hòa.';
+    }
+    if (s.contains('sơ chế') || s.contains('rửa') || s.contains('thái') || s.contains('cắt')) {
+      return 'Mẹo nấu ăn: Rửa sạch, thấm khô nguyên liệu trước khi chế biến và thái miếng đều nhau để chín đồng loạt.';
+    }
+    if (s.contains('ướp')) {
+      return 'Mẹo nấu ăn: Ướp gia vị theo thứ tự mặn trước, dầu ăn sau để thịt cá giữ độ ẩm và thấm đều.';
+    }
+    if (s.contains('xào')) {
+      return 'Mẹo nấu ăn: Làm nóng chảo với dầu trước, xào lửa lớn nhanh tay để rau giữ màu xanh giòn và không ra nước.';
+    }
+    if (s.contains('trộn')) {
+      return 'Mẹo nấu ăn: Rưới sốt và trộn nhẹ tay ngay trước khi ăn để rau củ và nguyên liệu giữ độ giòn, không bị ra nước.';
+    }
+    if (s.contains('chiên') || s.contains('rán') || s.contains('áp chảo')) {
+      return 'Mẹo nấu ăn: Thấm khô bề mặt thực phẩm trước khi cho vào chảo dầu nóng vừa để giòn đều, ít bắn dầu.';
+    }
+    if (s.contains('kho') || s.contains('rim')) {
+      return 'Mẹo nấu ăn: Đun sôi rồi hạ lửa nhỏ liu riu, không đậy kín nắp để nước sốt sánh đậm và thấm sâu.';
+    }
+    if (s.contains('luộc')) {
+      return 'Mẹo nấu ăn: Cho chút muối vào nước sôi; với rau xanh mở vung, với thịt luộc xong ngâm nước nguội để không thâm.';
+    }
+    if (s.contains('hấp')) {
+      return 'Mẹo nấu ăn: Đun nước thật sôi mới cho đồ vào xửng, giữ lửa vừa và lót giấy thấm dưới nắp tránh nhỏ nước.';
+    }
+    if (s.contains('nướng')) {
+      return 'Mẹo nấu ăn: Làm nóng lò/nồi chiên trước 5 phút ở 180°C và phết lớp dầu mỏng giúp bề mặt vàng đẹp.';
+    }
+    if (s.contains('hầm')) {
+      return 'Mẹo nấu ăn: Chần sơ xương/thịt trước khi hầm và thường xuyên hớt bọt ở lửa nhỏ để nước dùng trong ngọt.';
+    }
+    if (s.contains('nêm')) {
+      return 'Mẹo nấu ăn: Nêm gia vị từng chút một, nếm lại sau khi sôi 1 phút để vị cân bằng và không bị quá tay.';
+    }
+    if (s.contains('canh')) {
+      return 'Mẹo nấu ăn: Cho rau lá vào cuối cùng khi nước canh sôi bùng rồi tắt bếp ngay để giữ trọn vitamin.';
+    }
+    if (s.contains('cháo')) {
+      return 'Mẹo nấu ăn: Rang sơ gạo hoặc ngâm 20 phút trước khi nấu giúp hạt cháo nhanh nhừ, sánh mịn và thơm hơn.';
+    }
+    if (s.contains('sốt')) {
+      return 'Mẹo nấu ăn: Khuấy đều tay ở lửa nhỏ khi làm sốt; có thể pha loãng chút bột năng với nước lạnh để sốt bóng mịn.';
+    }
+    if (s.contains('gừng') || s.contains('tỏi')) {
+      return 'Mẹo nấu ăn: Phi thơm tỏi gừng ở lửa vừa tới khi dậy mùi vàng nhạt, tránh lửa quá lớn dễ làm cháy đắng.';
+    }
+    if (s.contains('cá')) {
+      return 'Mẹo nấu ăn: Xát muối + gừng hoặc rửa nước vo gạo giúp cá sạch nhớt, hết tanh; hạn chế đảo nhiều khi cá mới vào chảo.';
+    }
+    if (s.contains('thịt')) {
+      return 'Mẹo nấu ăn: Thái thịt ngang thớ và để thịt nghỉ 3-5 phút sau khi nấu giúp giữ nước ngọt tự nhiên.';
+    }
+    if (s.contains('dọn') ||
+        s.contains('bày') ||
+        s.contains('thưởng thức') ||
+        s.contains('trình bày') ||
+        s.contains('múc ra') ||
+        s.contains('xếp ra')) {
+      return 'Mẹo nấu ăn: Dọn món ngay khi vừa chín tới, thêm chút rau thơm hoặc tiêu xay để dậy mùi và bắt mắt hơn.';
+    }
+    return 'Mẹo nấu ăn: Kiểm soát lửa vừa, quan sát màu sắc và nêm nếm thử trước khi tắt bếp để món ăn đạt độ ngon nhất.';
+  }
+
+  Future<void> _toggleFullScreen() async {
+    final next = !_isFullScreen;
+    setState(() => _isFullScreen = next);
+    if (!kIsWeb) {
+      await SystemChrome.setEnabledSystemUIMode(
+        next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      );
+    }
+  }
+
+  void _jumpToStep(int index) {
+    if (index < 0 || index >= widget.recipe.steps.length) return;
+    setState(() => currentStep = index);
+    _resetTimerForStep();
+  }
+
+  void _toggleStepCompleted(int index) {
+    setState(() {
+      if (_completedSteps.contains(index)) {
+        _completedSteps.remove(index);
+      } else {
+        _completedSteps.add(index);
+      }
+    });
+  }
+
+  void _showStepsOverviewSheet() {
+    final steps = widget.recipe.steps;
+    SmartCookBottomSheet.show<void>(
+      context: context,
+      builder: (ctx) {
+        final c = ctx.scColors;
+        final t = ctx.scText;
+        return Container(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: Text('Danh sách các bước', style: t.h3)),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const SmartCookSvgIcon('close', size: 18),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'Đã xong ${_completedSteps.length}/${steps.length} bước • Nhấn vào bước để chuyển nhanh',
+                    style: t.caption,
+                  ),
+                  const SizedBox(height: 12),
+                  ...List.generate(steps.length, (i) {
+                    final done = _completedSteps.contains(i);
+                    final active = i == currentStep;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: SmartCookCard(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _jumpToStep(i);
+                        },
+                        backgroundColor: active ? c.primarySoft : c.surface,
+                        borderColor: active ? c.primary : c.divider,
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: done ? c.success : (active ? c.primary : c.surfaceSecondary),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Center(
+                                child: done
+                                    ? const SmartCookSvgIcon('check', size: 14, color: Colors.white)
+                                    : Text(
+                                        '${i + 1}',
+                                        style: t.caption.copyWith(
+                                          color: active ? c.buttonPrimaryFg : c.textPrimary,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text('Bước ${i + 1}', style: t.label),
+                                      const SizedBox(width: 8),
+                                      Text(_stepDurationLabel(i), style: t.caption.copyWith(color: c.primary)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    steps[i],
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: t.bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showTroubleshootingSheet() {
+    const rescues = <({String title, String fix})>[
+      (title: 'Bị mặn', fix: 'Thêm vài lát khoai tây sống, bí hoặc đậu hũ vào đun 5 phút để hút bớt muối; có thể châm thêm nước sôi và vài giọt chanh/đường.'),
+      (title: 'Bị nhạt', fix: 'Nêm thêm từng chút nước mắm, muối hoặc hạt nêm, đun sôi lại 1-2 phút cho hòa tan rồi nếm lại.'),
+      (title: 'Bị chua', fix: 'Thêm chút đường phèn/đường cát, nước dừa hoặc một nhúm nhỏ muối để cân bằng lại vị chua gắt.'),
+      (title: 'Bị ngọt', fix: 'Vắt thêm vài giọt nước cốt chanh hoặc giấm ăn và thêm chút nước mắm/muối để dịu vị ngọt.'),
+      (title: 'Bị cay', fix: 'Thêm nước cốt dừa, sữa tươi, mật ong hoặc tăng lượng rau củ/khoai tây để làm dịu vị cay nồng.'),
+      (title: 'Bị cháy/khét', fix: 'Lập tức chuyển phần thức ăn chưa cháy sang nồi sạch (không cạo đáy nồi), thêm vài lát hành tây hoặc gừng tươi để át mùi khét.'),
+      (title: 'Bị nhão/nát', fix: 'Chắt bớt nước thừa, mở vung đun lửa nhỏ cho ráo mặt, không đảo mạnh mà chỉ lắc nhẹ nồi/chảo.'),
+      (title: 'Bị khô', fix: 'Rưới thêm chút nước dùng nóng, bơ hoặc sốt tương ứng, đậy nắp om lửa nhỏ 2-3 phút cho mềm ẩm trở lại.'),
+      (title: 'Bị tanh', fix: 'Thêm gừng đập dập, sả, rượu trắng nấu ăn, tiêu xay hoặc hành lá/thì là ở lửa lớn để bay mùi tanh.'),
+      (title: 'Nước dùng đục', fix: 'Hạ lửa nhỏ liu riu, hớt sạch bọt và váng mỡ, có thể thả 1 lòng trắng trứng đánh tan vào khuấy nhẹ rồi vớt ra để làm trong nước.'),
+    ];
+    SmartCookBottomSheet.show<void>(
+      context: context,
+      builder: (ctx) {
+        final c = ctx.scColors;
+        final t = ctx.scText;
+        return Container(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      SmartCookSvgIcon('lightbulb', size: 20, color: c.accent),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text('Xử lý lỗi khi nấu', style: t.h3)),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const SmartCookSvgIcon('close', size: 18),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ...rescues.map(
+                    (r) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: SmartCookCard(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(r.title, style: t.label.copyWith(color: c.primary)),
+                            const SizedBox(height: 4),
+                            Text(r.fix, style: t.bodySmall.copyWith(color: c.textPrimary)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _resetTimerForStep({bool notify = true}) {
     _timer?.cancel();
+    final nextSeconds = _initialSecondsForStep(currentStep);
+    if (!notify) {
+      _isRunning = false;
+      _secondsLeft = nextSeconds;
+      return;
+    }
     setState(() {
       _isRunning = false;
-      _secondsLeft = (currentStep + 1) * 120;
+      _secondsLeft = nextSeconds;
     });
   }
 
@@ -81,29 +412,125 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   void _showCompletionDialog() {
     final c = context.scColors;
     final t = context.scText;
+    bool deductFromFridge = widget.state != null;
+    bool busy = false;
+
+    Future<void> finishCooking(
+      BuildContext dialogCtx,
+      void Function(void Function()) setDialog, {
+      required bool openShareSheet,
+    }) async {
+      String? msg;
+      if (deductFromFridge && widget.state != null) {
+        setDialog(() => busy = true);
+        try {
+          msg = await widget.state!.consumeAfterCooking(
+            widget.recipe,
+            servings: widget.servings,
+          );
+        } catch (e) {
+          msg = e.toString().replaceFirst('Exception: ', '');
+        }
+      }
+      if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+      if (!mounted) return;
+
+      if (openShareSheet && widget.state != null) {
+        if (msg != null && msg.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        }
+        final shared = await showModalBottomSheet<String>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          enableDrag: true,
+          backgroundColor: Colors.transparent,
+          builder: (_) => CreateCommunityPostSheet(
+            state: widget.state!,
+            preselectedDish: widget.recipe.name,
+            initialText:
+                'Mình vừa nấu xong món ${widget.recipe.name} cùng SmartCook! Thành phẩm nóng hổi thơm ngon lắm nha.',
+          ),
+        );
+        if (!mounted) return;
+        if (shared != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                shared == 'story'
+                    ? 'Đã chia sẻ thành phẩm "${widget.recipe.name}" lên Tin (24h)!'
+                    : 'Đã đăng thành phẩm "${widget.recipe.name}" lên Cộng đồng!',
+              ),
+            ),
+          );
+        }
+        Navigator.pop(context);
+        return;
+      }
+
+      if (msg != null && msg.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+      Navigator.pop(context);
+    }
+
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            SmartCookSvgIcon('chef-hat', color: c.primary, size: 24),
-            const SizedBox(width: 10),
-            const Text('Chúc mừng bạn!'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Row(
+            children: [
+              SmartCookSvgIcon('chef-hat', color: c.primary, size: 24),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('Chúc mừng bạn!')),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Bạn đã hoàn thành món "${widget.recipe.name}". Hãy chụp ảnh thành phẩm và đăng khoe cùng cộng đồng SmartCook nhé!',
+                style: t.bodyMedium,
+              ),
+              if (widget.state != null) ...[
+                const SizedBox(height: 12),
+                Material(
+                  type: MaterialType.transparency,
+                  child: CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    activeColor: c.primary,
+                    value: deductFromFridge,
+                    onChanged: busy ? null : (v) => setDialog(() => deductFromFridge = v ?? true),
+                    title: Text('Tự động trừ nguyên liệu đã dùng khỏi Tủ lạnh', style: t.label),
+                    subtitle: Text(
+                      'Cập nhật số lượng và tự xóa nguyên liệu đã dùng hết.',
+                      style: t.caption,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SmartCookButton(
+                  label: busy ? 'Đang cập nhật...' : 'Chụp ảnh & Khoe thành phẩm',
+                  icon: 'camera',
+                  onPressed: busy ? null : () => finishCooking(ctx, setDialog, openShareSheet: true),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => finishCooking(ctx, setDialog, openShareSheet: false),
+              child: Text(
+                busy
+                    ? 'Đang cập nhật...'
+                    : (deductFromFridge ? 'Hoàn tất & Trừ tủ lạnh' : 'Hoàn tất'),
+                style: t.label.copyWith(color: c.primary),
+              ),
+            ),
           ],
         ),
-        content: Text(
-          'Bạn đã hoàn thành món "${widget.recipe.name}". Hãy chụp ảnh thành phẩm và chia sẻ cùng cộng đồng nhé!',
-          style: t.bodyMedium,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              Navigator.pop(context);
-            },
-            child: Text('Hoàn tất', style: t.label.copyWith(color: c.primary)),
-          ),
-        ],
       ),
     );
   }
@@ -118,10 +545,19 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
-    final totalSteps = widget.recipe.steps.length;
-    final progress = (currentStep + 1) / totalSteps;
-    final stepText = widget.recipe.steps[currentStep];
-    final stepImgPath = SmartCookAssetResolver.stepImage(currentStep, stepText);
+    final totalSteps = math.max(1, widget.recipe.steps.length);
+    final stepProgress = (currentStep + 1) / totalSteps;
+    final completedProgress = _completedSteps.length / totalSteps;
+    final progress = math.max(stepProgress, completedProgress).clamp(0.0, 1.0);
+    final stepText = widget.recipe.steps.isNotEmpty
+        ? widget.recipe.steps[currentStep]
+        : 'Thực hiện món ${widget.recipe.name} theo hướng dẫn.';
+    final isLastStep = currentStep >= totalSteps - 1;
+    final stepAction = _CookingActionMeta.fromStep(
+      stepText,
+      isLastStep: isLastStep,
+    );
+    final isCurrentDone = _completedSteps.contains(currentStep);
 
     return Scaffold(
       appBar: AppBar(
@@ -132,14 +568,52 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.recipe.name, style: t.h3),
-            Text('Bước ${currentStep + 1} / $totalSteps', style: t.caption),
+            Text(
+              widget.recipe.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: t.h3,
+            ),
+            Text(
+              'Bước ${currentStep + 1} / $totalSteps • Xong ${_completedSteps.length}/$totalSteps',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: t.caption,
+            ),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Danh sách các bước',
+            onPressed: _showStepsOverviewSheet,
+            icon: const SmartCookSvgIcon('recipe', size: 19),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: TextButton(
+              onPressed: _toggleFullScreen,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                backgroundColor: _isFullScreen ? c.primary : c.primarySoft,
+                foregroundColor: _isFullScreen ? c.buttonPrimaryFg : c.primary,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: Text(
+                _isFullScreen ? 'Thu gọn' : 'Toàn màn hình',
+                style: t.caption.copyWith(
+                  color: _isFullScreen ? c.buttonPrimaryFg : c.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 8, 22, 22),
+          padding: EdgeInsets.fromLTRB(_isFullScreen ? 18 : 22, 8, _isFullScreen ? 18 : 22, 18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -152,40 +626,130 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
                   color: c.primary,
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 36,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: totalSteps,
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemBuilder: (_, i) {
+                    final selected = i == currentStep;
+                    final done = _completedSteps.contains(i);
+                    return ChoiceChip(
+                      avatar: done
+                          ? SmartCookSvgIcon(
+                              'check',
+                              size: 13,
+                              color: selected ? c.buttonPrimaryFg : c.success,
+                            )
+                          : null,
+                      label: Text('B${i + 1}'),
+                      selected: selected,
+                      onSelected: (_) => _jumpToStep(i),
+                      visualDensity: VisualDensity.compact,
+                      selectedColor: c.primary,
+                      backgroundColor: done ? c.success.withValues(alpha: 0.12) : c.surface,
+                      side: BorderSide(
+                        color: selected ? c.primary : (done ? c.success : c.divider),
+                      ),
+                      labelStyle: t.caption.copyWith(
+                        color: selected ? c.buttonPrimaryFg : (done ? c.success : c.textPrimary),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
               Expanded(
                 child: ListView(
                   children: [
-                    SmartCookFoodImage(
-                      imagePath: stepImgPath,
-                      title: 'Minh họa Bước ${currentStep + 1}',
-                      height: 175,
-                      width: double.infinity,
-                      borderRadius: SmartCookRadius.lg,
-                      fallbackIcon: 'cooking-pot',
-                    ),
-                    const SizedBox(height: 16),
+                    if (!_isFullScreen) ...[
+                      AnimatedSwitcher(
+                        duration: context.scMotion.ms(220),
+                        child: _CookingStepIllustration(
+                          key: ValueKey('step-illust-$currentStep-${stepAction.key}-$isLastStep'),
+                          action: stepAction,
+                          stepNumber: currentStep + 1,
+                          totalSteps: totalSteps,
+                          isLastStep: isLastStep,
+                          recipeName: widget.recipe.name,
+                          recipeImageUrl: widget.recipe.imageUrl,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                     SmartCookCard(
-                      padding: const EdgeInsets.all(20),
+                      padding: EdgeInsets.all(_isFullScreen ? 22 : 18),
                       borderRadius: SmartCookRadius.lg,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          ScTag('BƯỚC ${currentStep + 1}'),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              ScTag('BƯỚC ${currentStep + 1}'),
+                              ScTag(_stepDurationLabel(currentStep)),
+                              ScTag('Tổng ${widget.recipe.minutes} phút'),
+                            ],
+                          ),
                           const SizedBox(height: 14),
-                          Text(stepText, style: t.bodyLarge.copyWith(fontSize: 16)),
+                          Text(
+                            stepText,
+                            style: t.bodyLarge.copyWith(
+                              fontSize: _isFullScreen ? 20 : 16,
+                              height: _isFullScreen ? 1.5 : 1.4,
+                            ),
+                          ),
                           const SizedBox(height: 14),
                           Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              SmartCookSvgIcon('lightbulb', size: 16, color: c.accent),
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: SmartCookSvgIcon('lightbulb', size: 16, color: c.accent),
+                              ),
                               const SizedBox(width: 6),
-                              Text('Mẹo đầu bếp: Kiểm soát lửa vừa và nếm thử trước khi tắt bếp.', style: t.caption),
+                              Expanded(
+                                child: Text(
+                                  _cookingTipForStep(stepText),
+                                  style: t.caption.copyWith(fontSize: _isFullScreen ? 13.5 : 12),
+                                ),
+                              ),
                             ],
+                          ),
+                          const SizedBox(height: 10),
+                          Material(
+                            color: Colors.transparent,
+                            child: CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              activeColor: c.success,
+                              value: isCurrentDone,
+                              onChanged: (_) => _toggleStepCompleted(currentStep),
+                              title: Text('Đánh dấu bước đã xong', style: t.label),
+                            ),
+                          ),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: _showTroubleshootingSheet,
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                foregroundColor: c.primary,
+                              ),
+                              icon: SmartCookSvgIcon('lightbulb', size: 15, color: c.primary),
+                              label: const Text('Xử lý lỗi khi nấu?'),
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                     // Timer Card
                     Container(
                       width: double.infinity,
@@ -211,7 +775,7 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
                           Text(
                             _formatTime(_secondsLeft),
                             style: t.display.copyWith(
-                              fontSize: 40,
+                              fontSize: _isFullScreen ? 46 : 40,
                               color: Colors.white,
                               letterSpacing: 2,
                             ),
@@ -256,10 +820,11 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
+                    flex: 2,
                     child: SmartCookButton(
                       label: 'Quay lại',
                       icon: 'back',
@@ -267,8 +832,9 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
                       onPressed: currentStep > 0 ? _prevStep : null,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
+                    flex: 3,
                     child: SmartCookButton(
                       label: currentStep < totalSteps - 1 ? 'Bước tiếp theo' : 'Hoàn thành',
                       icon: currentStep < totalSteps - 1 ? 'arrow' : 'check',
@@ -279,6 +845,449 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Phân loại động tác nấu ăn trung tính từ nội dung từng bước (không phụ thuộc
+/// món chay/mặn hay ảnh mẫu ngẫu nhiên).
+class _CookingActionMeta {
+  const _CookingActionMeta({
+    required this.key,
+    required this.title,
+    required this.subtitle,
+    required this.tone,
+    required this.svgBody,
+  });
+
+  final String key;
+  final String title;
+  final String subtitle;
+  final String tone;
+  final String svgBody;
+
+  static _CookingActionMeta fromStep(String stepText, {required bool isLastStep}) {
+    final s = stepText.toLowerCase();
+
+    bool hasAny(List<String> keywords) => keywords.any(s.contains);
+
+    if (hasAny(['nước chấm', 'làm sốt', 'nước sốt', 'rưới sốt', 'khuấy', 'đánh tan', 'đánh trứng']) ||
+        (s.contains('pha') && hasAny(['nước tương', 'nước mắm', 'chua ngọt', 'chanh', 'đường', 'muối', 'giấm', 'sốt', 'bột', 'gia vị', 'tương']))) {
+      return _sauce;
+    }
+    if (hasAny(['dọn', 'bày', 'thưởng thức', 'trình bày', 'múc ra', 'xếp ra', 'cho ra đĩa', 'cho ra tô', 'cho ra chén', 'hoàn thành', 'hoàn tất'])) {
+      return _serve;
+    }
+    if (hasAny(['xào', 'phi thơm', 'phi tỏi', 'phi hành'])) {
+      return _stirfry;
+    }
+    if (hasAny(['chiên', 'rán', 'áp chảo', 'vàng giòn', 'cháy cạnh'])) {
+      return _fry;
+    }
+    if (hasAny(['nướng', 'lò nướng', 'nồi chiên', 'khò'])) {
+      return _bake;
+    }
+    if (hasAny(['hấp', 'xửng', 'đồ xôi', 'chưng'])) {
+      return _steam;
+    }
+    if (hasAny(['cắt', 'thái', 'băm', 'bào', 'giã', 'đập dập', 'xé', 'chặt', 'khía'])) {
+      return _chop;
+    }
+    if (hasAny(['rửa', 'sơ chế', 'ngâm', 'nhặt', 'gọt', 'bóc vỏ', 'làm sạch', 'để ráo'])) {
+      return _prep;
+    }
+    if (hasAny(['ướp', 'thấm gia vị', 'nêm', 'rắc'])) {
+      return _marinate;
+    }
+    if (hasAny(['trộn', 'cuốn', 'gói', 'nhồi', 'quết', 'vo viên', 'đảo đều', 'xóc'])) {
+      return _mix;
+    }
+    if (hasAny(['nấu', 'luộc', 'đun', 'hầm', 'ninh', 'kho', 'rim', 'om', 'chần', 'trụng', 'canh', 'cháo', 'sôi'])) {
+      return _boil;
+    }
+    return isLastStep ? _serve : _cook;
+  }
+
+  static const _prep = _CookingActionMeta(
+    key: 'prep',
+    title: 'Sơ chế & rửa sạch',
+    subtitle: 'Làm sạch, ngâm và để ráo nguyên liệu',
+    tone: 'teal',
+    svgBody:
+        '<path d="M22 48h52c-2 16-12 25-26 25S24 64 22 48Z" fill="#ACCENT" fill-opacity="0.24" stroke="#ACCENT" stroke-width="3.2" stroke-linejoin="round"/>'
+        '<line x1="18" y1="48" x2="78" y2="48" stroke="#ACCENT" stroke-width="3.2" stroke-linecap="round"/>'
+        '<circle cx="38" cy="58" r="2.2" fill="#ACCENT"/>'
+        '<circle cx="48" cy="61" r="2.2" fill="#ACCENT"/>'
+        '<circle cx="58" cy="58" r="2.2" fill="#ACCENT"/>'
+        '<path d="M40 22c0 0-7 8.5-7 13a7 7 0 0 0 14 0c0-4.5-7-13-7-13Z" fill="#ACCENT" fill-opacity="0.32" stroke="#ACCENT" stroke-width="2.8" stroke-linejoin="round"/>'
+        '<path d="M58 27c0 0-5 6-5 9.2a5 5 0 0 0 10 0c0-3.2-5-9.2-5-9.2Z" fill="#ACCENT" fill-opacity="0.32" stroke="#ACCENT" stroke-width="2.6" stroke-linejoin="round"/>',
+  );
+
+  static const _chop = _CookingActionMeta(
+    key: 'chop',
+    title: 'Cắt thái & băm nhỏ',
+    subtitle: 'Chia miếng đều nhau để chín đồng loạt',
+    tone: 'honey',
+    svgBody:
+        '<rect x="18" y="54" width="52" height="18" rx="6" fill="#ACCENT" fill-opacity="0.22" stroke="#ACCENT" stroke-width="3.2"/>'
+        '<rect x="68" y="59" width="10" height="8" rx="4" stroke="#ACCENT" stroke-width="3"/>'
+        '<path d="M28 45 55 24l9 10-20 14H28Z" fill="#ACCENT" fill-opacity="0.34" stroke="#ACCENT" stroke-width="3" stroke-linejoin="round"/>'
+        '<line x1="60" y1="29" x2="72" y2="20" stroke="#ACCENT" stroke-width="4.5" stroke-linecap="round"/>'
+        '<circle cx="32" cy="63" r="2.6" fill="#ACCENT"/>'
+        '<circle cx="42" cy="63" r="2.6" fill="#ACCENT"/>'
+        '<circle cx="52" cy="63" r="2.6" fill="#ACCENT"/>',
+  );
+
+  static const _sauce = _CookingActionMeta(
+    key: 'sauce',
+    title: 'Pha nước chấm & sốt',
+    subtitle: 'Khuấy tan gia vị, cân bằng vị vừa ăn',
+    tone: 'peach',
+    svgBody:
+        '<path d="M20 50h56c-1.5 15-12 24-28 24S21.5 65 20 50Z" fill="#ACCENT" fill-opacity="0.24" stroke="#ACCENT" stroke-width="3.2" stroke-linejoin="round"/>'
+        '<ellipse cx="48" cy="50" rx="28" ry="6.5" fill="#ACCENT" fill-opacity="0.34" stroke="#ACCENT" stroke-width="3"/>'
+        '<line x1="56" y1="49" x2="72" y2="24" stroke="#ACCENT" stroke-width="3.6" stroke-linecap="round"/>'
+        '<path d="M36 22c0 0-5 6-5 9.2a5 5 0 0 0 10 0c0-3.2-5-9.2-5-9.2Z" fill="#ACCENT" fill-opacity="0.4" stroke="#ACCENT" stroke-width="2.6" stroke-linejoin="round"/>'
+        '<circle cx="45" cy="50" r="2.2" fill="#ACCENT"/>'
+        '<circle cx="52" cy="48.5" r="1.8" fill="#ACCENT"/>',
+  );
+
+  static const _marinate = _CookingActionMeta(
+    key: 'marinate',
+    title: 'Ướp & nêm gia vị',
+    subtitle: 'Nêm vừa tay để thấm đều hương vị',
+    tone: 'accent',
+    svgBody:
+        '<rect x="38" y="20" width="20" height="26" rx="5" transform="rotate(-24 48 33)" fill="#ACCENT" fill-opacity="0.28" stroke="#ACCENT" stroke-width="3"/>'
+        '<line x1="36" y1="24" x2="53" y2="16" stroke="#ACCENT" stroke-width="3.2" stroke-linecap="round"/>'
+        '<circle cx="54" cy="52" r="2.1" fill="#ACCENT"/>'
+        '<circle cx="62" cy="55" r="2.1" fill="#ACCENT"/>'
+        '<circle cx="46" cy="56" r="1.9" fill="#ACCENT"/>'
+        '<path d="M22 61h52c-2 10-11 16-26 16S24 71 22 61Z" fill="#ACCENT" fill-opacity="0.2" stroke="#ACCENT" stroke-width="3.2" stroke-linejoin="round"/>',
+  );
+
+  static const _mix = _CookingActionMeta(
+    key: 'mix',
+    title: 'Trộn đều & tạo hình',
+    subtitle: 'Đảo nhẹ tay để nguyên liệu hòa quyện',
+    tone: 'primary',
+    svgBody:
+        '<path d="M20 50h56c-2 16-12 25-28 25S22 66 20 50Z" fill="#ACCENT" fill-opacity="0.24" stroke="#ACCENT" stroke-width="3.2" stroke-linejoin="round"/>'
+        '<line x1="17" y1="50" x2="79" y2="50" stroke="#ACCENT" stroke-width="3.2" stroke-linecap="round"/>'
+        '<path d="M34 38c3-9 11-14 20-12" fill="none" stroke="#ACCENT" stroke-width="3" stroke-linecap="round"/>'
+        '<polyline points="49 21 55 26 49 31" fill="none" stroke="#ACCENT" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<line x1="56" y1="49" x2="70" y2="23" stroke="#ACCENT" stroke-width="3.4" stroke-linecap="round"/>',
+  );
+
+  static const _stirfry = _CookingActionMeta(
+    key: 'stirfry',
+    title: 'Phi thơm & xào',
+    subtitle: 'Đảo nhanh tay trên lửa phù hợp',
+    tone: 'peach',
+    svgBody:
+        '<path d="M18 52h46c-1.5 11-10 18-23 18S19.5 63 18 52Z" fill="#ACCENT" fill-opacity="0.28" stroke="#ACCENT" stroke-width="3.2" stroke-linejoin="round"/>'
+        '<line x1="64" y1="52" x2="80" y2="42" stroke="#ACCENT" stroke-width="4.2" stroke-linecap="round"/>'
+        '<path d="M30 41c-2-5 2-8 0-13" fill="none" stroke="#ACCENT" stroke-width="2.8" stroke-linecap="round"/>'
+        '<path d="M41 40c-2-6 2-9 0-15" fill="none" stroke="#ACCENT" stroke-width="2.8" stroke-linecap="round"/>'
+        '<path d="M52 41c-2-5 2-8 0-13" fill="none" stroke="#ACCENT" stroke-width="2.8" stroke-linecap="round"/>'
+        '<path d="M33 77c2-4 5-4 8 0 3-4 6-4 8 0" fill="none" stroke="#ACCENT" stroke-width="2.8" stroke-linecap="round"/>',
+  );
+
+  static const _fry = _CookingActionMeta(
+    key: 'fry',
+    title: 'Chiên & áp chảo',
+    subtitle: 'Canh lửa vừa để vàng đều bên ngoài',
+    tone: 'honey',
+    svgBody:
+        '<rect x="18" y="51" width="46" height="14" rx="7" fill="#ACCENT" fill-opacity="0.28" stroke="#ACCENT" stroke-width="3.2"/>'
+        '<line x1="64" y1="58" x2="80" y2="54" stroke="#ACCENT" stroke-width="4.2" stroke-linecap="round"/>'
+        '<circle cx="30" cy="40" r="3" fill="#ACCENT" fill-opacity="0.45"/>'
+        '<circle cx="42" cy="34" r="4" fill="#ACCENT" fill-opacity="0.35" stroke="#ACCENT" stroke-width="2"/>'
+        '<circle cx="53" cy="41" r="2.6" fill="#ACCENT" fill-opacity="0.45"/>'
+        '<path d="M41 72c0 0-4.5 3.5-4.5 6.2a4.5 4.5 0 0 0 9 0C45.5 75.5 41 72 41 72Z" fill="#ACCENT"/>',
+  );
+
+  static const _bake = _CookingActionMeta(
+    key: 'bake',
+    title: 'Nướng & nồi chiên',
+    subtitle: 'Giữ nhiệt ổn định, trở mặt khi cần',
+    tone: 'peach',
+    svgBody:
+        '<rect x="20" y="24" width="56" height="50" rx="10" fill="#ACCENT" fill-opacity="0.18" stroke="#ACCENT" stroke-width="3.2"/>'
+        '<line x1="20" y1="36" x2="76" y2="36" stroke="#ACCENT" stroke-width="2.6"/>'
+        '<circle cx="32" cy="30" r="2.2" fill="#ACCENT"/>'
+        '<circle cx="42" cy="30" r="2.2" fill="#ACCENT"/>'
+        '<circle cx="64" cy="30" r="2.2" fill="#ACCENT"/>'
+        '<rect x="29" y="44" width="38" height="22" rx="4" fill="#ACCENT" fill-opacity="0.24" stroke="#ACCENT" stroke-width="2.6"/>'
+        '<path d="M38 59c-1.5-3 1.5-5 0-8M48 59c-1.5-3 1.5-5 0-8M58 59c-1.5-3 1.5-5 0-8" fill="none" stroke="#ACCENT" stroke-width="2.4" stroke-linecap="round"/>',
+  );
+
+  static const _steam = _CookingActionMeta(
+    key: 'steam',
+    title: 'Hấp cách thủy',
+    subtitle: 'Đun sôi nước và giữ kín hơi đều',
+    tone: 'teal',
+    svgBody:
+        '<rect x="24" y="44" width="48" height="14" rx="4" fill="#ACCENT" fill-opacity="0.2" stroke="#ACCENT" stroke-width="3"/>'
+        '<rect x="24" y="58" width="48" height="14" rx="5" fill="#ACCENT" fill-opacity="0.3" stroke="#ACCENT" stroke-width="3"/>'
+        '<path d="M22 44c4-9 14-12 26-12s22 3 26 12Z" fill="#ACCENT" fill-opacity="0.24" stroke="#ACCENT" stroke-width="3" stroke-linejoin="round"/>'
+        '<path d="M38 25c-1.5-3.5 1.5-5 0-8M48 24c-1.5-3.5 1.5-5 0-8M58 25c-1.5-3.5 1.5-5 0-8" fill="none" stroke="#ACCENT" stroke-width="2.6" stroke-linecap="round"/>',
+  );
+
+  static const _boil = _CookingActionMeta(
+    key: 'boil',
+    title: 'Nấu, luộc & đun',
+    subtitle: 'Theo dõi độ sôi và thời gian chín',
+    tone: 'primary',
+    svgBody:
+        '<rect x="23" y="42" width="50" height="30" rx="8" fill="#ACCENT" fill-opacity="0.26" stroke="#ACCENT" stroke-width="3.2"/>'
+        '<line x1="16" y1="48" x2="23" y2="48" stroke="#ACCENT" stroke-width="3.6" stroke-linecap="round"/>'
+        '<line x1="73" y1="48" x2="80" y2="48" stroke="#ACCENT" stroke-width="3.6" stroke-linecap="round"/>'
+        '<line x1="20" y1="42" x2="76" y2="42" stroke="#ACCENT" stroke-width="3.2" stroke-linecap="round"/>'
+        '<path d="M36 33c-2-5 2-7 0-12M48 32c-2-5 2-7 0-12M60 33c-2-5 2-7 0-12" fill="none" stroke="#ACCENT" stroke-width="2.8" stroke-linecap="round"/>',
+  );
+
+  static const _serve = _CookingActionMeta(
+    key: 'serve',
+    title: 'Trình bày & thưởng thức',
+    subtitle: 'Bày ra đĩa, tô đẹp mắt và dùng ngay',
+    tone: 'success',
+    svgBody:
+        '<path d="M22 60c0-14 11.6-25 26-25s26 11 26 25Z" fill="#ACCENT" fill-opacity="0.26" stroke="#ACCENT" stroke-width="3.2" stroke-linejoin="round"/>'
+        '<circle cx="48" cy="31" r="4" fill="#ACCENT"/>'
+        '<line x1="16" y1="66" x2="80" y2="66" stroke="#ACCENT" stroke-width="3.6" stroke-linecap="round"/>'
+        '<path d="M28 28v6M25 31h6M70 25v6M67 28h6" stroke="#ACCENT" stroke-width="2.6" stroke-linecap="round"/>',
+  );
+
+  static const _cook = _CookingActionMeta(
+    key: 'cook',
+    title: 'Thực hiện chế biến',
+    subtitle: 'Làm theo đúng trình tự hướng dẫn bên dưới',
+    tone: 'primary',
+    svgBody:
+        '<path d="M30 48a10 10 0 0 1 2-19.6 14 14 0 0 1 28 0A10 10 0 0 1 62 48v18H30V48Z" fill="#ACCENT" fill-opacity="0.24" stroke="#ACCENT" stroke-width="3.2" stroke-linejoin="round"/>'
+        '<line x1="30" y1="56" x2="62" y2="56" stroke="#ACCENT" stroke-width="2.8"/>'
+        '<line x1="40" y1="60" x2="40" y2="66" stroke="#ACCENT" stroke-width="2.4" stroke-linecap="round"/>'
+        '<line x1="52" y1="60" x2="52" y2="66" stroke="#ACCENT" stroke-width="2.4" stroke-linecap="round"/>',
+  );
+}
+
+/// Banner minh họa thao tác từng bước bằng vector SVG trung tính;
+/// riêng bước cuối hiển thị ảnh thành phẩm thật của công thức.
+class _CookingStepIllustration extends StatelessWidget {
+  const _CookingStepIllustration({
+    super.key,
+    required this.action,
+    required this.stepNumber,
+    required this.totalSteps,
+    required this.isLastStep,
+    required this.recipeName,
+    required this.recipeImageUrl,
+  });
+
+  final _CookingActionMeta action;
+  final int stepNumber;
+  final int totalSteps;
+  final bool isLastStep;
+  final String recipeName;
+  final String recipeImageUrl;
+
+  Color _resolveAccent(SmartCookColors c) => switch (action.tone) {
+        'teal' => c.teal,
+        'peach' => c.peach,
+        'honey' => c.honey,
+        'accent' => c.accent,
+        'success' => c.success,
+        _ => c.primary,
+      };
+
+  String _toHex(Color color) {
+    final r = (color.r * 255).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+    final g = (color.g * 255).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+    final b = (color.b * 255).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+    return '#$r$g$b';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    final t = context.scText;
+
+    final showFinishedPhoto =
+        isLastStep && !SmartCookAssetResolver.isPlaceholderPostImage(recipeImageUrl);
+    if (showFinishedPhoto) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(SmartCookRadius.lg),
+        child: SizedBox(
+          height: 165,
+          width: double.infinity,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              SmartCookFoodImage(
+                imagePath: recipeImageUrl,
+                title: recipeName,
+                height: 165,
+                width: double.infinity,
+                borderRadius: SmartCookRadius.lg,
+                fallbackIcon: 'cooking-pot',
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: 0.72),
+                    ],
+                    stops: const [0.45, 1.0],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 14,
+                right: 14,
+                bottom: 12,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: c.primary.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        'Bước cuối • Ảnh thành phẩm',
+                        style: t.caption.copyWith(
+                          color: c.buttonPrimaryFg,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      recipeName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.h3.copyWith(color: Colors.white, fontSize: 15.5),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final accent = _resolveAccent(c);
+    final svgHex = _toHex(c.isDark ? Color.lerp(accent, Colors.white, 0.25)! : accent);
+    final svgString =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">${action.svgBody.replaceAll('#ACCENT', svgHex)}</svg>';
+
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 136),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(SmartCookRadius.lg),
+        border: Border.all(color: accent.withValues(alpha: c.isDark ? 0.35 : 0.25)),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: c.isDark
+              ? [
+                  accent.withValues(alpha: 0.22),
+                  c.surfaceSecondary.withValues(alpha: 0.95),
+                ]
+              : [
+                  accent.withValues(alpha: 0.14),
+                  accent.withValues(alpha: 0.04),
+                ],
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(SmartCookRadius.lg),
+        child: Stack(
+          children: [
+            Positioned(
+              right: -24,
+              top: -24,
+              child: Container(
+                width: 110,
+                height: 110,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: accent.withValues(alpha: c.isDark ? 0.10 : 0.08),
+                ),
+              ),
+            ),
+            Positioned(
+              left: -18,
+              bottom: -28,
+              child: Container(
+                width: 86,
+                height: 86,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: accent.withValues(alpha: c.isDark ? 0.08 : 0.06),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+              child: Row(
+                children: [
+                  Container(
+                    width: 92,
+                    height: 92,
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: c.isDark
+                          ? c.surface.withValues(alpha: 0.55)
+                          : Colors.white.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(color: accent.withValues(alpha: 0.28)),
+                    ),
+                    child: SvgPicture.string(svgString),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ScTag(
+                          'Minh họa thao tác • $stepNumber/$totalSteps',
+                          color: accent.withValues(alpha: c.isDark ? 0.24 : 0.16),
+                          textColor: c.isDark
+                              ? Color.lerp(accent, Colors.white, 0.30)!
+                              : accent,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          action.title,
+                          style: t.h3.copyWith(fontSize: 16.5),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          action.subtitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

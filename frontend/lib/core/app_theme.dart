@@ -149,6 +149,95 @@ class AppTheme {
         ),
         labelStyle: t.caption,
       ),
+      iconTheme: IconThemeData(color: c.textPrimary),
+      tooltipTheme: TooltipThemeData(
+        waitDuration: const Duration(milliseconds: 450),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: c.isDark ? c.surfaceElevated : c.primaryDeep,
+          borderRadius: BorderRadius.circular(SmartCookRadius.sm),
+          border: Border.all(
+            color: c.isDark ? c.divider : c.primaryDeep,
+          ),
+        ),
+        textStyle: t.caption.copyWith(
+          color: c.isDark ? c.textPrimary : Colors.white,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      datePickerTheme: DatePickerThemeData(
+        backgroundColor: c.surface,
+        surfaceTintColor: Colors.transparent,
+        dividerColor: c.divider,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(SmartCookRadius.lg),
+          side: BorderSide(color: c.divider),
+        ),
+        headerBackgroundColor: c.primarySoft,
+        headerForegroundColor: c.textPrimary,
+        headerHelpStyle: t.label.copyWith(color: c.textSecondary),
+        weekdayStyle: t.caption.copyWith(
+          color: c.textSecondary,
+          fontWeight: FontWeight.w700,
+        ),
+        dayForegroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return c.textSecondary.withValues(alpha: 0.38);
+          }
+          if (states.contains(WidgetState.selected)) {
+            return c.buttonPrimaryFg;
+          }
+          return c.textPrimary;
+        }),
+        dayBackgroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return c.primary;
+          }
+          return null;
+        }),
+        todayForegroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return c.buttonPrimaryFg;
+          }
+          return c.primary;
+        }),
+        todayBorder: BorderSide(color: c.primary),
+        yearForegroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return c.buttonPrimaryFg;
+          }
+          return c.textPrimary;
+        }),
+        yearBackgroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return c.primary;
+          }
+          return null;
+        }),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: c.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(SmartCookRadius.lg),
+          ),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: c.surfaceElevated,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(SmartCookRadius.md),
+          side: BorderSide(color: c.divider),
+        ),
+        textStyle: t.bodyMedium,
+      ),
+      listTileTheme: ListTileThemeData(
+        iconColor: c.textPrimary,
+        textColor: c.textPrimary,
+        subtitleTextStyle: t.bodySmall,
+      ),
     );
   }
 }
