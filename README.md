@@ -128,6 +128,6 @@ LTDD_N7/
 ├── tools/                     # Script hỗ trợ đồng bộ ảnh món ăn
 ├── HUONGDANCHAY.md             # Hướng dẫn cài đặt & chạy từ A → Z
 ├── HUONGDANSMS.md              # Giải thích chi tiết quy trình SMS OTP & thư viện pub.dev
-├── QUYTRINHKIEMTHU_SMS OTP.md  # Quy trình & 20 kịch bản kiểm thử chức năng SMS OTP
+├── QUYTRINHKIEMTHU_SMS OTP.md  # Quy trình & 10 kịch bản kiểm thử chức năng SMS OTP
 └── ket-noi-dien-thoai-usb.bat  # Tự động nối cổng adb reverse cho điện thoại thật
 ```
