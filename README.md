@@ -8,7 +8,7 @@ Nhánh nộp bài: **`SMS-OTP`** *(tích hợp gửi/nhận & xác thực mã SM
 | STT | Thành phần | Đường dẫn / Liên kết | Trạng thái |
 | :-: | :--- | :--- | :--- |
 | 1 | **Source code trên Flutter** *(kèm Backend)* | [frontend/](frontend/) *(Flutter/Dart)* • [backend/](backend/) *(Java 21 / Spring Boot)* | Đã đầy đủ |
-| 2 | **Slide thuyết trình** | *Sẽ bổ sung file `.pdf` / `.pptx` tại `docs/`* | Đang cập nhật |
+| 2 | **Slide thuyết trình** | [SMS_N7.pdf](docs/SMS_N7.pdf) *(4,2 MB — xem trực tiếp trên GitHub)* | Đã đầy đủ |
 | 3 | **Tài liệu hướng dẫn** | [HUONGDANCHAY.md](HUONGDANCHAY.md) • [HUONGDANSMS.md](HUONGDANSMS.md) • [QUYTRINHKIEMTHU_SMS OTP.md](QUYTRINHKIEMTHU_SMS%20OTP.md) • [docs/ANDROID_SMS_GATEWAY_GUIDE.md](docs/ANDROID_SMS_GATEWAY_GUIDE.md) | Đã đầy đủ |
 | 4 | **Link video demo trên YouTube** | [SMS OTP_N7_LTDD (YouTube Shorts)](https://youtube.com/shorts/t_Jd7W7kFmw) • [Xem trình phát thường (desktop)](https://www.youtube.com/watch?v=t_Jd7W7kFmw) • [Link dự phòng (Google Drive)](https://drive.google.com/file/d/1TkOVO1C_4t1JOVoVbmWN4m3sKEHsws62/view?usp=sharing) | Đã đầy đủ *(Unlisted, 1:42 + Drive dự phòng)* |
 
@@ -124,7 +124,7 @@ LTDD_N7/
 │   ├── .env.example           # File mẫu biến môi trường
 │   ├── pom.xml                # Cấu hình Maven
 │   └── run-local.bat          # Script chạy Backend cục bộ
-├── docs/                      # Tài liệu đặc tả & hướng dẫn SMS Gateway (và nơi đặt slide)
+├── docs/                      # Slide thuyết trình (SMS_N7.pdf), tài liệu đặc tả & hướng dẫn SMS Gateway
 ├── tools/                     # Script hỗ trợ đồng bộ ảnh món ăn
 ├── HUONGDANCHAY.md             # Hướng dẫn cài đặt & chạy từ A → Z
 ├── HUONGDANSMS.md              # Giải thích chi tiết quy trình SMS OTP & thư viện pub.dev
