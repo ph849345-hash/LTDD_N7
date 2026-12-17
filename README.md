@@ -9,7 +9,7 @@ Nhánh nộp bài: **`SMS-OTP`** *(tích hợp gửi/nhận & xác thực mã SM
 | :-: | :--- | :--- | :--- |
 | 1 | **Source code trên Flutter** *(kèm Backend)* | [frontend/](frontend/) *(Flutter/Dart)* • [backend/](backend/) *(Java 21 / Spring Boot)* | Đã đầy đủ |
 | 2 | **Slide thuyết trình** | *Sẽ bổ sung file `.pdf` / `.pptx` tại `docs/`* | Đang cập nhật |
-| 3 | **Tài liệu hướng dẫn** | [HUONGDANCHAY.md](HUONGDANCHAY.md) • [HUONGDANSMS.md](HUONGDANSMS.md) • [docs/ANDROID_SMS_GATEWAY_GUIDE.md](docs/ANDROID_SMS_GATEWAY_GUIDE.md) | Đã đầy đủ |
+| 3 | **Tài liệu hướng dẫn** | [HUONGDANCHAY.md](HUONGDANCHAY.md) • [HUONGDANSMS.md](HUONGDANSMS.md) • [QUYTRINHKIEMTHU_SMS OTP.md](QUYTRINHKIEMTHU_SMS%20OTP.md) • [docs/ANDROID_SMS_GATEWAY_GUIDE.md](docs/ANDROID_SMS_GATEWAY_GUIDE.md) | Đã đầy đủ |
 | 4 | **Link video demo trên YouTube** | *Sẽ dán link YouTube (Public/Unlisted) tại đây* | Đang cập nhật |
 
 ---
@@ -126,7 +126,8 @@ LTDD_N7/
 │   └── run-local.bat          # Script chạy Backend cục bộ
 ├── docs/                      # Tài liệu đặc tả & hướng dẫn SMS Gateway (và nơi đặt slide)
 ├── tools/                     # Script hỗ trợ đồng bộ ảnh món ăn
-├── HUONGDANCHAY.md            # Hướng dẫn cài đặt & chạy từ A → Z
-├── HUONGDANSMS.md             # Giải thích chi tiết quy trình SMS OTP & thư viện pub.dev
-└── ket-noi-dien-thoai-usb.bat # Tự động nối cổng adb reverse cho điện thoại thật
+├── HUONGDANCHAY.md             # Hướng dẫn cài đặt & chạy từ A → Z
+├── HUONGDANSMS.md              # Giải thích chi tiết quy trình SMS OTP & thư viện pub.dev
+├── QUYTRINHKIEMTHU_SMS OTP.md  # Quy trình & 20 kịch bản kiểm thử chức năng SMS OTP
+└── ket-noi-dien-thoai-usb.bat  # Tự động nối cổng adb reverse cho điện thoại thật
 ```
