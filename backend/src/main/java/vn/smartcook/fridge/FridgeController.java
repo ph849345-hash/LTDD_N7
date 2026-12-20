@@ -18,6 +18,18 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.common.GeminiVisionService;
+import vn.smartcook.nutrition.HoSoSucKhoe;
+import vn.smartcook.nutrition.HoSoSucKhoeRepository;
+import vn.smartcook.nutrition.NhatKyTruTuLanh;
+import vn.smartcook.nutrition.NhatKyTruTuLanhRepository;
+import vn.smartcook.nutrition.NutritionFoodService;
+import vn.smartcook.nutrition.NutritionWorkflowDtos.IngredientLookupInput;
+import vn.smartcook.nutrition.NutritionWorkflowDtos.IngredientNutritionBreakdown;
+import vn.smartcook.nutrition.NutritionWorkflowDtos.RecipeNutritionSummary;
+import vn.smartcook.nutrition.RecipeNutritionService;
+import vn.smartcook.personalization.DietaryTagClassifier;
+import vn.smartcook.personalization.SoThichAnUong;
+import vn.smartcook.personalization.SoThichAnUongRepository;
 import vn.smartcook.recipe.CongThuc;
 import vn.smartcook.recipe.CongThucRepository;
 import vn.smartcook.recipe.NguyenLieuCongThuc;
@@ -30,30 +42,84 @@ public class FridgeController {
     private final NguyenLieuRepository repository;
     private final CongThucRepository recipeRepository;
     private final GeminiVisionService geminiVisionService;
+    private final NutritionFoodService nutritionFoodService;
+    private final RecipeNutritionService recipeNutritionService;
+    private final HoSoSucKhoeRepository healthProfileRepo;
+    private final SoThichAnUongRepository foodPrefRepo;
+    private final NhatKyTruTuLanhRepository deductionLogRepo;
 
-    @Autowired
     public FridgeController(
             NguyenLieuRepository repository,
             CongThucRepository recipeRepository,
             GeminiVisionService geminiVisionService
     ) {
+        this(repository, recipeRepository, geminiVisionService, null, null, null, null, null);
+    }
+
+    @Autowired
+    public FridgeController(
+            NguyenLieuRepository repository,
+            CongThucRepository recipeRepository,
+            GeminiVisionService geminiVisionService,
+            NutritionFoodService nutritionFoodService,
+            RecipeNutritionService recipeNutritionService,
+            HoSoSucKhoeRepository healthProfileRepo,
+            SoThichAnUongRepository foodPrefRepo,
+            NhatKyTruTuLanhRepository deductionLogRepo
+    ) {
         this.repository = repository;
         this.recipeRepository = recipeRepository;
         this.geminiVisionService = geminiVisionService;
+        this.nutritionFoodService = nutritionFoodService;
+        this.recipeNutritionService = recipeNutritionService;
+        this.healthProfileRepo = healthProfileRepo;
+        this.foodPrefRepo = foodPrefRepo;
+        this.deductionLogRepo = deductionLogRepo;
+    }
+
+    private record PurgeOutcome(List<NguyenLieuTuLanh> activeItems, List<String> removedExpiredNames) { }
+
+    private PurgeOutcome purgeExpiredItems(UUID accountId) {
+        List<NguyenLieuTuLanh> all = repository.findByAccountIdOrderByExpiryDateAsc(accountId);
+        LocalDate today = LocalDate.now();
+        List<NguyenLieuTuLanh> active = new ArrayList<>();
+        List<String> removedNames = new ArrayList<>();
+
+        for (NguyenLieuTuLanh item : all) {
+            if (item.getExpiryDate() != null && item.getExpiryDate().isBefore(today)) {
+                repository.delete(item);
+                removedNames.add(item.getName());
+            } else {
+                active.add(item);
+            }
+        }
+        return new PurgeOutcome(active, removedNames);
     }
 
     @GetMapping
+    @Transactional
     public Map<String, Object> list(HttpServletRequest request) {
         UUID accountId = accountId(request);
-        List<FridgeDto> dtos = repository.findByAccountIdOrderByExpiryDateAsc(accountId)
-                .stream()
+        PurgeOutcome outcome = purgeExpiredItems(accountId);
+        List<FridgeDto> dtos = outcome.activeItems().stream()
                 .map(FridgeDto::from)
                 .toList();
-        return Map.of("items", dtos);
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("items", dtos);
+        res.put("autoRemovedExpiredCount", outcome.removedExpiredNames().size());
+        res.put("autoRemovedExpiredNames", outcome.removedExpiredNames());
+        return res;
     }
 
     @PostMapping
     public Map<String, Object> create(@Valid @RequestBody IngredientRequest body, HttpServletRequest request) {
+        if (body.expiryDate() != null && body.expiryDate().isBefore(LocalDate.now())) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Nguyên liệu đã quá hạn sử dụng — hệ thống không lưu thực phẩm đã hết hạn vào tủ lạnh."
+            );
+        }
         NguyenLieuTuLanh item = new NguyenLieuTuLanh();
         item.setAccountId(accountId(request));
         apply(item, body, true);
@@ -66,6 +132,12 @@ public class FridgeController {
             @Valid @RequestBody IngredientRequest body,
             HttpServletRequest request
     ) {
+        if (body.expiryDate() != null && body.expiryDate().isBefore(LocalDate.now())) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Nguyên liệu đã quá hạn sử dụng — vui lòng xóa hoặc chọn hạn sử dụng từ hôm nay trở đi."
+            );
+        }
         NguyenLieuTuLanh item = repository.findByIdAndAccountId(id, accountId(request))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nguyên liệu."));
         apply(item, body, false);
@@ -81,32 +153,23 @@ public class FridgeController {
     }
 
     /**
-     * Chức năng 8: Cảnh báo nguyên liệu sắp hết hạn (<= 2 ngày) và đã hết hạn.
+     * Chức năng 8: Cảnh báo nguyên liệu sắp hết hạn (<= 2 ngày) và tự động dọn nguyên liệu đã quá hạn.
      */
     @GetMapping("/alerts")
+    @Transactional
     public Map<String, Object> expiryAlerts(HttpServletRequest request) {
         UUID accountId = accountId(request);
-        List<NguyenLieuTuLanh> all = repository.findByAccountIdOrderByExpiryDateAsc(accountId);
+        PurgeOutcome outcome = purgeExpiredItems(accountId);
         LocalDate today = LocalDate.now();
 
-        List<FridgeDto> expired = new ArrayList<>();
         List<FridgeDto> expiringSoon = new ArrayList<>();
         List<Map<String, Object>> alerts = new ArrayList<>();
 
-        for (NguyenLieuTuLanh item : all) {
+        for (NguyenLieuTuLanh item : outcome.activeItems()) {
             if (item.getExpiryDate() == null) continue;
             long daysLeft = ChronoUnit.DAYS.between(today, item.getExpiryDate());
             FridgeDto dto = FridgeDto.from(item);
-            if (daysLeft < 0) {
-                expired.add(dto);
-                alerts.add(Map.of(
-                        "itemId", dto.id(),
-                        "name", dto.name(),
-                        "severity", "expired",
-                        "daysLeft", daysLeft,
-                        "message", dto.name() + " đã hết hạn " + Math.abs(daysLeft) + " ngày. Nên kiểm tra và loại bỏ."
-                ));
-            } else if (daysLeft <= 2) {
+            if (daysLeft >= 0 && daysLeft <= 2) {
                 expiringSoon.add(dto);
                 String when = daysLeft == 0 ? "hôm nay" : (daysLeft == 1 ? "ngày mai" : "sau " + daysLeft + " ngày");
                 alerts.add(Map.of(
@@ -121,15 +184,18 @@ public class FridgeController {
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("expiringCount", expiringSoon.size());
-        res.put("expiredCount", expired.size());
+        res.put("expiredCount", 0);
+        res.put("autoRemovedExpiredCount", outcome.removedExpiredNames().size());
+        res.put("autoRemovedExpiredNames", outcome.removedExpiredNames());
         res.put("expiringItems", expiringSoon);
-        res.put("expiredItems", expired);
+        res.put("expiredItems", List.of());
         res.put("alerts", alerts);
         return res;
     }
 
     /**
-     * Chức năng 9 & 10: Tự cập nhật tủ lạnh và trừ số lượng nguyên liệu đã sử dụng sau khi nấu.
+     * Chức năng 9 & 10: Tự cập nhật tủ lạnh và trừ số lượng nguyên liệu đã sử dụng sau khi nấu
+     * (bảo vệ chống trừ trùng lặp khi truyền cookingSessionId).
      */
     @PostMapping("/consume")
     @Transactional
@@ -137,9 +203,34 @@ public class FridgeController {
             @RequestBody(required = false) ConsumeRequest body,
             HttpServletRequest request
     ) {
-        UUID accountId = accountId(request);
+        return consumeForAccount(accountId(request), body);
+    }
+
+    @Transactional
+    public Map<String, Object> consumeForAccount(UUID accountId, ConsumeRequest body) {
         if (body == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Thiếu thông tin nguyên liệu cần trừ.");
+        }
+
+        String sessionId = (body.cookingSessionId() != null && !body.cookingSessionId().isBlank())
+                ? body.cookingSessionId().trim()
+                : null;
+        if (sessionId != null && deductionLogRepo != null) {
+            Optional<NhatKyTruTuLanh> prev = deductionLogRepo.findByAccountIdAndCookingSessionId(accountId, sessionId);
+            if (prev.isPresent()) {
+                List<FridgeDto> currentItems = repository.findByAccountIdOrderByExpiryDateAsc(accountId)
+                        .stream()
+                        .map(FridgeDto::from)
+                        .toList();
+                Map<String, Object> dupRes = new LinkedHashMap<>();
+                dupRes.put("alreadyDeducted", true);
+                dupRes.put("updatedCount", 0);
+                dupRes.put("removedCount", 0);
+                dupRes.put("deductedItems", List.of());
+                dupRes.put("items", currentItems);
+                dupRes.put("message", "Nguyên liệu cho phiên nấu này đã được trừ trước đó (không trừ trùng lặp).");
+                return dupRes;
+            }
         }
 
         List<UsedIngredient> toConsume = new ArrayList<>();
@@ -205,6 +296,11 @@ public class FridgeController {
                     BigDecimal nextQty = currentQty.subtract(actualDeducted).setScale(3, RoundingMode.HALF_UP)
                             .stripTrailingZeros();
                     if (nextQty.scale() < 0) nextQty = nextQty.setScale(0);
+                    // Cập nhật lại khối lượng thực tế (g) tỷ lệ thuận nếu nguyên liệu có lưu khối lượng
+                    if (item.getWeightGrams() != null && currentQty.compareTo(BigDecimal.ZERO) > 0) {
+                        BigDecimal ratio = nextQty.divide(currentQty, 4, RoundingMode.HALF_UP);
+                        item.setWeightGrams(item.getWeightGrams().multiply(ratio).setScale(2, RoundingMode.HALF_UP));
+                    }
                     item.setQuantity(nextQty);
                     repository.save(item);
                     updatedIds.add(item.getId());
@@ -224,6 +320,18 @@ public class FridgeController {
             }
         }
 
+        if (sessionId != null && deductionLogRepo != null) {
+            NhatKyTruTuLanh record = new NhatKyTruTuLanh();
+            record.setAccountId(accountId);
+            record.setCookingSessionId(sessionId);
+            record.setRecipeId(body.recipeId());
+            record.setDishName(recipeName);
+            record.setCookedServings(BigDecimal.valueOf(
+                    body.servings() != null && body.servings() > 0 ? body.servings() : 1));
+            record.setDeductedCount(deductedLog.size());
+            deductionLogRepo.save(record);
+        }
+
         List<FridgeDto> latestItems = repository.findByAccountIdOrderByExpiryDateAsc(accountId)
                 .stream()
                 .map(FridgeDto::from)
@@ -235,6 +343,7 @@ public class FridgeController {
                         + (recipeName != null ? " món \"" + recipeName + "\"." : ".");
 
         Map<String, Object> res = new LinkedHashMap<>();
+        res.put("alreadyDeducted", false);
         res.put("updatedCount", updatedIds.size());
         res.put("removedCount", deletedIds.size());
         res.put("deductedItems", deductedLog);
@@ -244,22 +353,21 @@ public class FridgeController {
     }
 
     /**
-     * Chức năng 11, 12, 13: Gợi ý món ăn từ nguyên liệu có sẵn, ưu tiên nguyên liệu sắp hết hạn,
-     * và gợi ý tận dụng thực phẩm còn dư.
+     * Chức năng 11, 12, 13 + Kết nối Hồ sơ sức khỏe & Dinh dưỡng:
+     * Tự xóa nguyên liệu quá hạn, ưu tiên nguyên liệu sắp hết hạn, loại trừ tuyệt đối dị ứng,
+     * chấm điểm phù hợp BMI/mục tiêu/chế độ ăn và gắn thông tin dinh dưỡng tham khảo trên từng món.
      */
     @GetMapping("/suggestions")
+    @Transactional
     public Map<String, Object> suggestRecipes(
             @RequestParam(defaultValue = "true") boolean prioritizeExpiring,
             @RequestParam(defaultValue = "false") boolean includeLeftoverAi,
             HttpServletRequest request
     ) {
         UUID accountId = accountId(request);
-        List<NguyenLieuTuLanh> fridgeItems = repository.findByAccountIdOrderByExpiryDateAsc(accountId);
+        PurgeOutcome purge = purgeExpiredItems(accountId);
+        List<NguyenLieuTuLanh> usableItems = purge.activeItems();
         LocalDate today = LocalDate.now();
-
-        List<NguyenLieuTuLanh> usableItems = fridgeItems.stream()
-                .filter(i -> i.getExpiryDate() == null || ChronoUnit.DAYS.between(today, i.getExpiryDate()) >= 0)
-                .toList();
 
         Set<String> expiringNames = new LinkedHashSet<>();
         for (NguyenLieuTuLanh item : usableItems) {
@@ -271,13 +379,54 @@ public class FridgeController {
             }
         }
 
+        HoSoSucKhoe healthProfile = healthProfileRepo != null
+                ? healthProfileRepo.findById(accountId).orElse(null)
+                : null;
+        SoThichAnUong foodPref = foodPrefRepo != null
+                ? foodPrefRepo.findById(accountId).orElse(null)
+                : null;
+
+        Set<String> allergies = new LinkedHashSet<>();
+        Set<String> dislikes = new LinkedHashSet<>();
+        Set<String> dietModes = new LinkedHashSet<>();
+        if (healthProfile != null) {
+            allergies.addAll(splitCsv(healthProfile.getAllergies()));
+            dislikes.addAll(splitCsv(healthProfile.getDislikes()));
+            dietModes.addAll(splitCsv(healthProfile.getDietModes()));
+        }
+        if (foodPref != null) {
+            allergies.addAll(splitCsv(foodPref.getAllergies()));
+            dislikes.addAll(splitCsv(foodPref.getDislikes()));
+            dietModes.addAll(splitCsv(foodPref.getDiets()));
+        }
+
+        boolean safeAdultGoal = healthProfile != null
+                && healthProfile.getAge() >= 18
+                && !healthProfile.isPregnantOrMedicalCondition();
+        String activeGoal = safeAdultGoal ? healthProfile.getWeightGoal() : null;
+
         List<CongThuc> visibleRecipes = recipeRepository.findAll().stream()
                 .filter(r -> !"private".equalsIgnoreCase(r.getPrivacy())
                         || (r.getAuthor() != null && r.getAuthor().getId().equals(accountId)))
                 .toList();
 
+        int excludedAllergyCount = 0;
         List<Map<String, Object>> scored = new ArrayList<>();
+
         for (CongThuc recipe : visibleRecipes) {
+            // 1. Loại trừ tuyệt đối món chứa nguyên liệu dị ứng
+            if (!allergies.isEmpty() && !DietaryTagClassifier.findConflictingTerms(recipe, allergies).isEmpty()) {
+                excludedAllergyCount++;
+                continue;
+            }
+            // Với phụ nữ mang thai / bệnh lý đặc biệt, tránh món sống/tái/cay nồng không an toàn
+            if (healthProfile != null && healthProfile.isPregnantOrMedicalCondition()) {
+                List<String> audiences = DietaryTagClassifier.computeSuitableAudiences(recipe);
+                if (!audiences.contains(DietaryTagClassifier.AUDIENCE_PREGNANT)) {
+                    continue;
+                }
+            }
+
             List<String> matched = new ArrayList<>();
             List<String> expiringMatched = new ArrayList<>();
             List<String> missing = new ArrayList<>();
@@ -306,6 +455,61 @@ public class FridgeController {
                 score += expiringMatched.size() * 45.0;
             }
 
+            // Giảm ưu tiên món chứa nguyên liệu không thích
+            boolean hasDislike = !dislikes.isEmpty()
+                    && !DietaryTagClassifier.findConflictingTerms(recipe, dislikes).isEmpty();
+            if (hasDislike) {
+                score -= 28.0;
+            }
+
+            // Chấm điểm theo chế độ ăn & mục tiêu sức khỏe (an toàn, không cực đoan)
+            List<String> recipeDietTags = DietaryTagClassifier.computeDietaryTags(recipe);
+            List<String> healthReasons = new ArrayList<>();
+            boolean wantsVeg = dietModes.contains("an_chay") || dietModes.contains("chay");
+            if (wantsVeg && !recipeDietTags.contains(DietaryTagClassifier.DIET_VEGETARIAN)) {
+                score -= 40.0;
+            } else if (wantsVeg && recipeDietTags.contains(DietaryTagClassifier.DIET_VEGETARIAN)) {
+                score += 18.0;
+                healthReasons.add("Phù hợp ăn chay");
+            }
+            if ((dietModes.contains("it_chat_beo") || dietModes.contains("it_dau"))
+                    && recipeDietTags.contains(DietaryTagClassifier.DIET_LOW_OIL)) {
+                score += 12.0;
+                healthReasons.add("Ít dầu mỡ");
+            }
+            if (dietModes.contains("it_duong") && recipeDietTags.contains(DietaryTagClassifier.DIET_LOW_SUGAR)) {
+                score += 10.0;
+                healthReasons.add("Ít đường");
+            }
+            if ((dietModes.contains("giau_protein") || dietModes.contains("giau_dam"))
+                    && recipeDietTags.contains(DietaryTagClassifier.DIET_HIGH_PROTEIN)) {
+                score += 12.0;
+                healthReasons.add("Giàu protein");
+            }
+
+            RecipeNutritionSummary nutrition = null;
+            if (recipeNutritionService != null) {
+                nutrition = recipeNutritionService.calculateForRecipe(recipe, recipe.getServings());
+                double kcalPerServing = nutrition.perServing().calories();
+                if (nutrition.matchedIngredientCount() > 0) {
+                    if ("giam_can".equals(activeGoal) && kcalPerServing >= 120 && kcalPerServing <= 480) {
+                        score += 14.0;
+                        healthReasons.add("Calo vừa phải cho mục tiêu giảm cân");
+                    } else if ("tang_can".equals(activeGoal) && kcalPerServing >= 420) {
+                        score += 14.0;
+                        healthReasons.add("Giàu năng lượng cho mục tiêu tăng cân");
+                    } else if (("duy_tri".equals(activeGoal) || "lanh_manh".equals(activeGoal))
+                            && kcalPerServing >= 180 && kcalPerServing <= 620) {
+                        score += 8.0;
+                        healthReasons.add("Cân bằng dinh dưỡng");
+                    }
+                    if (dietModes.contains("han_che_muoi") && nutrition.perServing().sodiumMg() <= 600) {
+                        score += 10.0;
+                        healthReasons.add("Ít natri");
+                    }
+                }
+            }
+
             String badge;
             if (!expiringMatched.isEmpty()) {
                 badge = "Ưu tiên dùng nguyên liệu sắp hết hạn";
@@ -330,6 +534,16 @@ public class FridgeController {
             dto.put("matchRatio", Math.round(ratio * 100.0) / 100.0);
             dto.put("priorityScore", Math.round(score * 10.0) / 10.0);
             dto.put("badge", badge);
+            dto.put("healthFitBadge", healthReasons.isEmpty() ? null : healthReasons.get(0));
+            dto.put("healthReasons", healthReasons);
+            dto.put("containsDislike", hasDislike);
+            if (nutrition != null && nutrition.matchedIngredientCount() > 0) {
+                dto.put("caloriesPerServing", nutrition.perServing().calories());
+                dto.put("proteinPerServing", nutrition.perServing().protein());
+                dto.put("carbPerServing", nutrition.perServing().carb());
+                dto.put("fatPerServing", nutrition.perServing().fat());
+                dto.put("nutritionCoverage", nutrition.matchedIngredientCount() + "/" + nutrition.totalIngredientCount());
+            }
             scored.add(dto);
         }
 
@@ -343,10 +557,26 @@ public class FridgeController {
             leftoverIdeas = buildLeftoverIdeas(usableItems, expiringNames);
         }
 
+        Map<String, Object> healthContext = new LinkedHashMap<>();
+        healthContext.put("hasHealthProfile", healthProfile != null);
+        healthContext.put("excludedAllergyCount", excludedAllergyCount);
+        healthContext.put("allergies", new ArrayList<>(allergies));
+        if (healthProfile != null) {
+            healthContext.put("bmi", healthProfile.getBmi());
+            healthContext.put("weightGoal", activeGoal != null ? activeGoal : "an_toan");
+            healthContext.put("dietModes", new ArrayList<>(dietModes));
+            if (!safeAdultGoal) {
+                healthContext.put("safetyNote",
+                        "Hồ sơ thuộc nhóm trẻ em/mang thai/bệnh lý đặc biệt — hệ thống ưu tiên món cân bằng, không áp dụng chế độ giảm cân hay điều trị.");
+            }
+        }
+
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("fridgeCount", usableItems.size());
         res.put("expiringCount", expiringNames.size());
+        res.put("autoRemovedExpiredCount", purge.removedExpiredNames().size());
         res.put("expiringIngredients", new ArrayList<>(expiringNames));
+        res.put("healthContext", healthContext);
         res.put("suggestions", scored);
         res.put("leftoverIdeas", leftoverIdeas);
         return res;
@@ -356,13 +586,12 @@ public class FridgeController {
      * Chức năng 13: Gợi ý món ăn sáng tạo tận dụng thực phẩm còn dư (dùng Gemini AI + fallback thông minh).
      */
     @PostMapping("/leftover-ideas")
+    @Transactional
     public Map<String, Object> generateLeftoverIdeas(HttpServletRequest request) {
         UUID accountId = accountId(request);
-        List<NguyenLieuTuLanh> fridgeItems = repository.findByAccountIdOrderByExpiryDateAsc(accountId);
+        PurgeOutcome purge = purgeExpiredItems(accountId);
+        List<NguyenLieuTuLanh> usableItems = purge.activeItems();
         LocalDate today = LocalDate.now();
-        List<NguyenLieuTuLanh> usableItems = fridgeItems.stream()
-                .filter(i -> i.getExpiryDate() == null || ChronoUnit.DAYS.between(today, i.getExpiryDate()) >= 0)
-                .toList();
 
         if (usableItems.isEmpty()) {
             return Map.of(
@@ -412,7 +641,6 @@ public class FridgeController {
             }).toList();
         }
 
-        // Fallback nội bộ tận dụng nguyên liệu có sẵn theo nhóm phổ biến
         List<Map<String, Object>> fallback = new ArrayList<>();
         List<String> names = usableItems.stream().map(NguyenLieuTuLanh::getName).toList();
         String joined = normalizeName(String.join(" ", names));
@@ -482,6 +710,68 @@ public class FridgeController {
             String trimmedUrl = body.imageUrl().trim();
             item.setImageUrl(trimmedUrl.isEmpty() ? null : trimmedUrl);
         }
+
+        // Lưu thông tin dinh dưỡng & khối lượng thực tế (nếu người dùng đã xác nhận hoặc tự tra kho USDA)
+        String preferredState = body.cookingState() != null && !body.cookingState().isBlank()
+                ? body.cookingState().trim()
+                : ("Thức ăn thừa".equalsIgnoreCase(item.getCategory()) ? "chin" : "song");
+        item.setCookingState(preferredState);
+
+        if (body.weightGrams() != null && body.weightGrams().compareTo(BigDecimal.ZERO) > 0) {
+            item.setWeightGrams(body.weightGrams().setScale(2, RoundingMode.HALF_UP));
+        }
+        if (body.foodId() != null) {
+            item.setFoodId(body.foodId());
+        }
+
+        if (body.caloriesPer100g() != null) {
+            item.setCaloriesPer100g(body.caloriesPer100g());
+            item.setProteinPer100g(body.proteinPer100g());
+            item.setCarbPer100g(body.carbPer100g());
+            item.setFatPer100g(body.fatPer100g());
+            item.setFiberPer100g(body.fiberPer100g());
+            item.setSugarPer100g(body.sugarPer100g());
+            item.setSodiumMgPer100g(body.sodiumMgPer100g());
+        } else if (nutritionFoodService != null) {
+            IngredientNutritionBreakdown matched = nutritionFoodService.evaluateIngredient(
+                    new IngredientLookupInput(
+                            cleanName,
+                            body.quantity().doubleValue(),
+                            body.unit(),
+                            body.weightGrams() != null ? body.weightGrams().doubleValue() : null,
+                            preferredState,
+                            body.foodId()
+                    )
+            );
+            if (item.getWeightGrams() == null && matched.weightGrams() > 0) {
+                item.setWeightGrams(BigDecimal.valueOf(matched.weightGrams()).setScale(2, RoundingMode.HALF_UP));
+            }
+            if (matched.hasNutritionData() && matched.per100g() != null) {
+                item.setFoodId(matched.foodId());
+                item.setCookingState(matched.cookingState());
+                item.setCaloriesPer100g(bd2(matched.per100g().calories()));
+                item.setProteinPer100g(bd2(matched.per100g().protein()));
+                item.setCarbPer100g(bd2(matched.per100g().carb()));
+                item.setFatPer100g(bd2(matched.per100g().fat()));
+                item.setFiberPer100g(bd2(matched.per100g().fiber()));
+                item.setSugarPer100g(bd2(matched.per100g().sugar()));
+                item.setSodiumMgPer100g(bd2(matched.per100g().sodiumMg()));
+            }
+        }
+    }
+
+    private BigDecimal bd2(double v) {
+        return BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private List<String> splitCsv(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) out.add(trimmed);
+        }
+        return out;
     }
 
     public static String inferCategory(String name) {
@@ -523,7 +813,6 @@ public class FridgeController {
         String b = normalizeName(recipeIngredientName);
         if (a.isEmpty() || b.isEmpty()) return false;
         if (a.equals(b) || a.contains(b) || b.contains(a)) return true;
-        // So sánh theo cụm từ chính (>= 2 ký tự) để khớp "Trứng gà tươi" với "Trứng gà"
         Set<String> tokensA = new HashSet<>(Arrays.asList(a.split("\\s+")));
         Set<String> tokensB = new HashSet<>(Arrays.asList(b.split("\\s+")));
         tokensA.removeIf(s -> s.length() < 2);
@@ -574,16 +863,39 @@ public class FridgeController {
             @Size(max = 60) String category,
             LocalDate purchasedDate,
             LocalDate expiryDate,
-            @Size(max = 500) String imageUrl
-    ) { }
+            @Size(max = 500) String imageUrl,
+            UUID foodId,
+            BigDecimal weightGrams,
+            String cookingState,
+            BigDecimal caloriesPer100g,
+            BigDecimal proteinPer100g,
+            BigDecimal carbPer100g,
+            BigDecimal fatPer100g,
+            BigDecimal fiberPer100g,
+            BigDecimal sugarPer100g,
+            BigDecimal sodiumMgPer100g
+    ) {
+        public IngredientRequest(
+                String name, BigDecimal quantity, String unit, String category,
+                LocalDate purchasedDate, LocalDate expiryDate, String imageUrl
+        ) {
+            this(name, quantity, unit, category, purchasedDate, expiryDate, imageUrl,
+                    null, null, null, null, null, null, null, null, null, null);
+        }
+    }
 
     public record UsedIngredient(String name, BigDecimal amount, String unit) { }
 
     public record ConsumeRequest(
             UUID recipeId,
             Integer servings,
-            List<UsedIngredient> ingredients
-    ) { }
+            List<UsedIngredient> ingredients,
+            String cookingSessionId
+    ) {
+        public ConsumeRequest(UUID recipeId, Integer servings, List<UsedIngredient> ingredients) {
+            this(recipeId, servings, ingredients, null);
+        }
+    }
 
     public record FridgeDto(
             String id,
@@ -595,7 +907,19 @@ public class FridgeController {
             LocalDate expiryDate,
             Long daysLeft,
             String status,
-            String imageUrl
+            String imageUrl,
+            String foodId,
+            Double weightGrams,
+            String cookingState,
+            Double caloriesPer100g,
+            Double proteinPer100g,
+            Double carbPer100g,
+            Double fatPer100g,
+            Double fiberPer100g,
+            Double sugarPer100g,
+            Double sodiumMgPer100g,
+            Double totalCalories,
+            boolean hasNutritionData
     ) {
         static FridgeDto from(NguyenLieuTuLanh item) {
             Long daysLeft = item.getExpiryDate() != null
@@ -612,6 +936,11 @@ public class FridgeController {
             String cat = (item.getCategory() != null && !item.getCategory().isBlank())
                     ? item.getCategory()
                     : inferCategory(item.getName());
+            Double cal100 = item.getCaloriesPer100g() != null ? item.getCaloriesPer100g().doubleValue() : null;
+            Double wGrams = item.getWeightGrams() != null ? item.getWeightGrams().doubleValue() : null;
+            Double totalCal = (cal100 != null && wGrams != null && wGrams > 0)
+                    ? Math.round((cal100 * wGrams / 100.0) * 10.0) / 10.0
+                    : null;
             return new FridgeDto(
                     item.getId() != null ? item.getId().toString() : "",
                     item.getName(),
@@ -622,7 +951,19 @@ public class FridgeController {
                     item.getExpiryDate(),
                     daysLeft,
                     status,
-                    item.getImageUrl()
+                    item.getImageUrl(),
+                    item.getFoodId() != null ? item.getFoodId().toString() : null,
+                    wGrams,
+                    item.getCookingState() != null ? item.getCookingState() : "song",
+                    cal100,
+                    item.getProteinPer100g() != null ? item.getProteinPer100g().doubleValue() : null,
+                    item.getCarbPer100g() != null ? item.getCarbPer100g().doubleValue() : null,
+                    item.getFatPer100g() != null ? item.getFatPer100g().doubleValue() : null,
+                    item.getFiberPer100g() != null ? item.getFiberPer100g().doubleValue() : null,
+                    item.getSugarPer100g() != null ? item.getSugarPer100g().doubleValue() : null,
+                    item.getSodiumMgPer100g() != null ? item.getSodiumMgPer100g().doubleValue() : null,
+                    totalCal,
+                    cal100 != null
             );
         }
     }

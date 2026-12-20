@@ -273,6 +273,7 @@ class SocialProfileLayout extends StatelessWidget {
     this.onRecipePrivacyFilterChanged,
     this.onLoadMorePosts,
     this.onEditProfileTap,
+    this.onHealthProfileTap,
     this.onFollowTap,
     this.onShareTap,
     this.onAddStoryTap,
@@ -299,6 +300,7 @@ class SocialProfileLayout extends StatelessWidget {
   final ValueChanged<String>? onRecipePrivacyFilterChanged;
   final VoidCallback? onLoadMorePosts;
   final VoidCallback? onEditProfileTap;
+  final VoidCallback? onHealthProfileTap;
   final VoidCallback? onFollowTap;
   final VoidCallback? onShareTap;
   final VoidCallback? onAddStoryTap;
@@ -593,6 +595,46 @@ class SocialProfileLayout extends StatelessWidget {
                     ],
                   ],
                 ),
+                if (isOwnProfile && onHealthProfileTap != null) ...[
+                  const SizedBox(height: 10),
+                  SmartCookCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    borderRadius: SmartCookRadius.md,
+                    onTap: onHealthProfileTap,
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: c.primarySoft,
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          child: Center(
+                            child: SmartCookSvgIcon('heart-pulse', size: 20, color: c.primary),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Hồ sơ sức khỏe & BMI', style: t.label),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Tính BMI, theo dõi biểu đồ cân nặng & chế độ ăn',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.caption.copyWith(color: c.textSecondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        SmartCookSvgIcon('chevron', size: 18, color: c.textSecondary),
+                      ],
+                    ),
+                  ),
+                ],
                 if (!isOwnProfile && profile.isMutualFollow) ...[
                   const SizedBox(height: 8),
                   ScTag(

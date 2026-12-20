@@ -3,11 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
+import '../models/nutrition_models.dart';
 import '../services/image_capture.dart';
+import '../services/nutrition_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/sc_icon.dart';
 import '../widgets/smartcook_media_cache.dart';
+import 'health_profile_screen.dart';
 import 'recipe_screen.dart';
 
 class FridgeScreen extends StatefulWidget {
@@ -38,10 +41,12 @@ class _FridgeScreenState extends State<FridgeScreen> {
   List<FridgeRecipeSuggestion> _suggestions = [];
   List<LeftoverDishIdea> _leftoverIdeas = [];
   String? _lastFridgeSignature;
+  bool _dismissedAutoCleanupBanner = false;
 
   @override
   void initState() {
     super.initState();
+    widget.state.purgeExpiredFridgeItemsLocally();
     widget.state.addListener(_onStateChanged);
     _refreshSuggestions();
   }
@@ -146,6 +151,16 @@ class _FridgeScreenState extends State<FridgeScreen> {
         editing.category = result.item.category;
         editing.addedDate = result.item.addedDate;
         editing.expiry = result.item.expiry;
+        editing.weightGrams = result.item.weightGrams;
+        editing.cookingState = result.item.cookingState;
+        editing.foodId = result.item.foodId;
+        editing.caloriesPer100g = result.item.caloriesPer100g;
+        editing.proteinPer100g = result.item.proteinPer100g;
+        editing.carbPer100g = result.item.carbPer100g;
+        editing.fatPer100g = result.item.fatPer100g;
+        editing.fiberPer100g = result.item.fiberPer100g;
+        editing.sugarPer100g = result.item.sugarPer100g;
+        editing.sodiumMgPer100g = result.item.sodiumMgPer100g;
         await widget.state.updateFridgeItem(
           editing,
           imageFile: result.imageFile,
@@ -288,160 +303,442 @@ class _FridgeScreenState extends State<FridgeScreen> {
     }
   }
 
-  void _showConfirmationSheet(List<FridgeItem> items) {
-    final list = List<FridgeItem>.from(items);
-    SmartCookBottomSheet.show(
-      context: context,
-      builder: (ctx) {
-        final c = ctx.scColors;
-        final t = ctx.scText;
+  Future<NutritionFoodItem?> _pickNutritionFood(BuildContext ctx, String initialQuery) async {
+    final nutritionApi = NutritionApi(widget.state.api);
+    final queryCtrl = TextEditingController(text: initialQuery);
+    List<NutritionFoodItem> results = await nutritionApi.searchFoods(initialQuery, limit: 25);
+    bool loading = false;
+    if (!ctx.mounted) return null;
+
+    final picked = await SmartCookBottomSheet.show<NutritionFoodItem>(
+      context: ctx,
+      builder: (sCtx) {
+        final c = sCtx.scColors;
+        final t = sCtx.scText;
         return StatefulBuilder(
-          builder: (ctx, setSheet) => Container(
-            height: MediaQuery.sizeOf(ctx).height * 0.80,
-            padding: const EdgeInsets.fromLTRB(22, 16, 22, 24),
+          builder: (sCtx, setPicker) => Container(
+            height: MediaQuery.sizeOf(sCtx).height * 0.72,
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
             decoration: BoxDecoration(
               color: c.surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Center(
                   child: Container(
-                    width: 44,
-                    height: 5,
-                    decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(5)),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(color: c.primarySoft, borderRadius: BorderRadius.circular(13)),
-                      child: Center(child: SmartCookSvgIcon('ai', color: c.primary, size: 20)),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Kết quả nhận diện AI', style: t.h2),
-                          Text('Chạm vào nguyên liệu để sửa trước khi lưu', style: t.bodySmall),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Expanded(
-                  child: ListView.separated(
-                    itemCount: list.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 10),
-                    itemBuilder: (_, i) {
-                      final item = list[i];
-                      final qtyText = item.quantity == item.quantity.roundToDouble()
-                          ? item.quantity.toInt().toString()
-                          : item.quantity.toString();
-                      return SmartCookCard(
-                        onTap: () async {
-                          final edited = await SmartCookBottomSheet.show<_IngredientFormResult>(
-                            context: ctx,
-                            builder: (_) => _IngredientFormSheet(
-                              editing: item,
-                              categories: _allCategories,
-                              picker: picker,
-                            ),
-                          );
-                          if (edited != null) {
-                            if (edited.imageFile != null) {
-                              await SmartCookMediaCache.cacheXFile(edited.imageFile!);
-                              edited.item.imageUrl = edited.imageFile!.path;
-                            } else if (edited.clearImage) {
-                              edited.item.imageUrl = null;
-                            }
-                            setSheet(() => list[i] = edited.item);
-                          }
-                        },
-                        padding: const EdgeInsets.all(12),
-                        backgroundColor: c.background,
-                        borderRadius: SmartCookRadius.md,
-                        child: Row(
-                          children: [
-                            SmartCookFoodImage(
-                              imagePath: item.resolvedImageUrl,
-                              title: item.name,
-                              width: 44,
-                              height: 44,
-                              borderRadius: 12,
-                              compact: true,
-                              fallbackIcon: 'ingredient',
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(item.name, style: t.label.copyWith(fontSize: 13.5)),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    '$qtyText ${item.unit}  •  Hạn: ${item.expiry.day}/${item.expiry.month}',
-                                    style: t.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: 'Giảm số lượng',
-                              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                              padding: EdgeInsets.zero,
-                              icon: SmartCookSvgIcon('minus', size: 15, color: c.textSecondary),
-                              onPressed: () {
-                                if (item.quantity > 1) {
-                                  setSheet(() => item.quantity -= 1);
-                                }
-                              },
-                            ),
-                            IconButton(
-                              tooltip: 'Tăng số lượng',
-                              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                              padding: EdgeInsets.zero,
-                              icon: SmartCookSvgIcon('plus', size: 15, color: c.primary),
-                              onPressed: () => setSheet(() => item.quantity += 1),
-                            ),
-                            IconButton(
-                              tooltip: 'Xóa',
-                              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                              padding: EdgeInsets.zero,
-                              icon: SmartCookSvgIcon('close', size: 16, color: c.error),
-                              onPressed: () => setSheet(() => list.removeAt(i)),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(4)),
                   ),
                 ),
                 const SizedBox(height: 14),
-                SmartCookButton(
-                  label: 'Xác nhận & Lưu ${list.length} nguyên liệu',
-                  icon: 'check',
-                  onPressed: list.isEmpty
-                      ? null
-                      : () async {
-                          Navigator.pop(ctx);
-                          await widget.state.saveConfirmedIngredients(list);
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Đã lưu ${list.length} nguyên liệu vào tủ lạnh thành công!')),
-                            );
-                          }
-                        },
+                Text('Chọn thực phẩm chuẩn dinh dưỡng (USDA)', style: t.h3),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SmartCookTextField(
+                        controller: queryCtrl,
+                        label: 'Tìm tên nguyên liệu / gia vị',
+                        hint: 'VD: Thịt bò, Trứng gà, Cần ô, Nước mắm...',
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SmartCookButton(
+                      label: 'Tìm',
+                      expand: false,
+                      height: 46,
+                      onPressed: () async {
+                        setPicker(() => loading = true);
+                        try {
+                          final found = await nutritionApi.searchFoods(queryCtrl.text.trim(), limit: 25);
+                          setPicker(() {
+                            results = found;
+                            loading = false;
+                          });
+                        } catch (_) {
+                          setPicker(() => loading = false);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: loading
+                      ? const Center(child: CircularProgressIndicator())
+                      : results.isEmpty
+                          ? Center(
+                              child: Text(
+                                'Không tìm thấy thực phẩm khớp trong kho chuẩn USDA.',
+                                style: t.bodySmall,
+                              ),
+                            )
+                          : ListView.separated(
+                              itemCount: results.length,
+                              separatorBuilder: (_, __) => const SizedBox(height: 8),
+                              itemBuilder: (_, idx) {
+                                final f = results[idx];
+                                return SmartCookCard(
+                                  onTap: () => Navigator.pop(sCtx, f),
+                                  padding: const EdgeInsets.all(12),
+                                  backgroundColor: c.background,
+                                  borderRadius: SmartCookRadius.md,
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(f.nameVi, style: t.label),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              '${f.cookingStateLabel} • ${f.per100g.calories.round()} kcal/100g • Đ ${f.per100g.protein}g • C ${f.per100g.carb}g • B ${f.per100g.fat}g',
+                                              style: t.caption.copyWith(color: c.textSecondary),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      SmartCookSvgIcon('chevron-right', size: 16, color: c.primary),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
                 ),
               ],
             ),
           ),
+        );
+      },
+    );
+    queryCtrl.dispose();
+    return picked;
+  }
+
+  void _showConfirmationSheet(List<FridgeItem> items) {
+    final list = List<FridgeItem>.from(items);
+    // Đảm bảo dữ liệu offline Demo vẫn có thông tin USDA thực tế trên 100g
+    for (final it in list) {
+      if (!it.hasNutritionData && !widget.state.api.isConfigured) {
+        final matched = LocalUsdaNutritionHelper.match(
+          it.name,
+          preferredState: it.category == 'Thức ăn thừa' ? 'chin' : 'song',
+        );
+        if (matched != null) {
+          it.foodId = matched.id;
+          it.matchedFoodName = matched.nameVi;
+          it.cookingState = matched.cookingState;
+          it.weightGrams ??= LocalUsdaNutritionHelper.estimateGrams(it.quantity, it.unit, matched);
+          it.weightEstimated = true;
+          it.caloriesPer100g = matched.per100g.calories;
+          it.proteinPer100g = matched.per100g.protein;
+          it.carbPer100g = matched.per100g.carb;
+          it.fatPer100g = matched.per100g.fat;
+          it.fiberPer100g = matched.per100g.fiber;
+          it.sugarPer100g = matched.per100g.sugar;
+          it.sodiumMgPer100g = matched.per100g.sodiumMg;
+          it.dataSource = matched.dataSource;
+        }
+      }
+    }
+
+    SmartCookBottomSheet.show(
+      context: context,
+      builder: (ctx) {
+        final c = ctx.scColors;
+        final t = ctx.scText;
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            final totalSheetKcal = list.fold<double>(
+              0,
+              (sum, e) => sum + (e.totalCalories ?? 0),
+            );
+            return Container(
+              height: MediaQuery.sizeOf(ctx).height * 0.86,
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 44,
+                      height: 5,
+                      decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(5)),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(color: c.primarySoft, borderRadius: BorderRadius.circular(13)),
+                        child: Center(child: SmartCookSvgIcon('ai', color: c.primary, size: 20)),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Kết quả nhận diện & Dinh dưỡng AI', style: t.h2),
+                            Text('Nhập khối lượng thực tế (g) để tính đúng calo trước khi lưu', style: t.bodySmall),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: c.warning.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(SmartCookRadius.sm),
+                      border: Border.all(color: c.warning.withValues(alpha: 0.4)),
+                    ),
+                    child: Text(
+                      'Lưu ý: AI chỉ nhận diện tên nguyên liệu & gia vị từ ảnh, không đo chính xác khối lượng thực tế. Bạn có thể nhập gram thực tế, đổi thực phẩm chuẩn USDA hoặc xóa mục thừa.',
+                      style: t.caption.copyWith(color: c.textPrimary),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: ListView.separated(
+                      itemCount: list.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (_, i) {
+                        final item = list[i];
+                        final qtyText = item.quantity == item.quantity.roundToDouble()
+                            ? item.quantity.toInt().toString()
+                            : item.quantity.toString();
+                        final weightVal = item.weightGrams != null && item.weightGrams! > 0
+                            ? (item.weightGrams == item.weightGrams!.roundToDouble()
+                                ? item.weightGrams!.toInt().toString()
+                                : item.weightGrams!.toStringAsFixed(1))
+                            : '';
+                        return SmartCookCard(
+                          padding: const EdgeInsets.all(12),
+                          backgroundColor: c.background,
+                          borderRadius: SmartCookRadius.md,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  SmartCookFoodImage(
+                                    imagePath: item.resolvedImageUrl,
+                                    title: item.name,
+                                    width: 48,
+                                    height: 48,
+                                    borderRadius: 12,
+                                    compact: true,
+                                    fallbackIcon: 'ingredient',
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                item.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: t.label.copyWith(fontSize: 14),
+                                              ),
+                                            ),
+                                            ScTag(
+                                              item.cookingState == 'chin' ? 'Đã chín' : 'Sống',
+                                              color: c.primarySoft,
+                                              textColor: c.isDark ? c.primary : c.primaryDeep,
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '$qtyText ${item.unit} • Hạn: ${item.expiry.day}/${item.expiry.month}',
+                                          style: t.caption,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Chỉnh sửa chi tiết',
+                                    constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                                    padding: EdgeInsets.zero,
+                                    icon: SmartCookSvgIcon('edit', size: 15, color: c.primary),
+                                    onPressed: () async {
+                                      final edited = await SmartCookBottomSheet.show<_IngredientFormResult>(
+                                        context: ctx,
+                                        builder: (_) => _IngredientFormSheet(
+                                          editing: item,
+                                          categories: _allCategories,
+                                          picker: picker,
+                                        ),
+                                      );
+                                      if (edited != null) {
+                                        if (edited.imageFile != null) {
+                                          await SmartCookMediaCache.cacheXFile(edited.imageFile!);
+                                          edited.item.imageUrl = edited.imageFile!.path;
+                                        } else if (edited.clearImage) {
+                                          edited.item.imageUrl = null;
+                                        }
+                                        setSheet(() => list[i] = edited.item);
+                                      }
+                                    },
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Xóa',
+                                    constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                                    padding: EdgeInsets.zero,
+                                    icon: SmartCookSvgIcon('close', size: 16, color: c.error),
+                                    onPressed: () => setSheet(() => list.removeAt(i)),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              if (item.hasNutritionData) ...[
+                                Text(
+                                  'Trên 100g (${item.dataSource ?? 'USDA'}): ${item.caloriesPer100g!.round()} kcal • Đạm ${item.proteinPer100g?.toStringAsFixed(1) ?? '0'}g • Carb ${item.carbPer100g?.toStringAsFixed(1) ?? '0'}g • Béo ${item.fatPer100g?.toStringAsFixed(1) ?? '0'}g',
+                                  style: t.caption.copyWith(color: c.textSecondary),
+                                ),
+                              ] else ...[
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        'Chưa có dữ liệu dinh dưỡng chuẩn cho mục này.',
+                                        style: t.caption.copyWith(color: c.warning),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      onPressed: () async {
+                                        final pickedFood = await _pickNutritionFood(ctx, item.name);
+                                        if (pickedFood != null) {
+                                          setSheet(() {
+                                            item.foodId = pickedFood.id;
+                                            item.matchedFoodName = pickedFood.nameVi;
+                                            item.cookingState = pickedFood.cookingState;
+                                            item.caloriesPer100g = pickedFood.per100g.calories;
+                                            item.proteinPer100g = pickedFood.per100g.protein;
+                                            item.carbPer100g = pickedFood.per100g.carb;
+                                            item.fatPer100g = pickedFood.per100g.fat;
+                                            item.fiberPer100g = pickedFood.per100g.fiber;
+                                            item.sugarPer100g = pickedFood.per100g.sugar;
+                                            item.sodiumMgPer100g = pickedFood.per100g.sodiumMg;
+                                            item.dataSource = pickedFood.dataSource;
+                                            item.weightGrams ??= pickedFood.servingWeightGrams;
+                                          });
+                                        }
+                                      },
+                                      child: Text('Chọn USDA', style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700)),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  SizedBox(
+                                    width: 132,
+                                    child: TextFormField(
+                                      key: ValueKey('scan-weight-${item.id}-$i'),
+                                      initialValue: weightVal,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      style: t.bodySmall.copyWith(color: c.textPrimary, fontWeight: FontWeight.w600),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        labelText: 'Khối lượng (g)',
+                                        labelStyle: t.caption,
+                                        suffixText: 'g',
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                      ),
+                                      onChanged: (raw) {
+                                        final parsed = double.tryParse(raw.replaceAll(',', '.').trim());
+                                        setSheet(() {
+                                          item.weightGrams = (parsed != null && parsed > 0) ? parsed : null;
+                                          item.weightEstimated = false;
+                                        });
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      decoration: BoxDecoration(
+                                        color: c.primarySoft,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('Tổng năng lượng', style: t.caption.copyWith(fontSize: 10.5)),
+                                          Text(
+                                            item.totalCalories != null
+                                                ? '${item.totalCalories!.round()} kcal'
+                                                : (item.hasNutritionData ? 'Nhập gram để tính' : 'Chưa có dữ liệu'),
+                                            style: t.label.copyWith(
+                                              color: c.isDark ? c.primary : c.primaryDeep,
+                                              fontSize: 13.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (totalSheetKcal > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('Tổng calo dự kiến (${list.length} nguyên liệu):', style: t.caption),
+                          Text(
+                            '${totalSheetKcal.round()} kcal',
+                            style: t.label.copyWith(color: c.primary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  SmartCookButton(
+                    label: 'Xác nhận & Lưu ${list.length} nguyên liệu',
+                    icon: 'check',
+                    onPressed: list.isEmpty
+                        ? null
+                        : () async {
+                            Navigator.pop(ctx);
+                            await widget.state.saveConfirmedIngredients(list);
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Đã lưu ${list.length} nguyên liệu cùng dữ liệu dinh dưỡng vào tủ lạnh!')),
+                              );
+                            }
+                          },
+                  ),
+                ],
+              ),
+            );
+          },
         );
       },
     );
@@ -469,11 +766,14 @@ class _FridgeScreenState extends State<FridgeScreen> {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
-    final allItems = widget.state.fridgeItems;
-    final expiringItems = allItems.where((i) => i.isExpiringSoon || i.isExpired).toList();
+    final allItems = widget.state.fridgeItems.where((i) => !i.isExpired).toList();
+    final expiringItems = allItems.where((i) => i.isExpiringSoon).toList();
+    final totalFridgeKcal = allItems.fold<double>(0, (sum, i) => sum + (i.totalCalories ?? 0));
+    final autoRemovedNames = widget.state.lastAutoRemovedExpiredNames;
+    final healthCtx = FridgeHealthContext.fromJson(widget.state.lastFridgeHealthContext);
     final filtered = allItems.where((item) {
       if (selectedFilter == 'Tất cả') return true;
-      if (selectedFilter == 'Sắp hết hạn') return item.isExpiringSoon || item.isExpired;
+      if (selectedFilter == 'Sắp hết hạn') return item.isExpiringSoon;
       return item.category == selectedFilter;
     }).toList();
 
@@ -511,7 +811,7 @@ class _FridgeScreenState extends State<FridgeScreen> {
             ),
           ),
 
-          // 3 Stat Badges
+          // 3 Stat Badges (nguyên liệu hết hạn đã được tự động xóa)
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
             sliver: SliverToBoxAdapter(
@@ -519,13 +819,46 @@ class _FridgeScreenState extends State<FridgeScreen> {
                 children: [
                   _StatBadge(label: 'Tổng số', value: '${allItems.length}', color: c.primary),
                   const SizedBox(width: 10),
-                  _StatBadge(label: 'Sắp hết hạn', value: '${widget.state.expiringCount}', color: c.warning),
+                  _StatBadge(label: 'Sắp hết hạn', value: '${expiringItems.length}', color: c.warning),
                   const SizedBox(width: 10),
-                  _StatBadge(label: 'Đã hết hạn', value: '${widget.state.expiredCount}', color: c.error),
+                  _StatBadge(
+                    label: 'Tổng kcal',
+                    value: totalFridgeKcal > 0 ? '${totalFridgeKcal.round()}' : '—',
+                    color: c.accent,
+                  ),
                 ],
               ),
             ),
           ),
+
+          if (autoRemovedNames.isNotEmpty && !_dismissedAutoCleanupBanner)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(22, 2, 22, 8),
+              sliver: SliverToBoxAdapter(
+                child: SmartCookCard(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  borderRadius: SmartCookRadius.md,
+                  backgroundColor: c.primarySoft,
+                  borderColor: c.primary.withValues(alpha: 0.4),
+                  child: Row(
+                    children: [
+                      SmartCookSvgIcon('check', size: 17, color: c.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Đã tự động xóa ${autoRemovedNames.length} nguyên liệu quá hạn: ${autoRemovedNames.take(3).join(", ")}${autoRemovedNames.length > 3 ? "..." : ""}',
+                          style: t.caption.copyWith(color: c.textPrimary),
+                        ),
+                      ),
+                      InkWell(
+                        onTap: () => setState(() => _dismissedAutoCleanupBanner = true),
+                        child: SmartCookSvgIcon('close', size: 15, color: c.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
 
           // Cảnh báo nguyên liệu sắp hết hạn (Chức năng 8)
           if (expiringItems.isNotEmpty)
@@ -749,9 +1082,55 @@ class _FridgeScreenState extends State<FridgeScreen> {
                 padding: EdgeInsets.all(20),
                 sliver: SliverToBoxAdapter(child: Center(child: CircularProgressIndicator())),
               )
-            else if (_suggestions.isNotEmpty)
+            else if (_suggestions.isNotEmpty) ...[
+              // Thẻ kết nối Hồ sơ sức khỏe cho phần Gợi ý món từ tủ lạnh
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(22, 6, 22, 30),
+                padding: const EdgeInsets.fromLTRB(22, 6, 22, 6),
+                sliver: SliverToBoxAdapter(
+                  child: SmartCookCard(
+                    onTap: () => Navigator.push(
+                      context,
+                      smartCookPageRoute(context, HealthProfileScreen(state: widget.state)),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    borderRadius: SmartCookRadius.md,
+                    backgroundColor: c.primarySoft,
+                    borderColor: c.primary.withValues(alpha: 0.35),
+                    child: Row(
+                      children: [
+                        SmartCookSvgIcon('heart-pulse', size: 18, color: c.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                healthCtx.hasHealthProfile
+                                    ? 'Gợi ý theo Hồ sơ sức khỏe${healthCtx.bmi != null ? ' (BMI ${healthCtx.bmi!.toStringAsFixed(1)})' : ''}'
+                                    : 'Kết nối Hồ sơ sức khỏe để lọc món sát nhu cầu hơn',
+                                style: t.label.copyWith(fontSize: 12.5),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                healthCtx.safetyNote ??
+                                    (healthCtx.excludedAllergyCount > 0
+                                        ? 'Đã loại trừ ${healthCtx.excludedAllergyCount} món chứa dị ứng (${healthCtx.allergies.join(", ")}). Nhấn để chỉnh hồ sơ.'
+                                        : 'Ưu tiên nguyên liệu trong tủ lạnh, kèm thông tin calo & dinh dưỡng tham khảo.'),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.caption.copyWith(color: c.textSecondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        SmartCookSvgIcon('chevron-right', size: 16, color: c.primary),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(22, 4, 22, 30),
                 sliver: SliverList.separated(
                   itemCount: _suggestions.take(5).length,
                   separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -765,10 +1144,10 @@ class _FridgeScreenState extends State<FridgeScreen> {
                       child: Row(
                         children: [
                           SmartCookFoodImage(
-                            imagePath: SmartCookAssetResolver.recipeImage(s.recipeId, s.name, s.imageUrl),
+                            imagePath: s.imageUrl ?? SmartCookAssetResolver.recipeImage(s.recipeId, s.name, null),
                             title: s.name,
-                            width: 60,
-                            height: 60,
+                            width: 64,
+                            height: 64,
                             borderRadius: 12,
                             compact: true,
                           ),
@@ -777,13 +1156,34 @@ class _FridgeScreenState extends State<FridgeScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                ScTag(
-                                  s.badge,
-                                  color: hasExpiring ? c.warning.withValues(alpha: 0.18) : c.primarySoft,
-                                  textColor: hasExpiring ? c.warning : (c.isDark ? c.primary : c.primaryDeep),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    ScTag(
+                                      s.badge,
+                                      color: hasExpiring ? c.warning.withValues(alpha: 0.18) : c.primarySoft,
+                                      textColor: hasExpiring ? c.warning : (c.isDark ? c.primary : c.primaryDeep),
+                                    ),
+                                    if (s.healthFitBadge != null)
+                                      ScTag(
+                                        s.healthFitBadge!,
+                                        color: c.accent.withValues(alpha: 0.16),
+                                        textColor: c.accent,
+                                      ),
+                                  ],
                                 ),
                                 const SizedBox(height: 5),
                                 Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h3.copyWith(fontSize: 14)),
+                                if (s.caloriesPerServing != null) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    '~${s.caloriesPerServing!.round()} kcal/khẩu phần • Đ ${s.proteinPerServing?.toStringAsFixed(0) ?? '0'}g • C ${s.carbPerServing?.toStringAsFixed(0) ?? '0'}g • B ${s.fatPerServing?.toStringAsFixed(0) ?? '0'}g',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: t.caption.copyWith(color: c.accent, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
                                 const SizedBox(height: 3),
                                 Text(
                                   'Có sẵn: ${s.matchedIngredients.join(", ")}',
@@ -807,7 +1207,8 @@ class _FridgeScreenState extends State<FridgeScreen> {
                     );
                   },
                 ),
-              )
+              ),
+            ]
             else
               const SliverToBoxAdapter(child: SizedBox(height: 28)),
           ] else
@@ -884,11 +1285,13 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
 
   late final TextEditingController _nameCtrl;
   late final TextEditingController _qtyCtrl;
+  late final TextEditingController _weightCtrl;
   late final TextEditingController _customUnitCtrl;
   late String _selectedUnit;
   late bool _isCustomUnit;
   late bool _userChangedUnit;
   late String _category;
+  late String _cookingState;
   late DateTime _purchasedDate;
   late DateTime _expiryDate;
 
@@ -906,9 +1309,17 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
           ? '1'
           : (e.quantity == e.quantity.roundToDouble() ? e.quantity.toInt().toString() : e.quantity.toString()),
     );
+    _weightCtrl = TextEditingController(
+      text: (e?.weightGrams != null && e!.weightGrams! > 0)
+          ? (e.weightGrams == e.weightGrams!.roundToDouble()
+              ? e.weightGrams!.toInt().toString()
+              : e.weightGrams!.toStringAsFixed(1))
+          : '',
+    );
     _category = (e != null && widget.categories.contains(e.category))
         ? e.category
         : widget.categories.first;
+    _cookingState = e?.cookingState ?? (_category == 'Thức ăn thừa' ? 'chin' : 'song');
 
     final initialUnit = (e?.unit.trim().isNotEmpty ?? false)
         ? e!.unit.trim()
@@ -932,6 +1343,7 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
   void dispose() {
     _nameCtrl.dispose();
     _qtyCtrl.dispose();
+    _weightCtrl.dispose();
     _customUnitCtrl.dispose();
     super.dispose();
   }
@@ -1003,7 +1415,7 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SingleChildScrollView(
         child: Container(
-          padding: const EdgeInsets.fromLTRB(22, 14, 22, 28),
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
           decoration: BoxDecoration(
             color: c.surface,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
@@ -1015,13 +1427,13 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
               Center(
                 child: Container(
                   width: 44,
-                  height: 5,
+                  height: 4,
                   decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(5)),
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 10),
               Text(isEdit ? 'Chỉnh sửa nguyên liệu' : 'Thêm nguyên liệu mới', style: t.h2),
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
               // Xem trước ảnh + tùy chọn chụp/chọn ảnh thật
               Container(
                 padding: const EdgeInsets.all(12),
@@ -1254,7 +1666,60 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
                   onChanged: (_) => setState(() {}),
                 ),
               ],
-              const SizedBox(height: 14),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 40,
+                      child: TextField(
+                        controller: _weightCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        style: t.bodySmall.copyWith(color: c.textPrimary),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: 'Khối lượng (g, VD: 200)',
+                          hintStyle: t.caption,
+                          suffixText: 'g',
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      'Sống',
+                      style: t.caption.copyWith(
+                        color: _cookingState == 'song' ? c.buttonPrimaryFg : c.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    selected: _cookingState == 'song',
+                    selectedColor: c.primary,
+                    checkmarkColor: c.buttonPrimaryFg,
+                    onSelected: (_) => setState(() => _cookingState = 'song'),
+                  ),
+                  const SizedBox(width: 4),
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      'Đã chín',
+                      style: t.caption.copyWith(
+                        color: _cookingState == 'chin' ? c.buttonPrimaryFg : c.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    selected: _cookingState == 'chin',
+                    selectedColor: c.primary,
+                    checkmarkColor: c.buttonPrimaryFg,
+                    onSelected: (_) => setState(() => _cookingState = 'chin'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
               Row(
                 children: [
                   Text('Phân loại: ', style: t.label),
@@ -1311,11 +1776,13 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
                     icon: SmartCookSvgIcon('calendar', size: 16, color: c.primary),
                     label: Text(_fmt(_expiryDate), style: t.label.copyWith(color: c.primary)),
                     onPressed: () async {
+                      final now = DateTime.now();
+                      final today = DateTime(now.year, now.month, now.day);
                       final d = await showDatePicker(
                         context: context,
-                        firstDate: DateTime.now().subtract(const Duration(days: 30)),
-                        lastDate: DateTime.now().add(const Duration(days: 730)),
-                        initialDate: _expiryDate,
+                        firstDate: today,
+                        lastDate: today.add(const Duration(days: 730)),
+                        initialDate: _expiryDate.isBefore(today) ? today : _expiryDate,
                       );
                       if (d != null && mounted) setState(() => _expiryDate = d);
                     },
@@ -1331,6 +1798,7 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
                   if (cleanName.isEmpty) return;
                   final parsedQty = double.tryParse(_qtyCtrl.text.replaceAll(',', '.')) ?? 1.0;
                   final safeQty = parsedQty > 0 ? parsedQty : 1.0;
+                  final parsedWeight = double.tryParse(_weightCtrl.text.replaceAll(',', '.').trim());
                   Navigator.pop(
                     context,
                     _IngredientFormResult(
@@ -1343,6 +1811,16 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
                         addedDate: _purchasedDate,
                         expiry: _expiryDate,
                         imageUrl: _clearCustomImage ? null : widget.editing?.imageUrl,
+                        foodId: widget.editing?.foodId,
+                        weightGrams: (parsedWeight != null && parsedWeight > 0) ? parsedWeight : null,
+                        cookingState: _cookingState,
+                        caloriesPer100g: widget.editing?.caloriesPer100g,
+                        proteinPer100g: widget.editing?.proteinPer100g,
+                        carbPer100g: widget.editing?.carbPer100g,
+                        fatPer100g: widget.editing?.fatPer100g,
+                        fiberPer100g: widget.editing?.fiberPer100g,
+                        sugarPer100g: widget.editing?.sugarPer100g,
+                        sodiumMgPer100g: widget.editing?.sodiumMgPer100g,
                       ),
                       imageFile: _pickedImage,
                       clearImage: _clearCustomImage,

@@ -1015,9 +1015,14 @@ class AppState extends ChangeNotifier {
             .toList();
       }
 
-      final remoteFridge = await api.getFridgeItems();
+      final remoteFridgeBody = await api.getFridgeItemsResponse();
+      final remoteFridge = (remoteFridgeBody['items'] as List<dynamic>? ?? []);
+      lastAutoRemovedExpiredNames = ((remoteFridgeBody['autoRemovedExpiredNames'] as List<dynamic>?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
       fridgeItems = remoteFridge
           .map((f) => FridgeItem.fromJson(f as Map<String, dynamic>, baseUrl: api.baseUrl))
+          .where((f) => !f.isExpired)
           .toList();
 
       final remoteShopping = await api.getShoppingItems();
@@ -1408,20 +1413,15 @@ class AppState extends ChangeNotifier {
       }
     }
     if (api.isConfigured) {
-      final saved = await api.addFridgeItem({
-        'name': item.name,
-        'quantity': item.quantity,
-        'unit': item.unit,
-        'category': item.category,
-        'purchasedDate': (item.addedDate ?? DateTime.now()).toIso8601String().substring(0, 10),
-        'expiryDate': item.expiry.toIso8601String().substring(0, 10),
-        if (resolvedImageUrl != null && resolvedImageUrl.isNotEmpty) 'imageUrl': resolvedImageUrl,
-      });
+      final saved = await api.addFridgeItem(
+        item.toApiPayload(resolvedImageUrlOverride: resolvedImageUrl),
+      );
       item = FridgeItem.fromJson(saved, baseUrl: api.baseUrl);
     } else if (resolvedImageUrl != null) {
       item.imageUrl = resolvedImageUrl;
     }
     fridgeItems.insert(0, item);
+    purgeExpiredFridgeItemsLocally();
     notifyListeners();
   }
 
@@ -1444,16 +1444,12 @@ class AppState extends ChangeNotifier {
     }
 
     if (api.isConfigured) {
-      final payload = <String, dynamic>{
-        'name': item.name,
-        'quantity': item.quantity,
-        'unit': item.unit,
-        'category': item.category,
-        if (item.addedDate != null)
-          'purchasedDate': item.addedDate!.toIso8601String().substring(0, 10),
-        'expiryDate': item.expiry.toIso8601String().substring(0, 10),
-        if (nextImageUrl != null) 'imageUrl': nextImageUrl,
-      };
+      final payload = item.toApiPayload(
+        resolvedImageUrlOverride: nextImageUrl ?? item.imageUrl,
+      );
+      if (clearImage) {
+        payload['imageUrl'] = '';
+      }
       final saved = await api.updateFridgeItem(item.id, payload);
       final synced = FridgeItem.fromJson(saved, baseUrl: api.baseUrl);
       item.name = synced.name;
@@ -1463,6 +1459,16 @@ class AppState extends ChangeNotifier {
       item.expiry = synced.expiry;
       item.addedDate = synced.addedDate ?? item.addedDate;
       item.imageUrl = synced.imageUrl;
+      item.foodId = synced.foodId;
+      item.weightGrams = synced.weightGrams;
+      item.cookingState = synced.cookingState;
+      item.caloriesPer100g = synced.caloriesPer100g;
+      item.proteinPer100g = synced.proteinPer100g;
+      item.carbPer100g = synced.carbPer100g;
+      item.fatPer100g = synced.fatPer100g;
+      item.fiberPer100g = synced.fiberPer100g;
+      item.sugarPer100g = synced.sugarPer100g;
+      item.sodiumMgPer100g = synced.sodiumMgPer100g;
     } else {
       if (clearImage) {
         item.imageUrl = null;
@@ -1470,6 +1476,7 @@ class AppState extends ChangeNotifier {
         item.imageUrl = nextImageUrl;
       }
     }
+    purgeExpiredFridgeItemsLocally();
     notifyListeners();
   }
 
@@ -1541,6 +1548,45 @@ class AppState extends ChangeNotifier {
         : 'Đã tự động trừ $touched nguyên liệu sau khi nấu món "${recipe.name}".';
   }
 
+  List<String> lastAutoRemovedExpiredNames = [];
+  Map<String, dynamic>? lastFridgeHealthContext;
+
+  /// Tự động xóa nguyên liệu đã quá hạn sử dụng (lố ngày, daysLeft < 0) khỏi tủ lạnh.
+  List<String> purgeExpiredFridgeItemsLocally() {
+    final expired = fridgeItems.where((i) => i.isExpired).toList();
+    if (expired.isEmpty) return const [];
+    final names = expired.map((e) => e.name).toList();
+    fridgeItems.removeWhere((i) => i.isExpired);
+    lastAutoRemovedExpiredNames = names;
+    return names;
+  }
+
+  Future<void> refreshFridge() async {
+    if (api.isConfigured) {
+      final body = await api.getFridgeItemsResponse();
+      final raw = (body['items'] as List<dynamic>? ?? []);
+      lastAutoRemovedExpiredNames = ((body['autoRemovedExpiredNames'] as List<dynamic>?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      fridgeItems = raw
+          .map((f) => FridgeItem.fromJson(f as Map<String, dynamic>, baseUrl: api.baseUrl))
+          .where((f) => !f.isExpired)
+          .toList();
+    } else {
+      purgeExpiredFridgeItemsLocally();
+    }
+    notifyListeners();
+  }
+
+  void syncFridgeFromRawJson(List<dynamic> rawItems) {
+    fridgeItems = rawItems
+        .whereType<Map<String, dynamic>>()
+        .map((e) => FridgeItem.fromJson(e, baseUrl: api.baseUrl))
+        .where((e) => !e.isExpired)
+        .toList();
+    notifyListeners();
+  }
+
   Future<List<FridgeRecipeSuggestion>> fetchFridgeSuggestions({
     bool prioritizeExpiring = true,
   }) async {
@@ -1548,16 +1594,30 @@ class AppState extends ChangeNotifier {
       final res = await api.getFridgeRecipeSuggestions(
         prioritizeExpiring: prioritizeExpiring,
       );
+      if (res['healthContext'] is Map<String, dynamic>) {
+        lastFridgeHealthContext = Map<String, dynamic>.from(res['healthContext'] as Map);
+      }
       final raw = res['suggestions'] as List<dynamic>? ?? [];
       return raw
-          .map((e) => FridgeRecipeSuggestion.fromJson(e as Map<String, dynamic>))
+          .map((e) => FridgeRecipeSuggestion.fromJson(
+                e as Map<String, dynamic>,
+                baseUrl: api.baseUrl,
+              ))
           .toList();
     }
 
-    // Fallback offline tính khớp công thức theo tủ lạnh cục bộ
+    // Fallback offline: tự xóa hết hạn, lọc dị ứng từ hồ sơ cá nhân/gia đình & tính khớp công thức
+    purgeExpiredFridgeItemsLocally();
     final usable = fridgeItems.where((i) => !i.isExpired).toList();
+    final excludedAllergies = allFamilyExcludedIngredients;
+    int excludedCount = 0;
     final results = <FridgeRecipeSuggestion>[];
     for (final r in recipes) {
+      if (excludedAllergies.isNotEmpty &&
+          DietaryMatcher.findConflictingTerms(r, excludedAllergies).isNotEmpty) {
+        excludedCount++;
+        continue;
+      }
       final matched = <String>[];
       final expiring = <String>[];
       final missing = <String>[];
@@ -1595,6 +1655,11 @@ class AppState extends ChangeNotifier {
         badge: badge,
       ));
     }
+    lastFridgeHealthContext = {
+      'hasHealthProfile': excludedAllergies.isNotEmpty,
+      'excludedAllergyCount': excludedCount,
+      'allergies': excludedAllergies.toList(),
+    };
     results.sort((a, b) {
       final scoreA = a.matchRatio * 100 + (prioritizeExpiring ? a.expiringMatchedIngredients.length * 45 : 0);
       final scoreB = b.matchRatio * 100 + (prioritizeExpiring ? b.expiringMatchedIngredients.length * 45 : 0);

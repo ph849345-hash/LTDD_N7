@@ -535,6 +535,20 @@ class FridgeItem {
     this.category = 'Khác',
     this.addedDate,
     this.imageUrl,
+    this.foodId,
+    this.matchedFoodName,
+    this.weightGrams,
+    this.cookingState = 'song',
+    this.caloriesPer100g,
+    this.proteinPer100g,
+    this.carbPer100g,
+    this.fatPer100g,
+    this.fiberPer100g,
+    this.sugarPer100g,
+    this.sodiumMgPer100g,
+    this.dataSource,
+    this.nutritionNotice,
+    this.weightEstimated = false,
   });
 
   final String id;
@@ -545,9 +559,48 @@ class FridgeItem {
   String category;
   DateTime? addedDate;
   String? imageUrl;
+  String? foodId;
+  String? matchedFoodName;
+  double? weightGrams;
+  String cookingState;
+  double? caloriesPer100g;
+  double? proteinPer100g;
+  double? carbPer100g;
+  double? fatPer100g;
+  double? fiberPer100g;
+  double? sugarPer100g;
+  double? sodiumMgPer100g;
+  String? dataSource;
+  String? nutritionNotice;
+  bool weightEstimated;
 
   String get resolvedImageUrl =>
       SmartCookAssetResolver.ingredientImage(name, imageUrl, category: category);
+
+  bool get hasNutritionData => caloriesPer100g != null;
+
+  double? get totalCalories {
+    if (caloriesPer100g == null || weightGrams == null || weightGrams! <= 0) return null;
+    return ((caloriesPer100g! * weightGrams! / 100.0) * 10).round() / 10.0;
+  }
+
+  double? get totalProtein =>
+      (proteinPer100g != null && weightGrams != null && weightGrams! > 0)
+          ? ((proteinPer100g! * weightGrams! / 100.0) * 10).round() / 10.0
+          : null;
+
+  double? get totalCarb =>
+      (carbPer100g != null && weightGrams != null && weightGrams! > 0)
+          ? ((carbPer100g! * weightGrams! / 100.0) * 10).round() / 10.0
+          : null;
+
+  double? get totalFat =>
+      (fatPer100g != null && weightGrams != null && weightGrams! > 0)
+          ? ((fatPer100g! * weightGrams! / 100.0) * 10).round() / 10.0
+          : null;
+
+  String get cookingStateLabel =>
+      cookingState == 'chin' ? 'Đã chế biến' : 'Nguyên liệu sống';
 
   int get daysLeft {
     final now = DateTime.now();
@@ -557,6 +610,29 @@ class FridgeItem {
   }
   bool get isExpired => daysLeft < 0;
   bool get isExpiringSoon => daysLeft >= 0 && daysLeft <= 2;
+
+  Map<String, dynamic> toApiPayload({String? resolvedImageUrlOverride}) {
+    final img = resolvedImageUrlOverride ?? imageUrl;
+    return {
+      'name': name,
+      'quantity': quantity,
+      'unit': unit,
+      'category': category,
+      'purchasedDate': (addedDate ?? DateTime.now()).toIso8601String().substring(0, 10),
+      'expiryDate': expiry.toIso8601String().substring(0, 10),
+      if (img != null && img.isNotEmpty) 'imageUrl': img,
+      if (foodId != null && foodId!.isNotEmpty) 'foodId': foodId,
+      if (weightGrams != null && weightGrams! > 0) 'weightGrams': weightGrams,
+      'cookingState': cookingState,
+      if (caloriesPer100g != null) 'caloriesPer100g': caloriesPer100g,
+      if (proteinPer100g != null) 'proteinPer100g': proteinPer100g,
+      if (carbPer100g != null) 'carbPer100g': carbPer100g,
+      if (fatPer100g != null) 'fatPer100g': fatPer100g,
+      if (fiberPer100g != null) 'fiberPer100g': fiberPer100g,
+      if (sugarPer100g != null) 'sugarPer100g': sugarPer100g,
+      if (sodiumMgPer100g != null) 'sodiumMgPer100g': sodiumMgPer100g,
+    };
+  }
 
   factory FridgeItem.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
     String? resolveMedia(String? raw) {
@@ -593,6 +669,20 @@ class FridgeItem {
       category: json['category']?.toString() ?? 'Thực phẩm',
       addedDate: purchased,
       imageUrl: resolveMedia(json['imageUrl']?.toString()),
+      foodId: json['foodId']?.toString(),
+      matchedFoodName: json['matchedFoodName']?.toString(),
+      weightGrams: (json['weightGrams'] as num?)?.toDouble(),
+      cookingState: json['cookingState']?.toString() ?? 'song',
+      caloriesPer100g: (json['caloriesPer100g'] as num?)?.toDouble(),
+      proteinPer100g: (json['proteinPer100g'] as num?)?.toDouble(),
+      carbPer100g: (json['carbPer100g'] as num?)?.toDouble(),
+      fatPer100g: (json['fatPer100g'] as num?)?.toDouble(),
+      fiberPer100g: (json['fiberPer100g'] as num?)?.toDouble(),
+      sugarPer100g: (json['sugarPer100g'] as num?)?.toDouble(),
+      sodiumMgPer100g: (json['sodiumMgPer100g'] as num?)?.toDouble(),
+      dataSource: json['dataSource']?.toString(),
+      nutritionNotice: json['nutritionNotice']?.toString(),
+      weightEstimated: json['weightEstimated'] == true,
     );
   }
 }
@@ -612,6 +702,14 @@ class FridgeRecipeSuggestion {
     required this.missingIngredients,
     required this.matchRatio,
     required this.badge,
+    this.caloriesPerServing,
+    this.proteinPerServing,
+    this.carbPerServing,
+    this.fatPerServing,
+    this.nutritionCoverage,
+    this.healthFitBadge,
+    this.healthReasons = const [],
+    this.containsDislike = false,
   });
 
   final String recipeId;
@@ -627,24 +725,51 @@ class FridgeRecipeSuggestion {
   final List<String> missingIngredients;
   final double matchRatio;
   final String badge;
+  final double? caloriesPerServing;
+  final double? proteinPerServing;
+  final double? carbPerServing;
+  final double? fatPerServing;
+  final String? nutritionCoverage;
+  final String? healthFitBadge;
+  final List<String> healthReasons;
+  final bool containsDislike;
 
-  factory FridgeRecipeSuggestion.fromJson(Map<String, dynamic> json) {
+  factory FridgeRecipeSuggestion.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
     List<String> strList(dynamic raw) =>
         (raw as List<dynamic>? ?? []).map((e) => e.toString()).toList();
+    String? resolveMedia(String? raw) {
+      if (raw == null || raw.trim().isEmpty) return null;
+      final clean = raw.trim();
+      if (clean.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
+        return '$baseUrl$clean';
+      }
+      return clean;
+    }
+
+    final id = json['recipeId']?.toString() ?? '';
+    final name = json['name']?.toString() ?? '';
     return FridgeRecipeSuggestion(
-      recipeId: json['recipeId']?.toString() ?? '',
-      name: json['name']?.toString() ?? '',
+      recipeId: id,
+      name: name,
       category: json['category']?.toString() ?? 'Món chính',
       minutes: (json['minutes'] as num?)?.toInt() ?? 20,
       difficulty: json['difficulty']?.toString() ?? 'Dễ',
       cost: (json['cost'] as num?)?.toInt() ?? 50000,
       servings: (json['servings'] as num?)?.toInt() ?? 2,
-      imageUrl: json['imageUrl']?.toString(),
+      imageUrl: SmartCookAssetResolver.recipeImage(id, name, resolveMedia(json['imageUrl']?.toString())),
       matchedIngredients: strList(json['matchedIngredients']),
       expiringMatchedIngredients: strList(json['expiringMatchedIngredients']),
       missingIngredients: strList(json['missingIngredients']),
       matchRatio: (json['matchRatio'] as num?)?.toDouble() ?? 0.0,
       badge: json['badge']?.toString() ?? 'Tận dụng đồ còn dư',
+      caloriesPerServing: (json['caloriesPerServing'] as num?)?.toDouble(),
+      proteinPerServing: (json['proteinPerServing'] as num?)?.toDouble(),
+      carbPerServing: (json['carbPerServing'] as num?)?.toDouble(),
+      fatPerServing: (json['fatPerServing'] as num?)?.toDouble(),
+      nutritionCoverage: json['nutritionCoverage']?.toString(),
+      healthFitBadge: json['healthFitBadge']?.toString(),
+      healthReasons: strList(json['healthReasons']),
+      containsDislike: json['containsDislike'] == true,
     );
   }
 }

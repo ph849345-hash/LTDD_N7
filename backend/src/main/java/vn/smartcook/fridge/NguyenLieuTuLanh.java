@@ -40,6 +40,36 @@ public class NguyenLieuTuLanh {
     @Column(name = "anh_url", length = 500)
     private String imageUrl;
 
+    @Column(name = "thuc_pham_id")
+    private UUID foodId;
+
+    @Column(name = "khoi_luong_g", precision = 8, scale = 2)
+    private BigDecimal weightGrams;
+
+    @Column(name = "trang_thai_che_bien", nullable = false, length = 20)
+    private String cookingState = "song";
+
+    @Column(name = "calo_100g", precision = 8, scale = 2)
+    private BigDecimal caloriesPer100g;
+
+    @Column(name = "protein_100g", precision = 8, scale = 2)
+    private BigDecimal proteinPer100g;
+
+    @Column(name = "carb_100g", precision = 8, scale = 2)
+    private BigDecimal carbPer100g;
+
+    @Column(name = "chat_beo_100g", precision = 8, scale = 2)
+    private BigDecimal fatPer100g;
+
+    @Column(name = "chat_xo_100g", precision = 8, scale = 2)
+    private BigDecimal fiberPer100g;
+
+    @Column(name = "duong_100g", precision = 8, scale = 2)
+    private BigDecimal sugarPer100g;
+
+    @Column(name = "natri_mg_100g", precision = 9, scale = 2)
+    private BigDecimal sodiumMgPer100g;
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
@@ -49,6 +79,7 @@ public class NguyenLieuTuLanh {
         if (createdAt == null) createdAt = LocalDateTime.now();
         if (purchasedDate == null) purchasedDate = LocalDate.now();
         if (category == null || category.isBlank()) category = "Thực phẩm";
+        if (cookingState == null || cookingState.isBlank()) cookingState = "song";
     }
 
     public UUID getId() { return id; }
@@ -69,5 +100,25 @@ public class NguyenLieuTuLanh {
     public void setExpiryDate(LocalDate expiryDate) { this.expiryDate = expiryDate; }
     public String getImageUrl() { return imageUrl; }
     public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+    public UUID getFoodId() { return foodId; }
+    public void setFoodId(UUID foodId) { this.foodId = foodId; }
+    public BigDecimal getWeightGrams() { return weightGrams; }
+    public void setWeightGrams(BigDecimal weightGrams) { this.weightGrams = weightGrams; }
+    public String getCookingState() { return cookingState; }
+    public void setCookingState(String cookingState) { this.cookingState = cookingState; }
+    public BigDecimal getCaloriesPer100g() { return caloriesPer100g; }
+    public void setCaloriesPer100g(BigDecimal caloriesPer100g) { this.caloriesPer100g = caloriesPer100g; }
+    public BigDecimal getProteinPer100g() { return proteinPer100g; }
+    public void setProteinPer100g(BigDecimal proteinPer100g) { this.proteinPer100g = proteinPer100g; }
+    public BigDecimal getCarbPer100g() { return carbPer100g; }
+    public void setCarbPer100g(BigDecimal carbPer100g) { this.carbPer100g = carbPer100g; }
+    public BigDecimal getFatPer100g() { return fatPer100g; }
+    public void setFatPer100g(BigDecimal fatPer100g) { this.fatPer100g = fatPer100g; }
+    public BigDecimal getFiberPer100g() { return fiberPer100g; }
+    public void setFiberPer100g(BigDecimal fiberPer100g) { this.fiberPer100g = fiberPer100g; }
+    public BigDecimal getSugarPer100g() { return sugarPer100g; }
+    public void setSugarPer100g(BigDecimal sugarPer100g) { this.sugarPer100g = sugarPer100g; }
+    public BigDecimal getSodiumMgPer100g() { return sodiumMgPer100g; }
+    public void setSodiumMgPer100g(BigDecimal sodiumMgPer100g) { this.sodiumMgPer100g = sodiumMgPer100g; }
     public LocalDateTime getCreatedAt() { return createdAt; }
 }

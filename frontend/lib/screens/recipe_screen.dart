@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../core/app_theme.dart';
 import '../core/dietary_matcher.dart';
 import '../models/app_models.dart';
+import '../models/nutrition_models.dart';
+import '../services/nutrition_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
@@ -674,6 +676,11 @@ class RecipeDetailScreen extends StatefulWidget {
 class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
   late int servings;
   final Set<String> _checkedIngredients = {};
+  final Map<int, double> _customAmounts = {};
+  final Map<int, String> _customCookingStates = {};
+  RecipeNutritionSummary? _nutritionSummary;
+  bool _loadingNutrition = false;
+  bool _showNutritionBreakdown = false;
   final TextEditingController _reviewCtrl = TextEditingController();
   int _selectedStars = 5;
   bool _loadingReviews = false;
@@ -687,6 +694,152 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
     _reviews = widget.state.cachedReviewsFor(widget.recipe.id);
     widget.state.addListener(_onStateChanged);
     _loadReviewsAndCollections();
+    _recomputeNutrition();
+  }
+
+  List<Map<String, dynamic>> _buildIngredientsNutritionPayload() {
+    final baseServings = widget.recipe.servings > 0 ? widget.recipe.servings : 1;
+    final out = <Map<String, dynamic>>[];
+    for (int i = 0; i < widget.recipe.ingredients.length; i++) {
+      final ing = widget.recipe.ingredients[i];
+      final scaledAmt = _customAmounts[i] ?? (ing.amount * servings / baseServings);
+      final state = _customCookingStates[i];
+      out.add({
+        'name': ing.name,
+        'quantity': double.parse(scaledAmt.toStringAsFixed(2)),
+        'unit': ing.unit,
+        if (state != null && state.isNotEmpty) 'cookingState': state,
+      });
+    }
+    return out;
+  }
+
+  Future<void> _recomputeNutrition() async {
+    if (!mounted) return;
+    setState(() => _loadingNutrition = true);
+    try {
+      final api = NutritionApi(widget.state.api);
+      final summary = await api.getRecipeNutrition(
+        recipeId: widget.recipe.id,
+        recipeName: widget.recipe.name,
+        servings: servings,
+        ingredientsPayload: _buildIngredientsNutritionPayload(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _nutritionSummary = summary;
+        _loadingNutrition = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      // Fallback tính cục bộ từ USDA nếu mất mạng tạm thời
+      final fallback = NutritionApi.calculateOfflineRecipeNutrition(
+        recipeId: widget.recipe.id,
+        recipeName: widget.recipe.name,
+        servings: servings,
+        ingredientsPayload: _buildIngredientsNutritionPayload(),
+      );
+      setState(() {
+        _nutritionSummary = fallback;
+        _loadingNutrition = false;
+      });
+    }
+  }
+
+  void _updateServings(int nextServings) {
+    if (nextServings < 1 || nextServings == servings) return;
+    setState(() {
+      servings = nextServings;
+      _customAmounts.clear();
+    });
+    _recomputeNutrition();
+  }
+
+  Future<void> _editIngredientQuantity(int index, RecipeIngredient ing) async {
+    final baseServings = widget.recipe.servings > 0 ? widget.recipe.servings : 1;
+    final currentAmt = _customAmounts[index] ?? (ing.amount * servings / baseServings);
+    final amtCtrl = TextEditingController(text: _amount(currentAmt));
+    String selectedState = _customCookingStates[index] ??
+        (_nutritionSummary != null && index < _nutritionSummary!.ingredients.length
+            ? _nutritionSummary!.ingredients[index].cookingState
+            : 'song');
+
+    final updated = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final c = ctx.scColors;
+        final t = ctx.scText;
+        return StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: Text('Điều chỉnh: ${ing.name}', style: t.h3),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SmartCookTextField(
+                  controller: amtCtrl,
+                  label: 'Định lượng (${ing.unit})',
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+                const SizedBox(height: 12),
+                Text('Trạng thái dữ liệu dinh dưỡng', style: t.label),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: Text(
+                        'Nguyên liệu sống',
+                        style: t.caption.copyWith(
+                          color: selectedState == 'song' ? c.buttonPrimaryFg : c.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      selected: selectedState == 'song',
+                      selectedColor: c.primary,
+                      checkmarkColor: c.buttonPrimaryFg,
+                      onSelected: (_) => setDlg(() => selectedState = 'song'),
+                    ),
+                    ChoiceChip(
+                      label: Text(
+                        'Đã chế biến',
+                        style: t.caption.copyWith(
+                          color: selectedState == 'chin' ? c.buttonPrimaryFg : c.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      selected: selectedState == 'chin',
+                      selectedColor: c.primary,
+                      checkmarkColor: c.buttonPrimaryFg,
+                      onSelected: (_) => setDlg(() => selectedState = 'chin'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+              TextButton(
+                onPressed: () {
+                  final parsed = double.tryParse(amtCtrl.text.replaceAll(',', '.').trim());
+                  if (parsed != null && parsed > 0) {
+                    _customAmounts[index] = parsed;
+                    _customCookingStates[index] = selectedState;
+                    Navigator.pop(ctx, true);
+                  }
+                },
+                child: Text('Cập nhật', style: t.label.copyWith(color: c.primary)),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    amtCtrl.dispose();
+    if (updated == true && mounted) {
+      setState(() {});
+      _recomputeNutrition();
+    }
   }
 
   @override
@@ -1085,9 +1238,16 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                                 'Mặc định: ${recipe.servings} người',
                                 style: t.caption,
                               ),
-                              if (servings != recipe.servings)
+                              if (servings != recipe.servings || _customAmounts.isNotEmpty)
                                 GestureDetector(
-                                  onTap: () => setState(() => servings = recipe.servings),
+                                  onTap: () {
+                                    setState(() {
+                                      servings = recipe.servings;
+                                      _customAmounts.clear();
+                                      _customCookingStates.clear();
+                                    });
+                                    _recomputeNutrition();
+                                  },
                                   child: Text(
                                     'Đặt lại',
                                     style: t.caption.copyWith(
@@ -1109,15 +1269,15 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                       child: Row(
                         children: [
                           IconButton(
-                            onPressed: servings > 1 ? () => setState(() => servings--) : null,
+                            onPressed: servings > 1 ? () => _updateServings(servings - 1) : null,
                             icon: SmartCookSvgIcon('minus', size: 15, color: c.primary),
                           ),
                           Text(
                             '$servings người',
-                            style: t.label.copyWith(color: c.primaryDeep),
+                            style: t.label.copyWith(color: c.isDark ? c.primary : c.primaryDeep),
                           ),
                           IconButton(
-                            onPressed: () => setState(() => servings++),
+                            onPressed: () => _updateServings(servings + 1),
                             icon: SmartCookSvgIcon('plus', size: 15, color: c.primary),
                           ),
                         ],
@@ -1134,8 +1294,9 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                       ChoiceChip(
                         label: Text('Gia đình ($familyMemberCount người)'),
                         selected: servings == familyMemberCount,
-                        onSelected: (_) => setState(() => servings = familyMemberCount),
+                        onSelected: (_) => _updateServings(familyMemberCount),
                         selectedColor: c.primary,
+                        checkmarkColor: c.buttonPrimaryFg,
                         backgroundColor: c.surface,
                         side: BorderSide(
                           color: servings == familyMemberCount ? c.primary : c.primary.withValues(alpha: 0.45),
@@ -1150,12 +1311,13 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                       return ChoiceChip(
                         label: Text('$preset người'),
                         selected: active,
-                        onSelected: (_) => setState(() => servings = preset),
+                        onSelected: (_) => _updateServings(preset),
                         selectedColor: c.primarySoft,
+                        checkmarkColor: c.primary,
                         backgroundColor: c.surface,
                         side: BorderSide(color: active ? c.primary : c.divider),
                         labelStyle: t.caption.copyWith(
-                          color: active ? c.primary : c.textSecondary,
+                          color: active ? c.primary : c.textPrimary,
                           fontWeight: FontWeight.w600,
                         ),
                       );
@@ -1164,12 +1326,14 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Tích chọn những nguyên liệu bạn đã có sẵn trong bếp:',
+                  'Tích chọn nguyên liệu đã có sẵn hoặc nhấn biểu tượng bút để điều chỉnh định lượng & sống/chín:',
                   style: t.caption,
                 ),
                 const SizedBox(height: 10),
-                ...recipe.ingredients.map((ing) {
+                ...List.generate(recipe.ingredients.length, (idx) {
+                  final ing = recipe.ingredients[idx];
                   final isChecked = _checkedIngredients.contains(ing.name);
+                  final effectiveAmount = _customAmounts[idx] ?? (ing.amount * servings / recipe.servings);
                   return InkWell(
                     onTap: () {
                       setState(() {
@@ -1222,9 +1386,18 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                             ),
                           ),
                           Text(
-                            '${_amount(ing.amount * servings / recipe.servings)} ${ing.unit}',
+                            '${_amount(effectiveAmount)} ${ing.unit}',
                             style: t.label.copyWith(
                               color: isChecked ? c.textSecondary : c.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => _editIngredientQuantity(idx, ing),
+                            child: Padding(
+                              padding: const EdgeInsets.all(5),
+                              child: SmartCookSvgIcon('edit', size: 14, color: c.textSecondary),
                             ),
                           ),
                         ],
@@ -1232,6 +1405,176 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                     ),
                   );
                 }),
+                const SizedBox(height: 12),
+                // Thẻ Thông tin dinh dưỡng món ăn (tự động tính theo nguyên liệu, khẩu phần & sống/chín)
+                SmartCookCard(
+                  padding: const EdgeInsets.all(14),
+                  borderRadius: SmartCookRadius.lg,
+                  borderColor: c.primary.withValues(alpha: 0.35),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          SmartCookSvgIcon('heart-pulse', size: 18, color: c.primary),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text('Thông tin dinh dưỡng món ăn', style: t.label.copyWith(fontSize: 14)),
+                          ),
+                          if (_loadingNutrition)
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: c.primary),
+                            )
+                          else if (_nutritionSummary != null)
+                            ScTag(
+                              '${_nutritionSummary!.matchedIngredientCount}/${_nutritionSummary!.totalIngredientCount} NL USDA',
+                              color: c.primarySoft,
+                              textColor: c.isDark ? c.primary : c.primaryDeep,
+                            ),
+                        ],
+                      ),
+                      if (_nutritionSummary != null) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: c.primarySoft,
+                                  borderRadius: BorderRadius.circular(SmartCookRadius.md),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Mỗi khẩu phần (1 người)', style: t.caption),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${_nutritionSummary!.perServing.calories.round()} kcal',
+                                      style: t.h2.copyWith(color: c.isDark ? c.primary : c.primaryDeep),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: c.surfaceSecondary,
+                                  borderRadius: BorderRadius.circular(SmartCookRadius.md),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Tổng cả món ($servings người)', style: t.caption),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${_nutritionSummary!.total.calories.round()} kcal',
+                                      style: t.h2.copyWith(color: c.textPrimary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            ScTag('Protein: ${_nutritionSummary!.perServing.protein}g/phần', color: c.surfaceSecondary, textColor: c.textPrimary),
+                            ScTag('Carb: ${_nutritionSummary!.perServing.carb}g/phần', color: c.surfaceSecondary, textColor: c.textPrimary),
+                            ScTag('Béo: ${_nutritionSummary!.perServing.fat}g/phần', color: c.surfaceSecondary, textColor: c.textPrimary),
+                            ScTag('Xơ: ${_nutritionSummary!.perServing.fiber}g', color: c.surfaceSecondary, textColor: c.textSecondary),
+                            ScTag('Đường: ${_nutritionSummary!.perServing.sugar}g', color: c.surfaceSecondary, textColor: c.textSecondary),
+                            ScTag('Natri: ${_nutritionSummary!.perServing.sodiumMg.round()}mg', color: c.surfaceSecondary, textColor: c.textSecondary),
+                          ],
+                        ),
+                        if (_nutritionSummary!.missingIngredients.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Chưa có dữ liệu chuẩn cho: ${_nutritionSummary!.missingIngredients.join(", ")} (không tính ước đoán giả).',
+                            style: t.caption.copyWith(color: c.warning),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        InkWell(
+                          onTap: () => setState(() => _showNutritionBreakdown = !_showNutritionBreakdown),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    _showNutritionBreakdown
+                                        ? 'Ẩn chi tiết từng nguyên liệu'
+                                        : 'Xem chi tiết nguyên liệu (Sống / Chín)',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                SmartCookSvgIcon(
+                                  _showNutritionBreakdown ? 'chevron-up' : 'chevron-down',
+                                  size: 14,
+                                  color: c.primary,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (_showNutritionBreakdown) ...[
+                          const SizedBox(height: 6),
+                          ...List.generate(_nutritionSummary!.ingredients.length, (i) {
+                            final b = _nutritionSummary!.ingredients[i];
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '${b.ingredientName} (${b.weightGrams.round()}g)',
+                                      style: t.caption.copyWith(color: c.textPrimary),
+                                    ),
+                                  ),
+                                  GestureDetector(
+                                    onTap: () {
+                                      setState(() {
+                                        _customCookingStates[i] = b.cookingState == 'chin' ? 'song' : 'chin';
+                                      });
+                                      _recomputeNutrition();
+                                    },
+                                    child: ScTag(
+                                      b.cookingState == 'chin' ? 'Chín' : 'Sống',
+                                      color: c.primarySoft,
+                                      textColor: c.isDark ? c.primary : c.primaryDeep,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    b.hasNutritionData && b.total != null
+                                        ? '${b.total!.calories.round()} kcal'
+                                        : 'Chưa có DL',
+                                    style: t.caption.copyWith(
+                                      color: b.hasNutritionData ? c.primary : c.warning,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   onPressed: () async {
@@ -1350,6 +1693,8 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                         recipe: recipe,
                         state: widget.state,
                         servings: servings,
+                        customIngredientsPayload: _buildIngredientsNutritionPayload(),
+                        initialNutrition: _nutritionSummary,
                       ),
                     ),
                   ),

@@ -12,6 +12,8 @@ import '../widgets/sc_icon.dart';
 import '../widgets/smartcook_media_cache.dart';
 import 'community_hub_sheets.dart';
 import 'family_personalization_screen.dart';
+import 'food_diary_screen.dart';
+import 'health_profile_screen.dart';
 import 'notifications_screen.dart';
 import 'personal_data_screen.dart';
 import 'theme_settings_screen.dart';
@@ -178,6 +180,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () => Navigator.push(
               context,
               smartCookPageRoute(context, PersonalInfoEditScreen(state: state)),
+            ),
+          ),
+          _SettingsTile(
+            icon: 'heart-pulse',
+            title: 'Hồ sơ sức khỏe & BMI',
+            subtitle: 'Chỉ số BMI, biểu đồ cân nặng, mức vận động, chế độ ăn & dị ứng',
+            onTap: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, HealthProfileScreen(state: state)),
+            ),
+          ),
+          _SettingsTile(
+            icon: 'calendar',
+            title: 'Nhật ký dinh dưỡng',
+            subtitle: 'Theo dõi calo, protein, carb, chất béo đã nạp theo bữa & mục tiêu ngày',
+            onTap: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, FoodDiaryScreen(state: state)),
             ),
           ),
           _SettingsTile(

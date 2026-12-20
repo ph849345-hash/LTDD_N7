@@ -141,13 +141,47 @@ class AppTheme {
         ),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: c.surface,
+        backgroundColor: c.isDark ? c.surfaceSecondary : c.surface,
         selectedColor: c.primary,
-        side: BorderSide(color: c.divider),
+        disabledColor: c.surfaceSecondary.withValues(alpha: 0.45),
+        checkmarkColor: c.buttonPrimaryFg,
+        deleteIconColor: c.textPrimary,
+        side: WidgetStateBorderSide.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return BorderSide(color: c.divider.withValues(alpha: 0.45));
+          }
+          if (states.contains(WidgetState.selected)) {
+            return BorderSide(color: c.primary, width: 1.2);
+          }
+          return BorderSide(
+            color: c.isDark ? c.primary.withValues(alpha: 0.35) : c.divider,
+          );
+        }),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.pill),
         ),
-        labelStyle: t.caption,
+        labelStyle: WidgetStateTextStyle.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return t.caption.copyWith(
+              color: c.textSecondary.withValues(alpha: 0.48),
+              fontWeight: FontWeight.w500,
+            );
+          }
+          if (states.contains(WidgetState.selected)) {
+            return t.caption.copyWith(
+              color: c.buttonPrimaryFg,
+              fontWeight: FontWeight.w700,
+            );
+          }
+          return t.caption.copyWith(
+            color: c.textPrimary,
+            fontWeight: FontWeight.w600,
+          );
+        }),
+        secondaryLabelStyle: t.caption.copyWith(
+          color: c.buttonPrimaryFg,
+          fontWeight: FontWeight.w700,
+        ),
       ),
       iconTheme: IconThemeData(color: c.textPrimary),
       tooltipTheme: TooltipThemeData(

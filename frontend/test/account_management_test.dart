@@ -857,15 +857,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       // Scroll down to Đánh giá & nhận xét and submit a 5-star review
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, -1400));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, -800));
+      await tester.scrollUntilVisible(
+        find.text('Gửi đánh giá'),
+        400,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('Đánh giá & nhận xét'), findsOneWidget);
       await tester.enterText(find.byType(TextField).first, 'Món cá hồi rất thơm và vừa miệng!');
+      await tester.ensureVisible(find.text('Gửi đánh giá'));
+      await tester.pump();
       await tester.tap(find.text('Gửi đánh giá'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -1010,7 +1013,11 @@ void main() {
       await tester.pump();
       expect(find.text('800 g'), findsOneWidget);
 
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, -750));
+      await tester.scrollUntilVisible(
+        find.textContaining('70.000 đ'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pump();
       expect(find.textContaining('70.000 đ'), findsWidgets);
       expect(tester.takeException(), isNull);

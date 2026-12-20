@@ -4,10 +4,14 @@ import java.time.LocalDate;
 import java.util.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import vn.smartcook.nutrition.NutritionFoodService;
+import vn.smartcook.nutrition.NutritionWorkflowDtos.IngredientLookupInput;
+import vn.smartcook.nutrition.NutritionWorkflowDtos.IngredientNutritionBreakdown;
 
 @RestController
 @RequestMapping("/api/ai")
@@ -17,10 +21,21 @@ public class AiController {
 
     private final AiProperties properties;
     private final GeminiVisionService geminiVisionService;
+    private final NutritionFoodService nutritionFoodService;
 
     public AiController(AiProperties properties, GeminiVisionService geminiVisionService) {
+        this(properties, geminiVisionService, null);
+    }
+
+    @Autowired
+    public AiController(
+            AiProperties properties,
+            GeminiVisionService geminiVisionService,
+            NutritionFoodService nutritionFoodService
+    ) {
         this.properties = properties;
         this.geminiVisionService = geminiVisionService;
+        this.nutritionFoodService = nutritionFoodService;
     }
 
     public record ChatRequest(String message, Map<String, Object> context) {
@@ -68,13 +83,15 @@ public class AiController {
             String message = suggestedItems.isEmpty()
                     ? "AI không thấy nguyên liệu thực phẩm nào rõ ràng trong ảnh. Hãy thử chụp gần và đủ sáng hơn."
                     : "AI đã nhận diện " + suggestedItems.size()
-                            + " nguyên liệu từ hình ảnh. Hãy kiểm tra và xác nhận trước khi lưu vào tủ lạnh.";
+                            + " nguyên liệu/gia vị và tra cứu dinh dưỡng chuẩn trên 100g. Hãy nhập khối lượng thực tế và xác nhận trước khi lưu vào tủ lạnh.";
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("status", "SUCCESS");
             response.put("provider", "Google Gemini (" + outcome.modelUsed() + ")");
             response.put("detectedCount", suggestedItems.size());
             response.put("suggestedItems", suggestedItems);
+            response.put("weightNotice",
+                    "AI chỉ nhận diện nguyên liệu từ ảnh, không thể đo chính xác khối lượng thực tế. Vui lòng nhập gram thực tế để tính đúng calo.");
             response.put("message", message);
 
             return ResponseEntity.ok(response);
@@ -124,6 +141,33 @@ public class AiController {
         m.put("unit", unit);
         m.put("category", category);
         m.put("expiryDate", expiry.toString());
+
+        if (nutritionFoodService != null) {
+            String preferredState = "Thức ăn thừa".equalsIgnoreCase(category) ? "chin" : null;
+            IngredientNutritionBreakdown breakdown = nutritionFoodService.evaluateIngredient(
+                    new IngredientLookupInput(name, quantity, unit, null, preferredState, null));
+            m.put("foodId", breakdown.foodId() != null ? breakdown.foodId().toString() : null);
+            m.put("matchedFoodName", breakdown.matchedFoodName());
+            m.put("cookingState", breakdown.cookingState());
+            m.put("cookingStateLabel", breakdown.cookingStateLabel());
+            m.put("hasNutritionData", breakdown.hasNutritionData());
+            m.put("weightGrams", breakdown.weightGrams());
+            m.put("weightEstimated", true);
+            m.put("dataSource", breakdown.dataSource());
+            m.put("nutritionNotice", breakdown.notice());
+            if (breakdown.hasNutritionData() && breakdown.per100g() != null) {
+                m.put("caloriesPer100g", breakdown.per100g().calories());
+                m.put("proteinPer100g", breakdown.per100g().protein());
+                m.put("carbPer100g", breakdown.per100g().carb());
+                m.put("fatPer100g", breakdown.per100g().fat());
+                m.put("fiberPer100g", breakdown.per100g().fiber());
+                m.put("sugarPer100g", breakdown.per100g().sugar());
+                m.put("sodiumMgPer100g", breakdown.per100g().sodiumMg());
+            }
+            if (breakdown.hasNutritionData() && breakdown.total() != null) {
+                m.put("totalCalories", breakdown.total().calories());
+            }
+        }
         return m;
     }
 }

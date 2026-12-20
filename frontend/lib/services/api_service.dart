@@ -452,10 +452,15 @@ class ApiService {
   }
 
   // Fridge
-  Future<List<dynamic>> getFridgeItems() async {
+  Future<Map<String, dynamic>> getFridgeItemsResponse() async {
     final response = await _client.get(Uri.parse('$baseUrl/api/fridge/items'), headers: _headers).timeout(const Duration(seconds: 15));
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được tủ lạnh.');
+    return body;
+  }
+
+  Future<List<dynamic>> getFridgeItems() async {
+    final body = await getFridgeItemsResponse();
     return (body['items'] as List<dynamic>? ?? []);
   }
 

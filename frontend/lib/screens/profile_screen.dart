@@ -7,6 +7,7 @@ import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/sc_icon.dart';
 import 'create_recipe_sheet.dart';
+import 'health_profile_screen.dart';
 import 'settings_screen.dart';
 import 'story_screens.dart';
 import 'user_discovery_screen.dart';
@@ -349,6 +350,10 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 },
                 onLoadMorePosts: _loadMoreOwnPosts,
                 onEditProfileTap: _navigateToEditProfile,
+                onHealthProfileTap: () => Navigator.push(
+                  context,
+                  smartCookPageRoute(context, HealthProfileScreen(state: widget.state)),
+                ).then((_) => _loadOwnData()),
                 onAddStoryTap: _openCreateStory,
                 onAddRecipeTap: _openCreateRecipe,
                 onDeleteRecipeTap: _deleteRecipe,

@@ -6,23 +6,30 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
+import '../models/nutrition_models.dart';
+import '../services/nutrition_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/sc_icon.dart';
 import 'community_screen.dart';
+import 'food_diary_screen.dart';
 
-/// Chế độ hướng dẫn nấu ăn toàn màn hình với ảnh từng bước, bộ đếm thời gian
-/// và tự động trừ nguyên liệu đã dùng khỏi Tủ lạnh sau khi nấu xong.
+/// Chế độ hướng dẫn nấu ăn toàn màn hình với ảnh từng bước, bộ đếm thời gian,
+/// tổng dinh dưỡng món ăn, tự động trừ nguyên liệu tủ lạnh & lưu Nhật ký dinh dưỡng chống trùng lặp.
 class StepCookingScreen extends StatefulWidget {
   const StepCookingScreen({
     super.key,
     required this.recipe,
     this.state,
     this.servings,
+    this.customIngredientsPayload,
+    this.initialNutrition,
   });
   final Recipe recipe;
   final AppState? state;
   final int? servings;
+  final List<Map<String, dynamic>>? customIngredientsPayload;
+  final RecipeNutritionSummary? initialNutrition;
 
   @override
   State<StepCookingScreen> createState() => _StepCookingScreenState();
@@ -35,6 +42,10 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   bool _isRunning = false;
   final Set<int> _completedSteps = {};
   bool _isFullScreen = false;
+  late final String _cookingSessionId;
+  bool _alreadyDeductedFridge = false;
+  bool _alreadySavedDiary = false;
+  RecipeNutritionSummary? _nutritionSummary;
 
   static final RegExp _durationRegex = RegExp(
     r'(\d+)\s*(?:-\s*\d+\s*)?(phút|tiếng|giờ)',
@@ -44,7 +55,54 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   @override
   void initState() {
     super.initState();
+    _cookingSessionId = 'cook-${widget.recipe.id}-${DateTime.now().microsecondsSinceEpoch}';
+    _nutritionSummary = widget.initialNutrition;
     _resetTimerForStep(notify: false);
+    _prefetchNutrition();
+  }
+
+  List<Map<String, dynamic>> _effectiveIngredientsPayload() {
+    if (widget.customIngredientsPayload != null && widget.customIngredientsPayload!.isNotEmpty) {
+      return widget.customIngredientsPayload!;
+    }
+    final cookedServings = (widget.servings != null && widget.servings! > 0)
+        ? widget.servings!
+        : (widget.recipe.servings > 0 ? widget.recipe.servings : 1);
+    final baseServings = widget.recipe.servings > 0 ? widget.recipe.servings : 1;
+    return widget.recipe.ingredients
+        .map((ing) => {
+              'name': ing.name,
+              'quantity': double.parse((ing.amount * cookedServings / baseServings).toStringAsFixed(2)),
+              'unit': ing.unit,
+            })
+        .toList();
+  }
+
+  Future<void> _prefetchNutrition() async {
+    if (_nutritionSummary != null) return;
+    final cookedServings = (widget.servings != null && widget.servings! > 0)
+        ? widget.servings!
+        : (widget.recipe.servings > 0 ? widget.recipe.servings : 1);
+    final payload = _effectiveIngredientsPayload();
+    if (widget.state != null) {
+      try {
+        final summary = await NutritionApi(widget.state!.api).getRecipeNutrition(
+          recipeId: widget.recipe.id,
+          recipeName: widget.recipe.name,
+          servings: cookedServings,
+          ingredientsPayload: payload,
+        );
+        if (mounted) setState(() => _nutritionSummary = summary);
+        return;
+      } catch (_) {}
+    }
+    final local = NutritionApi.calculateOfflineRecipeNutrition(
+      recipeId: widget.recipe.id,
+      recipeName: widget.recipe.name,
+      servings: cookedServings,
+      ingredientsPayload: payload,
+    );
+    if (mounted) setState(() => _nutritionSummary = local);
   }
 
   @override
@@ -409,128 +467,99 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
     }
   }
 
+  String _defaultMealTypeForNow() {
+    final h = DateTime.now().hour;
+    if (h < 10) return 'sang';
+    if (h < 14) return 'trua';
+    if (h < 21) return 'toi';
+    return 'phu';
+  }
+
   void _showCompletionDialog() {
-    final c = context.scColors;
-    final t = context.scText;
-    bool deductFromFridge = widget.state != null;
-    bool busy = false;
-
-    Future<void> finishCooking(
-      BuildContext dialogCtx,
-      void Function(void Function()) setDialog, {
-      required bool openShareSheet,
-    }) async {
-      String? msg;
-      if (deductFromFridge && widget.state != null) {
-        setDialog(() => busy = true);
-        try {
-          msg = await widget.state!.consumeAfterCooking(
-            widget.recipe,
-            servings: widget.servings,
-          );
-        } catch (e) {
-          msg = e.toString().replaceFirst('Exception: ', '');
-        }
-      }
-      if (dialogCtx.mounted) Navigator.pop(dialogCtx);
-      if (!mounted) return;
-
-      if (openShareSheet && widget.state != null) {
-        if (msg != null && msg.isNotEmpty) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-        }
-        final shared = await showModalBottomSheet<String>(
-          context: context,
-          isScrollControlled: true,
-          useSafeArea: true,
-          enableDrag: true,
-          backgroundColor: Colors.transparent,
-          builder: (_) => CreateCommunityPostSheet(
-            state: widget.state!,
-            preselectedDish: widget.recipe.name,
-            initialText:
-                'Mình vừa nấu xong món ${widget.recipe.name} cùng SmartCook! Thành phẩm nóng hổi thơm ngon lắm nha.',
-          ),
+    final cookedServings = (widget.servings != null && widget.servings! > 0)
+        ? widget.servings!
+        : (widget.recipe.servings > 0 ? widget.recipe.servings : 1);
+    final summary = _nutritionSummary ??
+        NutritionApi.calculateOfflineRecipeNutrition(
+          recipeId: widget.recipe.id,
+          recipeName: widget.recipe.name,
+          servings: cookedServings,
+          ingredientsPayload: _effectiveIngredientsPayload(),
         );
-        if (!mounted) return;
-        if (shared != null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                shared == 'story'
-                    ? 'Đã chia sẻ thành phẩm "${widget.recipe.name}" lên Tin (24h)!'
-                    : 'Đã đăng thành phẩm "${widget.recipe.name}" lên Cộng đồng!',
-              ),
-            ),
-          );
-        }
-        Navigator.pop(context);
-        return;
-      }
 
-      if (msg != null && msg.isNotEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-      }
-      Navigator.pop(context);
-    }
-
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: Row(
-            children: [
-              SmartCookSvgIcon('chef-hat', color: c.primary, size: 24),
-              const SizedBox(width: 10),
-              const Expanded(child: Text('Chúc mừng bạn!')),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Bạn đã hoàn thành món "${widget.recipe.name}". Hãy chụp ảnh thành phẩm và đăng khoe cùng cộng đồng SmartCook nhé!',
-                style: t.bodyMedium,
+      builder: (_) => _StepCompletionDialog(
+        recipe: widget.recipe,
+        state: widget.state,
+        cookedServings: cookedServings,
+        summary: summary,
+        cookingSessionId: _cookingSessionId,
+        alreadyDeductedFridge: _alreadyDeductedFridge,
+        alreadySavedDiary: _alreadySavedDiary,
+        initialMealType: _defaultMealTypeForNow(),
+        effectiveIngredientsPayload: _effectiveIngredientsPayload(),
+        onFlagsUpdated: (deducted, savedDiary) {
+          if (deducted) _alreadyDeductedFridge = true;
+          if (savedDiary) _alreadySavedDiary = true;
+        },
+        onFinished: ({required bool openShareSheet, String? message, required bool savedDiaryNow}) async {
+          if (!mounted) return;
+          final state = widget.state;
+          if (openShareSheet && state != null) {
+            if (message != null && message.isNotEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+            }
+            final shared = await showModalBottomSheet<String>(
+              context: context,
+              isScrollControlled: true,
+              useSafeArea: true,
+              enableDrag: true,
+              backgroundColor: Colors.transparent,
+              builder: (_) => CreateCommunityPostSheet(
+                state: state,
+                preselectedDish: widget.recipe.name,
+                initialText:
+                    'Mình vừa nấu xong món ${widget.recipe.name} (~${summary.perServing.calories.round()} kcal/khẩu phần) cùng SmartCook! Thành phẩm nóng hổi thơm ngon lắm nha.',
               ),
-              if (widget.state != null) ...[
-                const SizedBox(height: 12),
-                Material(
-                  type: MaterialType.transparency,
-                  child: CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    activeColor: c.primary,
-                    value: deductFromFridge,
-                    onChanged: busy ? null : (v) => setDialog(() => deductFromFridge = v ?? true),
-                    title: Text('Tự động trừ nguyên liệu đã dùng khỏi Tủ lạnh', style: t.label),
-                    subtitle: Text(
-                      'Cập nhật số lượng và tự xóa nguyên liệu đã dùng hết.',
-                      style: t.caption,
-                    ),
+            );
+            if (!mounted) return;
+            if (shared != null) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    shared == 'story'
+                        ? 'Đã chia sẻ thành phẩm "${widget.recipe.name}" lên Tin (24h)!'
+                        : 'Đã đăng thành phẩm "${widget.recipe.name}" lên Cộng đồng!',
                   ),
                 ),
-                const SizedBox(height: 14),
-                SmartCookButton(
-                  label: busy ? 'Đang cập nhật...' : 'Chụp ảnh & Khoe thành phẩm',
-                  icon: 'camera',
-                  onPressed: busy ? null : () => finishCooking(ctx, setDialog, openShareSheet: true),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => finishCooking(ctx, setDialog, openShareSheet: false),
-              child: Text(
-                busy
-                    ? 'Đang cập nhật...'
-                    : (deductFromFridge ? 'Hoàn tất & Trừ tủ lạnh' : 'Hoàn tất'),
-                style: t.label.copyWith(color: c.primary),
+              );
+            }
+            Navigator.pop(context);
+            return;
+          }
+
+          if (message != null && message.isNotEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(message),
+                action: (savedDiaryNow && state != null)
+                    ? SnackBarAction(
+                        label: 'Xem Nhật ký',
+                        textColor: Colors.white,
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            smartCookPageRoute(context, FoodDiaryScreen(state: state)),
+                          );
+                        },
+                      )
+                    : null,
               ),
-            ),
-          ],
-        ),
+            );
+          }
+          Navigator.pop(context);
+        },
       ),
     );
   }
@@ -1284,6 +1313,358 @@ class _CookingStepIllustration extends StatelessWidget {
                       ],
                     ),
                   ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StepCompletionDialog extends StatefulWidget {
+  const _StepCompletionDialog({
+    required this.recipe,
+    required this.state,
+    required this.cookedServings,
+    required this.summary,
+    required this.cookingSessionId,
+    required this.alreadyDeductedFridge,
+    required this.alreadySavedDiary,
+    required this.initialMealType,
+    required this.effectiveIngredientsPayload,
+    required this.onFlagsUpdated,
+    required this.onFinished,
+  });
+
+  final Recipe recipe;
+  final AppState? state;
+  final int cookedServings;
+  final RecipeNutritionSummary summary;
+  final String cookingSessionId;
+  final bool alreadyDeductedFridge;
+  final bool alreadySavedDiary;
+  final String initialMealType;
+  final List<Map<String, dynamic>> effectiveIngredientsPayload;
+  final void Function(bool deducted, bool savedDiary) onFlagsUpdated;
+  final Future<void> Function({
+    required bool openShareSheet,
+    String? message,
+    required bool savedDiaryNow,
+  }) onFinished;
+
+  @override
+  State<_StepCompletionDialog> createState() => _StepCompletionDialogState();
+}
+
+class _StepCompletionDialogState extends State<_StepCompletionDialog> {
+  late bool _deductFromFridge;
+  late bool _saveToDiary;
+  late String _mealType;
+  double _eatenServings = 1.0;
+  late final TextEditingController _eatenCtrl;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _deductFromFridge = widget.state != null && !widget.alreadyDeductedFridge;
+    _saveToDiary = widget.state != null && !widget.alreadySavedDiary;
+    _mealType = widget.initialMealType;
+    _eatenCtrl = TextEditingController(text: '1');
+  }
+
+  @override
+  void dispose() {
+    _eatenCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit({required bool openShareSheet}) async {
+    if (_busy) return;
+    String? msg;
+    bool savedDiaryNow = false;
+    final state = widget.state;
+    final needDeduct = _deductFromFridge && !widget.alreadyDeductedFridge;
+    final needDiary = _saveToDiary && !widget.alreadySavedDiary;
+
+    if (state != null && (needDeduct || needDiary)) {
+      setState(() => _busy = true);
+      try {
+        final nutritionApi = NutritionApi(state.api);
+        final outcome = await nutritionApi.completeCooking(
+          cookingSessionId: widget.cookingSessionId,
+          recipeId: widget.recipe.id,
+          recipeName: widget.recipe.name,
+          cookedServings: widget.cookedServings,
+          eatenServings: _eatenServings > 0 ? _eatenServings : 1.0,
+          mealType: _mealType,
+          deductFridge: needDeduct,
+          saveToDiary: needDiary,
+          customIngredients: widget.effectiveIngredientsPayload,
+          offlineDeductCallback: () async {
+            await state.consumeAfterCooking(widget.recipe, servings: widget.cookedServings);
+          },
+        );
+        if (outcome.rawFridgeItems != null) {
+          state.syncFridgeFromRawJson(outcome.rawFridgeItems!);
+        }
+        final didDeduct = outcome.result.fridgeDeducted || outcome.result.alreadyDeducted;
+        final didDiary = outcome.result.diarySaved || outcome.result.alreadySavedToDiary;
+        widget.onFlagsUpdated(didDeduct, didDiary);
+        savedDiaryNow = didDiary;
+        msg = outcome.result.message;
+      } catch (e) {
+        msg = e.toString().replaceFirst('Exception: ', '');
+      }
+    }
+
+    if (mounted) Navigator.pop(context);
+    await widget.onFinished(
+      openShareSheet: openShareSheet,
+      message: msg,
+      savedDiaryNow: savedDiaryNow,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    final t = context.scText;
+    final eaten = widget.summary.perServing.scale(_eatenServings > 0 ? _eatenServings : 1.0);
+    final eatenLabel = _eatenServings == _eatenServings.roundToDouble()
+        ? '${_eatenServings.toInt()}'
+        : _eatenServings.toStringAsFixed(1);
+
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      titlePadding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+      contentPadding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
+      actionsPadding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      title: Row(
+        children: [
+          SmartCookSvgIcon('chef-hat', color: c.primary, size: 22),
+          const SizedBox(width: 8),
+          const Expanded(child: Text('Hoàn thành món ăn')),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: c.primarySoft,
+                borderRadius: BorderRadius.circular(SmartCookRadius.md),
+                border: Border.all(color: c.primary.withValues(alpha: 0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Tổng món (${widget.cookedServings} phần): ${widget.summary.total.calories.round()} kcal',
+                    style: t.caption.copyWith(color: c.textSecondary),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Đã ăn ($eatenLabel phần): ${eaten.calories.round()} kcal',
+                    style: t.h3.copyWith(fontSize: 15.5, color: c.isDark ? c.primary : c.primaryDeep),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Đạm ${eaten.protein}g • Carb ${eaten.carb}g • Béo ${eaten.fat}g • Xơ ${eaten.fiber}g • Natri ${eaten.sodiumMg.round()}mg',
+                    style: t.caption.copyWith(fontSize: 11, color: c.textPrimary),
+                  ),
+                ],
+              ),
+            ),
+            if (widget.state != null) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(child: Text('Khẩu phần đã ăn:', style: t.label.copyWith(fontSize: 12.5))),
+                  SizedBox(
+                    width: 66,
+                    height: 32,
+                    child: TextField(
+                      controller: _eatenCtrl,
+                      enabled: !_busy,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      textAlign: TextAlign.center,
+                      style: t.caption.copyWith(color: c.textPrimary, fontWeight: FontWeight.w700),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onChanged: (raw) {
+                        final parsed = double.tryParse(raw.replaceAll(',', '.').trim());
+                        if (parsed != null && parsed > 0) {
+                          setState(() => _eatenServings = parsed);
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [0.5, 1.0, 1.5, 2.0].map((v) {
+                  final selected = (_eatenServings - v).abs() < 0.01;
+                  final lbl = v == v.roundToDouble() ? '${v.toInt()} phần' : '$v phần';
+                  return ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    label: Text(
+                      lbl,
+                      style: t.caption.copyWith(
+                        fontSize: 11.5,
+                        color: selected ? c.buttonPrimaryFg : c.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    selected: selected,
+                    selectedColor: c.primary,
+                    checkmarkColor: c.buttonPrimaryFg,
+                    onSelected: _busy
+                        ? null
+                        : (_) => setState(() {
+                              _eatenServings = v;
+                              _eatenCtrl.text = v == v.roundToDouble() ? '${v.toInt()}' : '$v';
+                            }),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('Bữa:', style: t.caption.copyWith(fontWeight: FontWeight.w700)),
+                  ...const [
+                    ('sang', 'Sáng'),
+                    ('trua', 'Trưa'),
+                    ('toi', 'Tối'),
+                    ('phu', 'Phụ'),
+                  ].map((pair) {
+                    final selected = _mealType == pair.$1;
+                    return ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      label: Text(
+                        pair.$2,
+                        style: t.caption.copyWith(
+                          fontSize: 11.5,
+                          color: selected ? c.buttonPrimaryFg : c.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      selected: selected,
+                      selectedColor: c.primary,
+                      checkmarkColor: c.buttonPrimaryFg,
+                      onSelected: _busy ? null : (_) => setState(() => _mealType = pair.$1),
+                    );
+                  }),
+                ],
+              ),
+              const SizedBox(height: 8),
+              _CompactCheckRow(
+                value: widget.alreadyDeductedFridge ? true : _deductFromFridge,
+                enabled: !_busy && !widget.alreadyDeductedFridge,
+                title: 'Tự động trừ nguyên liệu đã dùng khỏi Tủ lạnh',
+                subtitle: widget.alreadyDeductedFridge ? 'Đã trừ cho phiên nấu này' : null,
+                onChanged: (v) => setState(() => _deductFromFridge = v),
+              ),
+              const SizedBox(height: 4),
+              _CompactCheckRow(
+                value: widget.alreadySavedDiary ? true : _saveToDiary,
+                enabled: !_busy && !widget.alreadySavedDiary,
+                title: 'Lưu vào Nhật ký dinh dưỡng',
+                subtitle: widget.alreadySavedDiary
+                    ? 'Đã lưu cho phiên nấu này'
+                    : '${eaten.calories.round()} kcal • ${NutritionApi.mealLabelOf(_mealType)}',
+                onChanged: (v) => setState(() => _saveToDiary = v),
+              ),
+              const SizedBox(height: 10),
+              SmartCookButton(
+                label: _busy ? 'Đang cập nhật...' : 'Chụp ảnh & Khoe thành phẩm',
+                icon: 'camera',
+                height: 44,
+                onPressed: _busy ? null : () => _submit(openShareSheet: true),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => _submit(openShareSheet: false),
+          child: Text(
+            _busy
+                ? 'Đang cập nhật...'
+                : (_deductFromFridge && !widget.alreadyDeductedFridge
+                    ? 'Hoàn tất & Trừ tủ lạnh'
+                    : (_saveToDiary && !widget.alreadySavedDiary ? 'Hoàn tất & Lưu nhật ký' : 'Hoàn tất')),
+            style: t.label.copyWith(color: c.primary),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CompactCheckRow extends StatelessWidget {
+  const _CompactCheckRow({
+    required this.value,
+    required this.enabled,
+    required this.title,
+    this.subtitle,
+    required this.onChanged,
+  });
+
+  final bool value;
+  final bool enabled;
+  final String title;
+  final String? subtitle;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    final t = context.scText;
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: enabled ? () => onChanged(!value) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: Checkbox(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                activeColor: c.primary,
+                value: value,
+                onChanged: enabled ? (v) => onChanged(v ?? false) : null,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: t.label.copyWith(fontSize: 12.5)),
+                  if (subtitle != null)
+                    Text(subtitle!, style: t.caption.copyWith(fontSize: 11)),
                 ],
               ),
             ),

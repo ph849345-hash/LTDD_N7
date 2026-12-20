@@ -950,6 +950,21 @@ class SmartCookIngredientCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: t.caption.copyWith(fontSize: 11, color: c.textSecondary),
                 ),
+                if (item.hasNutritionData) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    '${item.totalCalories != null ? '${item.totalCalories!.round()} kcal' : '${item.caloriesPer100g!.round()} kcal/100g'}'
+                    '${item.weightGrams != null && item.weightGrams! > 0 ? ' • ${item.weightGrams!.round()}g' : ''}'
+                    ' (${item.caloriesPer100g!.round()} kcal/100g • ${item.cookingState == 'chin' ? 'Chín' : 'Sống'})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: t.caption.copyWith(
+                      fontSize: 11,
+                      color: c.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

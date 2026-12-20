@@ -37,6 +37,7 @@ public class TokenAuthFilter extends OncePerRequestFilter {
                 || path.startsWith("/api/notifications")
                 || path.startsWith("/api/preferences")
                 || path.startsWith("/api/personalization")
+                || path.startsWith("/api/nutrition")
                 || path.startsWith("/api/profile")
                 || (path.startsWith("/api/recipes")
                         && !request.getMethod().equalsIgnoreCase("GET")
