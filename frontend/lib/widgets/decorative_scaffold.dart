@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../core/app_theme.dart';
+import 'theme_motifs.dart';
 
 // ═══════════════════════════════════════════════════════════════════
 // DecorativeScaffold — Wrapper đặt họa tiết trang trí theo chủ đề
@@ -55,8 +56,41 @@ class DecorativeScaffold extends StatelessWidget {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Lớp 1: nền màu chủ đề
-          Positioned.fill(child: ColoredBox(color: palette.background)),
+          // Lớp 1: nền màu chủ đề pha nhẹ sắc thái để thẻ kính nổi khối có chiều sâu
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  stops: const [0.0, 0.48, 1.0],
+                  colors: [
+                    Color.lerp(
+                      palette.background,
+                      palette.primarySoft,
+                      palette.isVip
+                          ? (palette.isDark ? 0.46 : 0.65)
+                          : (palette.isDark ? 0.28 : 0.45),
+                    )!,
+                    Color.lerp(
+                      palette.background,
+                      palette.secondary,
+                      palette.isVip
+                          ? (palette.isDark ? 0.16 : 0.11)
+                          : 0.0,
+                    )!,
+                    Color.lerp(
+                      palette.background,
+                      palette.accent,
+                      palette.isVip
+                          ? (palette.isDark ? 0.20 : 0.18)
+                          : (palette.isDark ? 0.12 : 0.10),
+                    )!,
+                  ],
+                ),
+              ),
+            ),
+          ),
 
           // Lớp 2: họa tiết trang trí theo mùa (phía sau nội dung)
           if (showDecoration)
@@ -79,19 +113,18 @@ class DecorativeScaffold extends StatelessWidget {
     );
   }
 
-  /// Suy ngược Season từ màu primary của palette — không cần truyền
-  /// Season riêng để giữ API đơn giản.
+  static Map<int, SmartCookSeason>? _hexToSeasonCache;
+
+  /// Suy ngược Season từ màu primary của toàn bộ 36 chủ đề (Light & Dark).
   static SmartCookSeason _seasonFromPalette(SmartCookColors p) {
+    final map = _hexToSeasonCache ??= {
+      for (final s in SmartCookSeason.values) ...{
+        SmartCookColors.forSeason(s, Brightness.light).primary.toARGB32() & 0xFFFFFF: s,
+        SmartCookColors.forSeason(s, Brightness.dark).primary.toARGB32() & 0xFFFFFF: s,
+      },
+    };
     final hex = p.primary.toARGB32() & 0xFFFFFF;
-    // Classic: #1A6B42  Spring: #4ABFA0  Winter: #5C6B45
-    // Sakura: #B13D66   Summer: #20756D  Autumn: #B3682D
-    if (hex == 0xB13D66 || hex == 0xE193AE) return SmartCookSeason.sakura;
-    if (hex == 0xB3682D || hex == 0xD6AD84) return SmartCookSeason.autumn;
-    if (hex == 0x20756D || hex == 0x7EC4BA) return SmartCookSeason.summer;
-    if (hex == 0x4ABFA0 || hex == 0x7ED4B8) return SmartCookSeason.spring;
-    if (hex == 0x5C6B45 || hex == 0x9BAD7C) return SmartCookSeason.winter;
-    // classic (default + dark variant)
-    return SmartCookSeason.classic;
+    return map[hex] ?? SmartCookSeason.classic;
   }
 }
 
@@ -125,10 +158,26 @@ class _AnimatedThemeDecorationState extends State<AnimatedThemeDecoration>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 7),
-    )..repeat(reverse: true);
+    );
     _anim = Tween<double>(begin: 0.0, end: 1.0)
         .chain(CurveTween(curve: Curves.easeInOut))
         .animate(_controller);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncTicker(context.scMotion.enabled);
+  }
+
+  void _syncTicker(bool enabled) {
+    if (enabled) {
+      if (!_controller.isAnimating) {
+        _controller.repeat(reverse: true);
+      }
+    } else if (_controller.isAnimating) {
+      _controller.stop();
+    }
   }
 
   @override
@@ -140,8 +189,9 @@ class _AnimatedThemeDecorationState extends State<AnimatedThemeDecoration>
   @override
   Widget build(BuildContext context) {
     final motion = context.scMotion;
+    _syncTicker(motion.enabled);
 
-    // Khi motion tắt, vẽ tĩnh — không chạy AnimatedBuilder
+    // Khi motion tắt, vẽ tĩnh & dừng ticker hoàn toàn để tiết kiệm pin / chống lag
     if (!motion.enabled) {
       return CustomPaint(
         painter: _FullScreenDecorationPainter(
@@ -198,6 +248,25 @@ class _FullScreenDecorationPainter extends CustomPainter {
         _paintAutumnHoney(canvas, size);
       case SmartCookSeason.winter:
         _paintMossMinimal(canvas, size);
+      case SmartCookSeason.harvestSeason:
+        _paintHarvestSeason(canvas, size);
+      case SmartCookSeason.countryItaly:
+        _paintCountryItaly(canvas, size);
+      case SmartCookSeason.festivalTet:
+        _paintFestivalTet(canvas, size);
+      case SmartCookSeason.countryFrance:
+      case SmartCookSeason.bts:
+      case SmartCookSeason.blackpink:
+      default:
+        ThemeMotifPainter.paintVipOrSpecial(
+          canvas,
+          size.width,
+          size.height,
+          motif: season.motifKind,
+          palette: palette,
+          phase: animValue,
+          ambientOnly: true,
+        );
     }
   }
 
@@ -216,69 +285,37 @@ class _FullScreenDecorationPainter extends CustomPainter {
   double _sway(double maxPx) =>
       math.sin(animValue * math.pi) * maxPx;
 
-  // ─── 1. Classic — Forest hills + sky + sun + ripples ────────────
+  // ─── 1. Classic — Subtle horizon sky & clean soft botanical wash ─
   void _paintClassicNature(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
     final c = palette;
 
-    // Mặt trời góc trên trái
-    final sunY = h * 0.08 + _sway(4);
-    canvas.drawCircle(
-      Offset(w * 0.12, sunY),
-      w * 0.09,
-      _fill(c.honey, palette.isDark ? 0.14 : 0.22),
-    );
-    // Vầng sáng mặt trời
-    canvas.drawCircle(
-      Offset(w * 0.12, sunY),
-      w * 0.14,
-      _fill(c.honey, 0.07),
+    // Ánh sáng dịu trên cao, không vẽ vòng tròn cứng hay đường sóng cắt ngang Header/SearchBar
+    final skyGlow = Rect.fromLTWH(0, 0, w, h * 0.36);
+    canvas.drawRect(
+      skyGlow,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            c.primarySoft.withValues(alpha: c.isDark ? 0.12 : 0.22),
+            Colors.transparent,
+          ],
+        ).createShader(skyGlow),
     );
 
-    // Mây bồng bềnh góc trên phải
-    final cloudX = w * 0.75 + _sway(6);
-    final cloudY = h * 0.07;
-    for (final d in [0.0, 0.08, 0.16, 0.24]) {
-      canvas.drawCircle(
-        Offset(cloudX + w * d, cloudY),
-        w * (0.055 - d * 0.004),
-        _fill(c.secondary, 0.11),
-      );
-    }
-
-    // Đồi/đường chân trời — làn sóng đồi
+    // Đường chân trời rất mềm ở phần đáy để nút Thực đơn nổi nhẹ
+    final dy = _sway(2);
     final hill1 = Path()
-      ..moveTo(0, h * 0.78)
-      ..quadraticBezierTo(w * 0.25, h * 0.60, w * 0.50, h * 0.72)
-      ..quadraticBezierTo(w * 0.75, h * 0.84, w, h * 0.70)
+      ..moveTo(0, h * 0.82 + dy)
+      ..quadraticBezierTo(w * 0.32, h * 0.72 + dy, w * 0.65, h * 0.80 + dy)
+      ..quadraticBezierTo(w * 0.86, h * 0.85 + dy, w, h * 0.78 + dy)
       ..lineTo(w, h)
       ..lineTo(0, h)
       ..close();
-    canvas.drawPath(hill1, _fill(c.primary, palette.isDark ? 0.09 : 0.11));
-
-    final hill2 = Path()
-      ..moveTo(0, h * 0.86)
-      ..quadraticBezierTo(w * 0.30, h * 0.74, w * 0.60, h * 0.84)
-      ..quadraticBezierTo(w * 0.80, h * 0.90, w, h * 0.82)
-      ..lineTo(w, h)
-      ..lineTo(0, h)
-      ..close();
-    canvas.drawPath(hill2, _fill(c.primary, palette.isDark ? 0.14 : 0.17));
-
-    // Gợn nước dưới cùng
-    for (int i = 0; i < 3; i++) {
-      final yOffset = _sway(3 - i.toDouble());
-      final ripple = Path()
-        ..moveTo(w * 0.1, h * (0.90 + i * 0.03) + yOffset)
-        ..quadraticBezierTo(
-          w * 0.4,
-          h * (0.87 + i * 0.03) + yOffset,
-          w * 0.7,
-          h * (0.90 + i * 0.03) + yOffset,
-        );
-      canvas.drawPath(ripple, _stroke(c.teal, 0.10, 1.4));
-    }
+    canvas.drawPath(hill1, _fill(c.primary, c.isDark ? 0.06 : 0.06));
   }
 
   // ─── 2. Sakura — Petals + branch silhouette ─────────────────────
@@ -607,6 +644,155 @@ class _FullScreenDecorationPainter extends CustomPainter {
     final ringPaint = _stroke(c.brown, 0.12, 1.2);
     canvas.drawCircle(Offset(w * 0.72, h * 0.68 + _sway(3)), w * 0.14, ringPaint);
     canvas.drawCircle(Offset(w * 0.72, h * 0.68 + _sway(3)), w * 0.22, ringPaint..color = c.brown.withValues(alpha: 0.06));
+  }
+
+  // ─── 7. Mùa Gặt Vàng — Ruộng bậc thang, bông lúa & ánh nắng ấm ─────────
+  void _paintHarvestSeason(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final c = palette;
+    final sway = _sway(7);
+
+    // Mặt trời ấm trên góc phải
+    canvas.drawCircle(
+      Offset(w * 0.85, h * 0.10 + sway * 0.3),
+      w * 0.26,
+      _fill(c.primary, 0.09),
+    );
+    canvas.drawCircle(
+      Offset(w * 0.85, h * 0.10 + sway * 0.3),
+      w * 0.16,
+      _fill(c.accent, 0.13),
+    );
+
+    // Sóng đồi lúa vàng phía dưới
+    final hill1 = Path()
+      ..moveTo(0, h * 0.84)
+      ..quadraticBezierTo(w * 0.32, h * 0.77 + sway * 0.35, w * 0.65, h * 0.83)
+      ..quadraticBezierTo(w * 0.85, h * 0.87, w, h * 0.80)
+      ..lineTo(w, h)
+      ..lineTo(0, h)
+      ..close();
+    canvas.drawPath(hill1, _fill(c.primary, 0.10));
+
+    final hill2 = Path()
+      ..moveTo(0, h * 0.90)
+      ..quadraticBezierTo(w * 0.42, h * 0.94 - sway * 0.3, w, h * 0.87)
+      ..lineTo(w, h)
+      ..lineTo(0, h)
+      ..close();
+    canvas.drawPath(hill2, _fill(c.secondary, 0.11));
+
+    // Hạt lúa & bông lúa đung đưa nhẹ
+    final stalkPaint = _stroke(c.primaryDeep, 0.22, 1.5);
+    for (int i = 0; i < 4; i++) {
+      final bx = w * (0.12 + i * 0.24);
+      final by = h * 0.94;
+      final tipX = bx + sway * (0.8 + i * 0.15) + 12;
+      final tipY = by - 54 - (i % 2) * 14;
+      canvas.drawLine(Offset(bx, by), Offset(tipX, tipY), stalkPaint);
+      for (int k = 0; k < 4; k++) {
+        final t = 0.4 + k * 0.16;
+        final gx = bx + (tipX - bx) * t;
+        final gy = by + (tipY - by) * t;
+        canvas.drawOval(
+          Rect.fromCenter(center: Offset(gx - 3, gy), width: 4.5, height: 8),
+          _fill(c.accent, 0.26),
+        );
+        canvas.drawOval(
+          Rect.fromCenter(center: Offset(gx + 3, gy - 2), width: 4.5, height: 8),
+          _fill(c.primary, 0.22),
+        );
+      }
+    }
+  }
+
+  // ─── 8. Địa Trung Hải Ý — Sóng Amalfi, vòm gạch & chanh vàng ──────────
+  void _paintCountryItaly(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final c = palette;
+    final wave = _sway(8);
+
+    // Mặt trời chanh vàng Sorrento
+    canvas.drawCircle(
+      Offset(w * 0.16, h * 0.12 + wave * 0.35),
+      w * 0.19,
+      _fill(c.accent, 0.12),
+    );
+    canvas.drawCircle(
+      Offset(w * 0.16, h * 0.12 + wave * 0.35),
+      w * 0.11,
+      _fill(c.accent, 0.18),
+    );
+
+    // Vòm Địa Trung Hải góc phải trên
+    final archPaint = _stroke(c.primary, 0.16, 2.0);
+    canvas.drawCircle(Offset(w * 0.88, h * 0.16), w * 0.18, archPaint);
+    canvas.drawCircle(Offset(w * 0.88, h * 0.16), w * 0.25, archPaint..color = c.primary.withValues(alpha: 0.08));
+
+    // Hai lớp sóng biển Amalfi phía đáy
+    for (int layer = 0; layer < 2; layer++) {
+      final path = Path()..moveTo(0, h * (0.83 + layer * 0.06));
+      for (double x = 0; x <= w; x += w / 6) {
+        final y = h * (0.83 + layer * 0.06) +
+            math.sin((x / w) * math.pi * 3 + animValue * math.pi * 2 + layer) * 8;
+        path.lineTo(x, y);
+      }
+      path
+        ..lineTo(w, h)
+        ..lineTo(0, h)
+        ..close();
+      canvas.drawPath(path, _fill(layer == 0 ? c.primary : c.secondary, 0.09 + layer * 0.03));
+    }
+
+    // Chấm ô-liu & chanh lơ lửng
+    canvas.drawCircle(Offset(w * 0.78 + wave * 0.4, h * 0.48), 10, _fill(c.accent, 0.18));
+    canvas.drawCircle(Offset(w * 0.18 - wave * 0.4, h * 0.65), 8, _fill(c.secondary, 0.16));
+  }
+
+  // ─── 9. Lễ Hội Lồng Đèn — Đèn lồng Hội An đung đưa & hoa mai vàng ──────
+  void _paintFestivalTet(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final c = palette;
+    final sway = _sway(6);
+
+    // 3 chiếc đèn lồng treo góc trên phải & trái
+    final anchors = [
+      (x: w * 0.84, y: h * 0.11, scale: 1.0, phase: 0.8),
+      (x: w * 0.71, y: h * 0.08, scale: 0.75, phase: -0.6),
+      (x: w * 0.14, y: h * 0.10, scale: 0.82, phase: 0.5),
+    ];
+    for (final a in anchors) {
+      final lx = a.x + sway * a.phase;
+      final ly = a.y;
+      final lw = 26.0 * a.scale;
+      final lh = 34.0 * a.scale;
+      canvas.drawLine(Offset(a.x, 0), Offset(lx, ly - lh / 2), _stroke(c.accent, 0.28, 1.4));
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(lx, ly), width: lw * 1.4, height: lh * 1.25),
+        _fill(c.accent, 0.10),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(lx, ly), width: lw, height: lh),
+        _fill(c.primary, 0.22),
+      );
+      canvas.drawRect(
+        Rect.fromCenter(center: Offset(lx, ly - lh / 2), width: lw * 0.52, height: 4),
+        _fill(c.accent, 0.35),
+      );
+      canvas.drawLine(
+        Offset(lx, ly + lh / 2),
+        Offset(lx + sway * 0.25, ly + lh / 2 + 12 * a.scale),
+        _stroke(c.accent, 0.34, 1.6),
+      );
+    }
+
+    // Pháo hoa & chấm mai vàng phía dưới
+    canvas.drawCircle(Offset(w * 0.22, h * 0.82 - sway * 0.4), w * 0.20, _fill(c.primary, 0.07));
+    canvas.drawCircle(Offset(w * 0.78, h * 0.76 + sway * 0.4), 7, _fill(c.accent, 0.24));
+    canvas.drawCircle(Offset(w * 0.30, h * 0.44 + sway * 0.3), 5, _fill(c.accent, 0.20));
   }
 
   @override

@@ -36,6 +36,7 @@ public class LuuBaiViet {
 
     @Embeddable
     public static class BookmarkId implements Serializable {
+        private static final long serialVersionUID = 1L;
         @Column(name = "bai_viet_id", nullable = false)
         private UUID postId;
 

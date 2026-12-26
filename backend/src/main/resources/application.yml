@@ -51,6 +51,8 @@ smartcook:
     provider-url: ${AI_PROVIDER_URL:https://generativelanguage.googleapis.com/v1beta/interactions}
     api-key: ${AI_API_KEY:}
     model: ${AI_MODEL:gemini-3.5-flash-lite}
+    image-model: ${AI_IMAGE_MODEL:gemini-2.5-flash-image}
+    image-generation-enabled: ${AI_IMAGE_GEN_ENABLED:true}
   images:
     upload-dir: ${RECIPE_IMAGE_UPLOAD_DIR:uploads/recipes}
     serper-api-key: ${SERPER_API_KEY:}

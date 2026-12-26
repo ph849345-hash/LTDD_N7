@@ -6,6 +6,7 @@ import '../services/image_capture.dart';
 import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
 import '../widgets/smartcook_media_cache.dart';
 
@@ -97,42 +98,24 @@ class _StoryCreatorSheetState extends State<StoryCreatorSheet> {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final selectedColor = _bgOptions
         .firstWhere((e) => e.$1 == _selectedBgHex, orElse: () => _bgOptions.first)
         .$2;
 
-    return AnimatedPadding(
-      duration: context.scMotion.ms(140),
-      padding: EdgeInsets.only(bottom: bottomInset),
-      child: Container(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.90),
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return SmartCookGlassSheetContainer(
+      maxHeightFactor: 0.90,
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Center(
-                  child: Container(
-                    width: 38,
-                    height: 4,
-                    decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(2)),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Text('Thêm vào Tin (24 giờ)', style: t.h2),
-                    const Spacer(),
-                    IconButton(
-                      onPressed: _submitting ? null : () => Navigator.pop(context, false),
+                Text('Thêm vào Tin (24 giờ)', style: t.h2),
+                const Spacer(),
+                IconButton(
+                  onPressed: _submitting ? null : () => Navigator.pop(context, false),
                       icon: const SmartCookSvgIcon('close', size: 20),
                     ),
                   ],
@@ -295,11 +278,9 @@ class _StoryCreatorSheetState extends State<StoryCreatorSheet> {
                   loading: _submitting,
                   onPressed: _submitting ? null : _submit,
                 ),
-              ],
-            ),
+            ],
           ),
         ),
-      ),
     );
   }
 }
@@ -412,19 +393,18 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> {
 
   Future<void> _deleteCurrent() async {
     final current = _items[_index];
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Xóa Tin này?'),
-        content: const Text('Tin sẽ bị xóa khỏi trang cá nhân và cộng đồng ngay lập tức.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Xóa', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
+      icon: 'trash',
+      title: 'Xóa Tin này?',
+      content: const Text('Tin sẽ bị xóa khỏi trang cá nhân và cộng đồng ngay lập tức.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Xóa', style: TextStyle(color: context.scColors.error)),
+        ),
+      ],
     );
     if (ok != true || !mounted) return;
     await widget.state.deleteStory(current);

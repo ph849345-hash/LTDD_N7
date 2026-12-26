@@ -66,6 +66,27 @@ public class TaiKhoan {
     @Column(name = "trang_thai_hoat_dong", nullable = false)
     private boolean active = true;
 
+    @Column(name = "la_vip", nullable = false)
+    private boolean vip = false;
+
+    @Column(name = "vip_het_han_luc")
+    private LocalDateTime vipExpiresAt;
+
+    @Column(name = "vai_tro_cong_dong", nullable = false, length = 30)
+    private String communityRole = "MEMBER";
+
+    @Column(name = "chuyen_mon", length = 120)
+    private String specialty;
+
+    @Column(name = "huy_hieu", length = 80)
+    private String roleBadge;
+
+    @Column(name = "nhom_chuyen_mon", length = 40)
+    private String specialtyGroup;
+
+    @Column(name = "la_tai_khoan_mau", nullable = false)
+    private boolean isDemo = false;
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
@@ -112,5 +133,24 @@ public class TaiKhoan {
     public void setDiscoverable(boolean discoverable) { this.discoverable = discoverable; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
+    public boolean isVip() { return vip; }
+    public void setVip(boolean vip) { this.vip = vip; }
+    public LocalDateTime getVipExpiresAt() { return vipExpiresAt; }
+    public void setVipExpiresAt(LocalDateTime vipExpiresAt) { this.vipExpiresAt = vipExpiresAt; }
+    public boolean isVipActive() {
+        if (!vip) return false;
+        return vipExpiresAt == null || vipExpiresAt.isAfter(LocalDateTime.now());
+    }
+    public String getCommunityRole() { return communityRole; }
+    public void setCommunityRole(String communityRole) { this.communityRole = communityRole; }
+    public String getSpecialty() { return specialty; }
+    public void setSpecialty(String specialty) { this.specialty = specialty; }
+    public String getRoleBadge() { return roleBadge; }
+    public void setRoleBadge(String roleBadge) { this.roleBadge = roleBadge; }
+    public String getSpecialtyGroup() { return specialtyGroup; }
+    public void setSpecialtyGroup(String specialtyGroup) { this.specialtyGroup = specialtyGroup; }
+    public boolean isDemo() { return isDemo; }
+    public void setDemo(boolean demo) { isDemo = demo; }
     public LocalDateTime getCreatedAt() { return createdAt; }
+    public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 }

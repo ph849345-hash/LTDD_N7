@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.common.GeminiVisionService;
+import vn.smartcook.learning.LearningAndProgressionService;
 import vn.smartcook.nutrition.HoSoSucKhoe;
 import vn.smartcook.nutrition.HoSoSucKhoeRepository;
 import vn.smartcook.nutrition.NhatKyTruTuLanh;
@@ -30,9 +31,12 @@ import vn.smartcook.nutrition.RecipeNutritionService;
 import vn.smartcook.personalization.DietaryTagClassifier;
 import vn.smartcook.personalization.SoThichAnUong;
 import vn.smartcook.personalization.SoThichAnUongRepository;
+import vn.smartcook.personalization.ThanhVienGiaDinh;
+import vn.smartcook.personalization.ThanhVienGiaDinhRepository;
 import vn.smartcook.recipe.CongThuc;
 import vn.smartcook.recipe.CongThucRepository;
 import vn.smartcook.recipe.NguyenLieuCongThuc;
+import vn.smartcook.recipe.RecipeImageService;
 
 @RestController
 @RequestMapping("/api/fridge/items")
@@ -47,6 +51,24 @@ public class FridgeController {
     private final HoSoSucKhoeRepository healthProfileRepo;
     private final SoThichAnUongRepository foodPrefRepo;
     private final NhatKyTruTuLanhRepository deductionLogRepo;
+    private ThanhVienGiaDinhRepository familyMemberRepo;
+    private LearningAndProgressionService learningService;
+    private RecipeImageService recipeImageService;
+
+    @Autowired(required = false)
+    public void setFamilyMemberRepo(ThanhVienGiaDinhRepository familyMemberRepo) {
+        this.familyMemberRepo = familyMemberRepo;
+    }
+
+    @Autowired(required = false)
+    public void setLearningService(LearningAndProgressionService learningService) {
+        this.learningService = learningService;
+    }
+
+    @Autowired(required = false)
+    public void setRecipeImageService(RecipeImageService recipeImageService) {
+        this.recipeImageService = recipeImageService;
+    }
 
     public FridgeController(
             NguyenLieuRepository repository,
@@ -101,7 +123,29 @@ public class FridgeController {
     public Map<String, Object> list(HttpServletRequest request) {
         UUID accountId = accountId(request);
         PurgeOutcome outcome = purgeExpiredItems(accountId);
-        List<FridgeDto> dtos = outcome.activeItems().stream()
+        List<NguyenLieuTuLanh> activeItems = outcome.activeItems();
+        if (recipeImageService != null) {
+            int remoteBudget = 3;
+            for (NguyenLieuTuLanh item : activeItems) {
+                String currentUrl = item.getImageUrl();
+                boolean needsPhoto = currentUrl == null || currentUrl.isBlank()
+                        || (currentUrl.startsWith("/api/fridge/images/")
+                        && !recipeImageService.isLocalUploadAccessible(currentUrl));
+                if (!needsPhoto) continue;
+                String resolved = recipeImageService.resolveOrFetchIngredientPhoto(
+                        item.getName(), item.getCategory(), false);
+                if (resolved == null && remoteBudget > 0) {
+                    remoteBudget--;
+                    resolved = recipeImageService.resolveOrFetchIngredientPhoto(
+                            item.getName(), item.getCategory(), true);
+                }
+                if (resolved != null && !resolved.isBlank()) {
+                    item.setImageUrl(resolved);
+                    repository.save(item);
+                }
+            }
+        }
+        List<FridgeDto> dtos = activeItems.stream()
                 .map(FridgeDto::from)
                 .toList();
 
@@ -120,10 +164,22 @@ public class FridgeController {
                     "Nguyên liệu đã quá hạn sử dụng — hệ thống không lưu thực phẩm đã hết hạn vào tủ lạnh."
             );
         }
+        UUID uid = accountId(request);
         NguyenLieuTuLanh item = new NguyenLieuTuLanh();
-        item.setAccountId(accountId(request));
+        item.setAccountId(uid);
         apply(item, body, true);
-        return Map.of("item", FridgeDto.from(repository.save(item)));
+        if ((item.getImageUrl() == null || item.getImageUrl().isBlank()) && recipeImageService != null) {
+            String resolved = recipeImageService.resolveOrFetchIngredientPhoto(
+                    item.getName(), item.getCategory(), true);
+            if (resolved != null && !resolved.isBlank()) {
+                item.setImageUrl(resolved);
+            }
+        }
+        NguyenLieuTuLanh saved = repository.save(item);
+        if (learningService != null) {
+            learningService.recordIngredientCollected(uid);
+        }
+        return Map.of("item", FridgeDto.from(saved));
     }
 
     @PatchMapping("/{id}")
@@ -141,6 +197,13 @@ public class FridgeController {
         NguyenLieuTuLanh item = repository.findByIdAndAccountId(id, accountId(request))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nguyên liệu."));
         apply(item, body, false);
+        if ((item.getImageUrl() == null || item.getImageUrl().isBlank()) && recipeImageService != null) {
+            String resolved = recipeImageService.resolveOrFetchIngredientPhoto(
+                    item.getName(), item.getCategory(), true);
+            if (resolved != null && !resolved.isBlank()) {
+                item.setImageUrl(resolved);
+            }
+        }
         return Map.of("item", FridgeDto.from(repository.save(item)));
     }
 
@@ -274,7 +337,28 @@ public class FridgeController {
                 if (deletedIds.contains(item.getId())) continue;
                 if (!matchesIngredientName(item.getName(), used.name())) continue;
 
-                BigDecimal deductInItemUnit = convertToTargetUnit(remainingToDeduct, usedUnit, item.getUnit());
+                Optional<BigDecimal> directConv = tryConvertToTargetUnit(remainingToDeduct, usedUnit, item.getUnit());
+                BigDecimal deductInItemUnit = null;
+                boolean deductedByWeight = false;
+                if (directConv.isPresent()) {
+                    deductInItemUnit = directConv.get();
+                } else if (item.getWeightGrams() != null
+                        && item.getWeightGrams().compareTo(BigDecimal.ZERO) > 0
+                        && item.getQuantity() != null
+                        && item.getQuantity().compareTo(BigDecimal.ZERO) > 0) {
+                    Optional<BigDecimal> usedGrams = tryConvertToTargetUnit(remainingToDeduct, usedUnit, "g");
+                    if (usedGrams.isPresent()) {
+                        deductInItemUnit = usedGrams.get()
+                                .multiply(item.getQuantity())
+                                .divide(item.getWeightGrams(), 4, RoundingMode.HALF_UP);
+                        deductedByWeight = true;
+                    }
+                }
+                // Không bao giờ trừ sai đơn vị nếu không quy đổi được (tránh trừ 300 "hộp" hoặc 200 "quả")
+                if (deductInItemUnit == null || deductInItemUnit.compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
+                }
+
                 BigDecimal currentQty = item.getQuantity();
                 BigDecimal actualDeducted;
 
@@ -282,8 +366,15 @@ public class FridgeController {
                     actualDeducted = currentQty;
                     deletedIds.add(item.getId());
                     repository.delete(item);
-                    BigDecimal backConverted = convertToTargetUnit(actualDeducted, item.getUnit(), usedUnit);
-                    remainingToDeduct = remainingToDeduct.subtract(backConverted).max(BigDecimal.ZERO);
+                    if (deductedByWeight && item.getWeightGrams() != null) {
+                        BigDecimal usedG = tryConvertToTargetUnit(item.getWeightGrams(), "g", usedUnit)
+                                .orElse(remainingToDeduct);
+                        remainingToDeduct = remainingToDeduct.subtract(usedG).max(BigDecimal.ZERO);
+                    } else {
+                        BigDecimal backConverted = tryConvertToTargetUnit(actualDeducted, item.getUnit(), usedUnit)
+                                .orElse(remainingToDeduct);
+                        remainingToDeduct = remainingToDeduct.subtract(backConverted).max(BigDecimal.ZERO);
+                    }
                     deductedLog.add(Map.of(
                             "name", item.getName(),
                             "deducted", actualDeducted,
@@ -389,21 +480,38 @@ public class FridgeController {
         Set<String> allergies = new LinkedHashSet<>();
         Set<String> dislikes = new LinkedHashSet<>();
         Set<String> dietModes = new LinkedHashSet<>();
+        Set<String> requiredAudiences = new LinkedHashSet<>();
         if (healthProfile != null) {
             allergies.addAll(splitCsv(healthProfile.getAllergies()));
             dislikes.addAll(splitCsv(healthProfile.getDislikes()));
             dietModes.addAll(splitCsv(healthProfile.getDietModes()));
+            if (healthProfile.isPregnantOrMedicalCondition()) {
+                requiredAudiences.add(DietaryTagClassifier.AUDIENCE_PREGNANT);
+            }
         }
         if (foodPref != null) {
             allergies.addAll(splitCsv(foodPref.getAllergies()));
             dislikes.addAll(splitCsv(foodPref.getDislikes()));
             dietModes.addAll(splitCsv(foodPref.getDiets()));
         }
+        if (familyMemberRepo != null) {
+            for (ThanhVienGiaDinh tv : familyMemberRepo.findByAccountIdOrderByCreatedAtAsc(accountId)) {
+                allergies.addAll(splitCsv(tv.getAllergies()));
+                dislikes.addAll(splitCsv(tv.getDislikes()));
+                dietModes.addAll(splitCsv(tv.getDiets()));
+                String gt = DietaryTagClassifier.normalizeAudience(tv.getGroupType());
+                if (!gt.isEmpty() && !DietaryTagClassifier.AUDIENCE_ADULT.equals(gt)) {
+                    requiredAudiences.add(gt);
+                }
+            }
+        }
 
         boolean safeAdultGoal = healthProfile != null
                 && healthProfile.getAge() >= 18
                 && !healthProfile.isPregnantOrMedicalCondition();
-        String activeGoal = safeAdultGoal ? healthProfile.getWeightGoal() : null;
+        String activeGoal = (healthProfile != null && safeAdultGoal)
+                ? healthProfile.getWeightGoal()
+                : null;
 
         List<CongThuc> visibleRecipes = recipeRepository.findAll().stream()
                 .filter(r -> !"private".equalsIgnoreCase(r.getPrivacy())
@@ -414,15 +522,15 @@ public class FridgeController {
         List<Map<String, Object>> scored = new ArrayList<>();
 
         for (CongThuc recipe : visibleRecipes) {
-            // 1. Loại trừ tuyệt đối món chứa nguyên liệu dị ứng
+            // 1. Loại trừ tuyệt đối món chứa nguyên liệu dị ứng của người dùng hoặc thành viên gia đình
             if (!allergies.isEmpty() && !DietaryTagClassifier.findConflictingTerms(recipe, allergies).isEmpty()) {
                 excludedAllergyCount++;
                 continue;
             }
-            // Với phụ nữ mang thai / bệnh lý đặc biệt, tránh món sống/tái/cay nồng không an toàn
-            if (healthProfile != null && healthProfile.isPregnantOrMedicalCondition()) {
+            // Với phụ nữ mang thai / bệnh lý đặc biệt / trẻ em / người lớn tuổi trong gia đình
+            if (!requiredAudiences.isEmpty()) {
                 List<String> audiences = DietaryTagClassifier.computeSuitableAudiences(recipe);
-                if (!audiences.contains(DietaryTagClassifier.AUDIENCE_PREGNANT)) {
+                if (!audiences.containsAll(requiredAudiences)) {
                     continue;
                 }
             }
@@ -554,7 +662,7 @@ public class FridgeController {
 
         List<Map<String, Object>> leftoverIdeas = List.of();
         if (includeLeftoverAi && !usableItems.isEmpty()) {
-            leftoverIdeas = buildLeftoverIdeas(usableItems, expiringNames);
+            leftoverIdeas = buildLeftoverIdeas(usableItems, expiringNames, allergies, dislikes, requiredAudiences);
         }
 
         Map<String, Object> healthContext = new LinkedHashMap<>();
@@ -607,7 +715,34 @@ public class FridgeController {
             }
         }
 
-        List<Map<String, Object>> ideas = buildLeftoverIdeas(usableItems, expiringNames);
+        Set<String> allergies = new LinkedHashSet<>();
+        Set<String> dislikes = new LinkedHashSet<>();
+        Set<String> audiences = new LinkedHashSet<>();
+        if (healthProfileRepo != null) {
+            healthProfileRepo.findById(accountId).ifPresent(h -> {
+                allergies.addAll(splitCsv(h.getAllergies()));
+                dislikes.addAll(splitCsv(h.getDislikes()));
+                if (h.isPregnantOrMedicalCondition()) audiences.add("Phụ nữ mang thai");
+            });
+        }
+        if (foodPrefRepo != null) {
+            foodPrefRepo.findById(accountId).ifPresent(p -> {
+                allergies.addAll(splitCsv(p.getAllergies()));
+                dislikes.addAll(splitCsv(p.getDislikes()));
+            });
+        }
+        if (familyMemberRepo != null) {
+            for (ThanhVienGiaDinh tv : familyMemberRepo.findByAccountIdOrderByCreatedAtAsc(accountId)) {
+                allergies.addAll(splitCsv(tv.getAllergies()));
+                dislikes.addAll(splitCsv(tv.getDislikes()));
+                String gt = DietaryTagClassifier.normalizeAudience(tv.getGroupType());
+                if (DietaryTagClassifier.AUDIENCE_CHILDREN.equals(gt)) audiences.add("Trẻ em");
+                if (DietaryTagClassifier.AUDIENCE_ELDERLY.equals(gt)) audiences.add("Người lớn tuổi");
+                if (DietaryTagClassifier.AUDIENCE_PREGNANT.equals(gt)) audiences.add("Phụ nữ mang thai");
+            }
+        }
+
+        List<Map<String, Object>> ideas = buildLeftoverIdeas(usableItems, expiringNames, allergies, dislikes, audiences);
         return Map.of(
                 "ideas", ideas,
                 "expiringIngredients", new ArrayList<>(expiringNames),
@@ -617,9 +752,17 @@ public class FridgeController {
 
     private List<Map<String, Object>> buildLeftoverIdeas(
             List<NguyenLieuTuLanh> usableItems,
-            Set<String> expiringNames
+            Set<String> expiringNames,
+            Set<String> allergies,
+            Set<String> dislikes,
+            Set<String> audiences
     ) {
+        Set<String> safeExcluded = new LinkedHashSet<>();
+        safeExcluded.addAll(allergies);
+        safeExcluded.addAll(dislikes);
+
         List<String> availableLabels = usableItems.stream()
+                .filter(i -> safeExcluded.isEmpty() || safeExcluded.stream().noneMatch(ex -> matchesIngredientName(i.getName(), ex)))
                 .map(i -> {
                     String catTag = "Thức ăn thừa".equalsIgnoreCase(i.getCategory()) ? " - thức ăn thừa đã nấu" : "";
                     return i.getName() + " (" + i.getQuantity().stripTrailingZeros().toPlainString()
@@ -627,7 +770,11 @@ public class FridgeController {
                 })
                 .toList();
         List<GeminiVisionService.LeftoverDishIdea> aiIdeas =
-                geminiVisionService.suggestLeftoverDishes(availableLabels, new ArrayList<>(expiringNames));
+                geminiVisionService.suggestLeftoverDishes(
+                        availableLabels,
+                        new ArrayList<>(expiringNames),
+                        new ArrayList<>(safeExcluded),
+                        new ArrayList<>(audiences));
         if (!aiIdeas.isEmpty()) {
             return aiIdeas.stream().map(idea -> {
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -708,6 +855,9 @@ public class FridgeController {
         }
         if (body.imageUrl() != null) {
             String trimmedUrl = body.imageUrl().trim();
+            if (trimmedUrl.matches("^https?://[^/]+/api/fridge/images/.*$")) {
+                trimmedUrl = trimmedUrl.substring(trimmedUrl.indexOf("/api/fridge/images/"));
+            }
             item.setImageUrl(trimmedUrl.isEmpty() ? null : trimmedUrl);
         }
 
@@ -743,24 +893,40 @@ public class FridgeController {
                             body.foodId()
                     )
             );
-            if (item.getWeightGrams() == null && matched.weightGrams() > 0) {
-                item.setWeightGrams(BigDecimal.valueOf(matched.weightGrams()).setScale(2, RoundingMode.HALF_UP));
-            }
-            if (matched.hasNutritionData() && matched.per100g() != null) {
-                item.setFoodId(matched.foodId());
-                item.setCookingState(matched.cookingState());
-                item.setCaloriesPer100g(bd2(matched.per100g().calories()));
-                item.setProteinPer100g(bd2(matched.per100g().protein()));
-                item.setCarbPer100g(bd2(matched.per100g().carb()));
-                item.setFatPer100g(bd2(matched.per100g().fat()));
-                item.setFiberPer100g(bd2(matched.per100g().fiber()));
-                item.setSugarPer100g(bd2(matched.per100g().sugar()));
-                item.setSodiumMgPer100g(bd2(matched.per100g().sodiumMg()));
-            }
+            applyMatchedNutrition(item, matched);
         }
     }
 
-    private BigDecimal bd2(double v) {
+    public static void enrichItemNutrition(NguyenLieuTuLanh item, NutritionFoodService nutritionFoodService) {
+        if (item == null || nutritionFoodService == null) return;
+        double qty = item.getQuantity() != null ? item.getQuantity().doubleValue() : 1.0;
+        String state = (item.getCookingState() != null && !item.getCookingState().isBlank())
+                ? item.getCookingState()
+                : ("Thức ăn thừa".equalsIgnoreCase(item.getCategory()) ? "chin" : "song");
+        IngredientNutritionBreakdown matched = nutritionFoodService.evaluateIngredient(
+                new IngredientLookupInput(item.getName(), qty, item.getUnit(), null, state, item.getFoodId())
+        );
+        applyMatchedNutrition(item, matched);
+    }
+
+    private static void applyMatchedNutrition(NguyenLieuTuLanh item, IngredientNutritionBreakdown matched) {
+        if (item.getWeightGrams() == null && matched.weightGrams() > 0) {
+            item.setWeightGrams(BigDecimal.valueOf(matched.weightGrams()).setScale(2, RoundingMode.HALF_UP));
+        }
+        if (matched.hasNutritionData() && matched.per100g() != null) {
+            item.setFoodId(matched.foodId());
+            item.setCookingState(matched.cookingState());
+            item.setCaloriesPer100g(bd2Static(matched.per100g().calories()));
+            item.setProteinPer100g(bd2Static(matched.per100g().protein()));
+            item.setCarbPer100g(bd2Static(matched.per100g().carb()));
+            item.setFatPer100g(bd2Static(matched.per100g().fat()));
+            item.setFiberPer100g(bd2Static(matched.per100g().fiber()));
+            item.setSugarPer100g(bd2Static(matched.per100g().sugar()));
+            item.setSodiumMgPer100g(bd2Static(matched.per100g().sodiumMg()));
+        }
+    }
+
+    private static BigDecimal bd2Static(double v) {
         return BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP);
     }
 
@@ -808,43 +974,183 @@ public class FridgeController {
         return "Thực phẩm";
     }
 
-    static boolean matchesIngredientName(String fridgeName, String recipeIngredientName) {
-        String a = normalizeName(fridgeName);
-        String b = normalizeName(recipeIngredientName);
+    private static final List<Set<String>> INGREDIENT_SYNONYMS = List.of(
+            Set.of("hanh la", "hanh hoa"),
+            Set.of("thom", "dua", "khom"),
+            Set.of("ngo ri", "rau mui"),
+            Set.of("hat nem", "bot nem"),
+            Set.of("dau hu", "dau phu", "tao pho"),
+            Set.of("thit heo", "thit lon"),
+            Set.of("bap", "ngo"),
+            Set.of("nuoc tuong", "xi dau"),
+            Set.of("me", "vung"),
+            Set.of("lac", "dau phong")
+    );
+
+    private static final List<List<String>> DISTINCT_COMPOUND_PAIRS = List.of(
+            List.of("ca", "ca chua"),
+            List.of("ca", "ca rot"),
+            List.of("ca", "ca tim"),
+            List.of("ca", "ca phe"),
+            List.of("ca", "ca phao"),
+            List.of("bo", "bo dau phong"),
+            List.of("ot", "tuong ot"),
+            List.of("ca chua", "tuong ca"),
+            List.of("hanh la", "hanh tay"),
+            List.of("hanh la", "hanh tim"),
+            List.of("hanh tay", "hanh tim"),
+            List.of("nuoc mam", "mam tom"),
+            List.of("nuoc mam", "mam ruoc"),
+            List.of("tieu", "hu tieu")
+    );
+
+    private static final Set<String> DESCRIPTOR_TOKENS = Set.of(
+            "tuoi", "bam", "xay", "thai", "cat", "khuc", "sach", "ngon",
+            "nho", "lon", "vua", "chin", "song", "dong", "lanh", "khong", "xuong",
+            "da", "boc", "vo", "giong", "nhat", "loai"
+    );
+
+    public static boolean matchesIngredientName(String fridgeName, String recipeIngredientName) {
+        String a = cleanIngredientText(normalizeName(fridgeName));
+        String b = cleanIngredientText(normalizeName(recipeIngredientName));
         if (a.isEmpty() || b.isEmpty()) return false;
-        if (a.equals(b) || a.contains(b) || b.contains(a)) return true;
-        Set<String> tokensA = new HashSet<>(Arrays.asList(a.split("\\s+")));
-        Set<String> tokensB = new HashSet<>(Arrays.asList(b.split("\\s+")));
-        tokensA.removeIf(s -> s.length() < 2);
-        tokensB.removeIf(s -> s.length() < 2);
-        if (tokensA.isEmpty() || tokensB.isEmpty()) return false;
-        int overlap = 0;
-        for (String t : tokensA) {
-            if (tokensB.contains(t)) overlap++;
+        if (a.equals(b)) return true;
+
+        for (List<String> pair : DISTINCT_COMPOUND_PAIRS) {
+            if ((a.equals(pair.get(0)) && b.contains(pair.get(1)))
+                    || (b.equals(pair.get(0)) && a.contains(pair.get(1)))) {
+                return false;
+            }
         }
-        return overlap >= Math.min(tokensA.size(), tokensB.size()) && overlap >= 1;
+
+        String rawA = fridgeName == null ? "" : fridgeName.toLowerCase(Locale.ROOT).trim();
+        String rawB = recipeIngredientName == null ? "" : recipeIngredientName.toLowerCase(Locale.ROOT).trim();
+        boolean bothHaveDiacritics = hasVietnameseDiacritics(rawA) && hasVietnameseDiacritics(rawB);
+        if (bothHaveDiacritics) {
+            String diaA = cleanIngredientText(rawA);
+            String diaB = cleanIngredientText(rawB);
+            if (diaA.equals(diaB)) return true;
+            for (Set<String> group : INGREDIENT_SYNONYMS) {
+                if (group.contains(a) && group.contains(b)) return true;
+            }
+            List<String> tA = filterCoreTokens(diaA);
+            List<String> tB = filterCoreTokens(diaB);
+            if (tA.isEmpty() || tB.isEmpty()) return false;
+            if (tA.size() == 1 && tB.size() == 1) return tA.get(0).equals(tB.get(0));
+            return containsContiguousSequence(tA, tB) || containsContiguousSequence(tB, tA);
+        }
+
+        for (Set<String> group : INGREDIENT_SYNONYMS) {
+            if (group.contains(a) && group.contains(b)) return true;
+        }
+        List<String> tA = filterCoreTokens(a);
+        List<String> tB = filterCoreTokens(b);
+        if (tA.isEmpty() || tB.isEmpty()) return false;
+        if (tA.size() == 1 && tB.size() == 1) return tA.get(0).equals(tB.get(0));
+        return containsContiguousSequence(tA, tB) || containsContiguousSequence(tB, tA);
     }
 
-    static BigDecimal convertToTargetUnit(BigDecimal amount, String fromUnit, String toUnit) {
+    private static boolean hasVietnameseDiacritics(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch > 127) return true;
+        }
+        return false;
+    }
+
+    private static String cleanIngredientText(String raw) {
+        return raw.replaceAll("\\([^)]*\\)", " ")
+                .replaceAll("[,.;:/\\\\_\\-+]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static List<String> filterCoreTokens(String normalized) {
+        String[] parts = normalized.split("\\s+");
+        List<String> filtered = new ArrayList<>();
+        for (String p : parts) {
+            if (p.isEmpty()) continue;
+            if (DESCRIPTOR_TOKENS.contains(normalizeName(p))) continue;
+            filtered.add(p);
+        }
+        if (filtered.isEmpty()) {
+            for (String p : parts) {
+                if (!p.isEmpty()) filtered.add(p);
+            }
+        }
+        return filtered;
+    }
+
+    private static boolean containsContiguousSequence(List<String> haystack, List<String> needle) {
+        if (needle.isEmpty() || needle.size() > haystack.size()) return false;
+        for (int i = 0; i <= haystack.size() - needle.size(); i++) {
+            boolean allMatch = true;
+            for (int j = 0; j < needle.size(); j++) {
+                if (!haystack.get(i + j).equals(needle.get(j))) {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch) return true;
+        }
+        return false;
+    }
+
+    public static BigDecimal convertToTargetUnit(BigDecimal amount, String fromUnit, String toUnit) {
+        return tryConvertToTargetUnit(amount, fromUnit, toUnit).orElse(amount);
+    }
+
+    public static Optional<BigDecimal> tryConvertToTargetUnit(BigDecimal amount, String fromUnit, String toUnit) {
+        if (amount == null) return Optional.empty();
         String f = normalizeName(fromUnit);
         String t = normalizeName(toUnit);
-        if (f.equals(t) || f.isEmpty() || t.isEmpty()) return amount;
-        if ((f.equals("kg") || f.equals("kilogram")) && (t.equals("g") || t.equals("gr") || t.equals("gram"))) {
-            return amount.multiply(BigDecimal.valueOf(1000));
+        if (f.isEmpty() || t.isEmpty()) return Optional.empty();
+        if (f.equals(t)) return Optional.of(amount);
+
+        String fKind = measureKind(f);
+        String tKind = measureKind(t);
+        if (fKind.equals("other") || tKind.equals("other")) return Optional.empty();
+        if (!fKind.equals(tKind) && !fKind.equals("spoon") && !tKind.equals("spoon")) {
+            return Optional.empty();
         }
-        if ((f.equals("g") || f.equals("gr") || f.equals("gram")) && (t.equals("kg") || t.equals("kilogram"))) {
-            return amount.divide(BigDecimal.valueOf(1000), 4, RoundingMode.HALF_UP);
+        BigDecimal fBase = toGramsOrMlFactor(f);
+        BigDecimal tBase = toGramsOrMlFactor(t);
+        if (fBase == null || tBase == null || tBase.compareTo(BigDecimal.ZERO) <= 0) {
+            return Optional.empty();
         }
-        if ((f.equals("l") || f.equals("lit")) && t.equals("ml")) {
-            return amount.multiply(BigDecimal.valueOf(1000));
-        }
-        if (f.equals("ml") && (t.equals("l") || t.equals("lit"))) {
-            return amount.divide(BigDecimal.valueOf(1000), 4, RoundingMode.HALF_UP);
-        }
-        return amount;
+        return Optional.of(amount.multiply(fBase).divide(tBase, 4, RoundingMode.HALF_UP));
     }
 
-    private static String normalizeName(String raw) {
+    private static String measureKind(String u) {
+        if (u.equals("kg") || u.equals("kilogram") || u.equals("g") || u.equals("gr") || u.equals("gram") || u.equals("gam")) {
+            return "mass";
+        }
+        if (u.equals("l") || u.equals("lit") || u.equals("ml")) {
+            return "volume";
+        }
+        if (u.contains("muong") || u.contains("thia") || u.equals("tbsp") || u.equals("tsp")) {
+            return "spoon";
+        }
+        return "other";
+    }
+
+    private static BigDecimal toGramsOrMlFactor(String u) {
+        if (u.equals("kg") || u.equals("kilogram") || u.equals("l") || u.equals("lit")) {
+            return BigDecimal.valueOf(1000);
+        }
+        if (u.equals("g") || u.equals("gr") || u.equals("gram") || u.equals("gam") || u.equals("ml")) {
+            return BigDecimal.ONE;
+        }
+        if (u.contains("muong ca phe") || u.contains("muong cafe") || u.contains("thia ca phe") || u.equals("tsp")) {
+            return BigDecimal.valueOf(5);
+        }
+        if (u.contains("muong canh") || u.contains("thia canh") || u.equals("muong") || u.equals("thia") || u.equals("tbsp")) {
+            return BigDecimal.valueOf(15);
+        }
+        return null;
+    }
+
+    public static String normalizeName(String raw) {
         if (raw == null) return "";
         String decomposed = Normalizer.normalize(raw.toLowerCase(Locale.ROOT).trim(), Normalizer.Form.NFD);
         return decomposed.replaceAll("\\p{M}", "").replace('đ', 'd').replaceAll("\\s+", " ");
@@ -921,7 +1227,7 @@ public class FridgeController {
             Double totalCalories,
             boolean hasNutritionData
     ) {
-        static FridgeDto from(NguyenLieuTuLanh item) {
+        public static FridgeDto from(NguyenLieuTuLanh item) {
             Long daysLeft = item.getExpiryDate() != null
                     ? ChronoUnit.DAYS.between(LocalDate.now(), item.getExpiryDate())
                     : null;

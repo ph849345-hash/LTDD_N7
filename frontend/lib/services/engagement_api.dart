@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import '../models/app_models.dart';
@@ -276,6 +277,7 @@ class EngagementApi {
   // Bộ nhớ tạm chia sẻ giữa các màn hình & fallback chế độ Demo
   static final Map<String, PostExtraMeta> postMetaCache = {};
   static final Map<String, CommentExtraMeta> commentMetaCache = {};
+  static final Map<String, Uint8List> localCommentImageBytes = {};
   static final Set<String> demoHiddenPostIds = {};
   static final List<BlockedUserInfo> demoBlockedUsers = [];
   static final List<KitchenDiaryEntry> demoDiary = [
@@ -417,11 +419,15 @@ class EngagementApi {
 
   // ---------------- Bảng tin lọc, tìm kiếm, thịnh hành, đăng kèm loại/video ----------------
 
-  Future<List<CommunityPost>> fetchFilteredPosts({
+  Future<({List<CommunityPost> posts, bool hasMore, int page, String? nextCursor, String? headCursor})>
+      fetchFilteredPostsPage({
     String postType = 'all',
     String sort = 'latest',
     String query = '',
     bool followingOnly = false,
+    int page = 0,
+    int size = 10,
+    String? beforeCursor,
     List<CommunityPost> fallbackPosts = const [],
   }) async {
     if (!api.isConfigured) {
@@ -451,12 +457,13 @@ class EngagementApi {
           return sb.compareTo(sa);
         });
       }
-      return list;
+      return (posts: list, hasMore: false, page: 0, nextCursor: null, headCursor: null);
     }
 
     final uri = Uri.parse('${api.baseUrl}/api/community/posts').replace(queryParameters: {
-      'page': '0',
-      'size': '20',
+      'page': '$page',
+      'size': '$size',
+      if (beforeCursor != null && beforeCursor.isNotEmpty) 'beforeCursor': beforeCursor,
       'postType': postType,
       'sort': sort,
       if (query.trim().isNotEmpty) 'q': query.trim(),
@@ -467,13 +474,39 @@ class EngagementApi {
     if (res.statusCode >= 400) throw Exception(body['message'] ?? 'Không tải được bảng tin.');
     final rawList = (body['posts'] as List<dynamic>? ?? []);
     final out = <CommunityPost>[];
+    final seen = <String>{};
     for (final item in rawList) {
       if (item is Map<String, dynamic>) {
         capturePostMetaFromJson(item);
-        out.add(CommunityPost.fromJson(item, baseUrl: api.baseUrl));
+        final parsed = CommunityPost.fromJson(item, baseUrl: api.baseUrl);
+        if (seen.add(parsed.id)) out.add(parsed);
       }
     }
-    return out;
+    return (
+      posts: out,
+      hasMore: body['hasMore'] == true,
+      page: (body['page'] as num?)?.toInt() ?? page,
+      nextCursor: body['nextCursor']?.toString(),
+      headCursor: body['headCursor']?.toString(),
+    );
+  }
+
+  Future<List<CommunityPost>> fetchFilteredPosts({
+    String postType = 'all',
+    String sort = 'latest',
+    String query = '',
+    bool followingOnly = false,
+    List<CommunityPost> fallbackPosts = const [],
+  }) async {
+    final res = await fetchFilteredPostsPage(
+      postType: postType,
+      sort: sort,
+      query: query,
+      followingOnly: followingOnly,
+      size: 20,
+      fallbackPosts: fallbackPosts,
+    );
+    return res.posts;
   }
 
   Future<CommunityPost?> createTypedPost({
@@ -568,7 +601,7 @@ class EngagementApi {
     for (final item in raw) {
       if (item is Map<String, dynamic>) {
         captureCommentMetaFromJson(item);
-        out.add(PostComment.fromJson(item));
+        out.add(PostComment.fromJson(item, baseUrl: api.baseUrl));
       }
     }
     return out;

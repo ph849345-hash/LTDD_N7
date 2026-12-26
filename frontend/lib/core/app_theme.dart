@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'design_tokens.dart';
+import 'glass_config.dart';
 
 export 'design_tokens.dart';
+export 'glass_config.dart';
 export 'motion_config.dart';
+export 'vip_themes.dart';
 
 /// Bảng màu mặc định (Classic Light) dùng làm fallback cho tham số const tĩnh.
 /// Mọi Widget giao diện nên đọc màu động từ `context.scColors`.
@@ -33,9 +36,18 @@ class AppTheme {
   static ThemeData get light => build(SmartCookSeason.classic, Brightness.light);
   static ThemeData get dark => build(SmartCookSeason.classic, Brightness.dark);
 
-  static ThemeData build(SmartCookSeason season, Brightness brightness) {
+  static ThemeData build(
+    SmartCookSeason season,
+    Brightness brightness, {
+    bool glassEnabled = true,
+  }) {
     final c = SmartCookColors.forSeason(season, brightness);
     final t = SmartCookTypography(c);
+    final standardSpec = c.glassSpec(LiquidGlassLevel.standard);
+    final subtleSpec = c.glassSpec(LiquidGlassLevel.subtle);
+    final modalSpec = c.glassSpec(LiquidGlassLevel.modal);
+    final floatingSpec = c.glassSpec(LiquidGlassLevel.floating);
+    final notificationSpec = c.glassSpec(LiquidGlassLevel.notification);
 
     final colorScheme = ColorScheme(
       brightness: brightness,
@@ -64,6 +76,9 @@ class AppTheme {
       brightness: brightness,
       fontFamily: SmartCookTypography.fontFamily,
       scaffoldBackgroundColor: c.background,
+      canvasColor: glassEnabled
+          ? floatingSpec.baseTint.withValues(alpha: 0.94)
+          : c.surface,
       colorScheme: colorScheme,
       dividerColor: c.divider,
       extensions: [c],
@@ -80,7 +95,9 @@ class AppTheme {
         labelSmall: t.caption,
       ),
       appBarTheme: AppBarTheme(
-        backgroundColor: c.background,
+        backgroundColor: glassEnabled
+            ? subtleSpec.baseTint.withValues(alpha: 0.45)
+            : c.background,
         foregroundColor: c.textPrimary,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -90,17 +107,19 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: c.surface,
+        fillColor: glassEnabled
+            ? subtleSpec.baseTint.withValues(alpha: subtleSpec.glassOpacity)
+            : c.surface,
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
         hintStyle: t.bodyMedium.copyWith(color: c.textSecondary),
         labelStyle: t.label.copyWith(color: c.textSecondary),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.md),
-          borderSide: BorderSide(color: c.divider),
+          borderSide: BorderSide(color: glassEnabled ? subtleSpec.borderTint : c.divider),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.md),
-          borderSide: BorderSide(color: c.divider),
+          borderSide: BorderSide(color: glassEnabled ? subtleSpec.borderTint : c.divider),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.md),
@@ -112,25 +131,38 @@ class AppTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        color: c.surface,
+        color: glassEnabled
+            ? standardSpec.baseTint.withValues(alpha: standardSpec.glassOpacity)
+            : c.surface,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.lg),
-          side: BorderSide(color: c.divider),
+          side: BorderSide(color: glassEnabled ? standardSpec.borderTint : c.divider),
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: c.surface,
+        backgroundColor: glassEnabled
+            ? modalSpec.baseTint.withValues(alpha: 0.93)
+            : c.surface,
         surfaceTintColor: Colors.transparent,
+        elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.lg),
+          side: BorderSide(
+            color: glassEnabled ? modalSpec.borderTint : c.divider,
+          ),
         ),
         titleTextStyle: t.h2,
         contentTextStyle: t.bodyMedium.copyWith(color: c.textSecondary),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: c.isDark ? c.surfaceSecondary : c.primaryDeep,
+        backgroundColor: glassEnabled
+            ? (c.isDark
+                ? notificationSpec.baseTint.withValues(alpha: 0.95)
+                : Color.lerp(c.primaryDeep, notificationSpec.baseTint, 0.14)!
+                    .withValues(alpha: 0.95))
+            : (c.isDark ? c.surfaceSecondary : c.primaryDeep),
         contentTextStyle: t.bodySmall.copyWith(
           color: c.isDark ? c.textPrimary : Colors.white,
           fontWeight: FontWeight.w600,
@@ -138,10 +170,19 @@ class AppTheme {
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.md),
+          side: BorderSide(
+            color: glassEnabled
+                ? (c.isDark
+                    ? notificationSpec.borderTint
+                    : Colors.white.withValues(alpha: 0.22))
+                : Colors.transparent,
+          ),
         ),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: c.isDark ? c.surfaceSecondary : c.surface,
+        backgroundColor: glassEnabled
+            ? subtleSpec.baseTint.withValues(alpha: subtleSpec.glassOpacity)
+            : (c.isDark ? c.surfaceSecondary : c.surface),
         selectedColor: c.primary,
         disabledColor: c.surfaceSecondary.withValues(alpha: 0.45),
         checkmarkColor: c.buttonPrimaryFg,
@@ -154,7 +195,9 @@ class AppTheme {
             return BorderSide(color: c.primary, width: 1.2);
           }
           return BorderSide(
-            color: c.isDark ? c.primary.withValues(alpha: 0.35) : c.divider,
+            color: glassEnabled
+                ? subtleSpec.borderTint
+                : (c.isDark ? c.primary.withValues(alpha: 0.35) : c.divider),
           );
         }),
         shape: RoundedRectangleBorder(
@@ -199,13 +242,32 @@ class AppTheme {
           fontWeight: FontWeight.w600,
         ),
       ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        textStyle: t.bodyMedium,
+        menuStyle: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(
+            glassEnabled
+                ? modalSpec.baseTint.withValues(alpha: 0.94)
+                : c.surfaceElevated,
+          ),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(SmartCookRadius.md),
+              side: BorderSide(
+                color: glassEnabled ? modalSpec.borderTint : c.divider,
+              ),
+            ),
+          ),
+        ),
+      ),
       datePickerTheme: DatePickerThemeData(
         backgroundColor: c.surface,
         surfaceTintColor: Colors.transparent,
         dividerColor: c.divider,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.lg),
-          side: BorderSide(color: c.divider),
+          side: BorderSide(color: glassEnabled ? modalSpec.borderTint : c.divider),
         ),
         headerBackgroundColor: c.primarySoft,
         headerForegroundColor: c.textPrimary,
@@ -250,20 +312,32 @@ class AppTheme {
         }),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: c.surface,
+        backgroundColor: glassEnabled
+            ? modalSpec.baseTint.withValues(alpha: 0.93)
+            : c.surface,
         surfaceTintColor: Colors.transparent,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: const BorderRadius.vertical(
             top: Radius.circular(SmartCookRadius.lg),
+          ),
+          side: BorderSide(
+            color: glassEnabled ? modalSpec.borderTint : c.divider,
+            width: 0.95,
           ),
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: c.surfaceElevated,
+        color: glassEnabled
+            ? modalSpec.baseTint.withValues(alpha: 0.94)
+            : c.surfaceElevated,
         surfaceTintColor: Colors.transparent,
+        elevation: glassEnabled ? 2 : 6,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(SmartCookRadius.md),
-          side: BorderSide(color: c.divider),
+          side: BorderSide(
+            color: glassEnabled ? floatingSpec.borderTint : c.divider,
+          ),
         ),
         textStyle: t.bodyMedium,
       ),

@@ -54,4 +54,5 @@ if %errorlevel%==0 (
 
 echo [INFO] Starting Spring Boot on http://localhost:%SERVER_PORT% ...
 echo.
-call mvn spring-boot:run
+set "MAVEN_OPTS=%MAVEN_OPTS% -Dfile.encoding=UTF-8"
+call mvn spring-boot:run -Dspring-boot.run.jvmArguments="-Dfile.encoding=UTF-8"

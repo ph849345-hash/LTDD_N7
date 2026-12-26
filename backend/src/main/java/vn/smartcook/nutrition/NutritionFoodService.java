@@ -79,10 +79,9 @@ public class NutritionFoodService {
                 input != null ? input.foodId() : null
         );
 
-        boolean hasExplicitGrams = input != null && input.weightGrams() != null && input.weightGrams() > 0;
         double weightGrams;
         boolean estimatedFromUnit;
-        if (hasExplicitGrams) {
+        if (input != null && input.weightGrams() != null && input.weightGrams() > 0) {
             weightGrams = round1(input.weightGrams());
             estimatedFromUnit = false;
         } else {
@@ -171,11 +170,12 @@ public class NutritionFoodService {
         if (u.equals("l") || u.equals("lit")) {
             return new GramEstimate(round1(safeAmt * 1000.0), false);
         }
-        if (u.contains("muong canh") || u.equals("tbsp") || u.equals("thia canh")) {
-            return new GramEstimate(round1(safeAmt * 15.0), true);
-        }
         if (u.contains("muong ca phe") || u.contains("muong cafe") || u.equals("tsp") || u.equals("thia ca phe")) {
             return new GramEstimate(round1(safeAmt * 5.0), true);
+        }
+        if (u.contains("muong canh") || u.equals("tbsp") || u.equals("thia canh")
+                || u.equals("muong") || u.equals("thia")) {
+            return new GramEstimate(round1(safeAmt * 15.0), true);
         }
         if (food != null && food.getServingWeightGrams() != null && food.getServingWeightGrams().doubleValue() > 0) {
             String defU = normalize(food.getDefaultUnit());
@@ -184,11 +184,14 @@ public class NutritionFoodService {
                 return new GramEstimate(round1(safeAmt * food.getServingWeightGrams().doubleValue()), true);
             }
         }
+        String foodName = food != null ? normalize(food.getNameVi()) : "";
         double perUnit = switch (u) {
-            case "qua", "trai" -> 100.0;
+            case "qua", "trai" -> foodName.contains("trung") ? 55.0 : 100.0;
             case "cu" -> 110.0;
-            case "bo" -> 200.0;
-            case "nhanh", "tep", "lat" -> 15.0;
+            case "bo", "mo" -> 200.0;
+            case "lat" -> 3.0;
+            case "tep" -> 4.0;
+            case "nhanh" -> 12.0;
             case "mieng", "khuc" -> 100.0;
             case "con" -> 180.0;
             case "chen", "bat" -> 150.0;
@@ -197,7 +200,7 @@ public class NutritionFoodService {
             case "hop", "lon", "goi", "tui" -> 150.0;
             case "vi" -> 300.0;
             case "chai", "hu" -> 200.0;
-            case "cay" -> 150.0;
+            case "cay" -> foodName.contains("xuc xich") ? 50.0 : 15.0;
             default -> food != null && food.getServingWeightGrams() != null
                     ? food.getServingWeightGrams().doubleValue()
                     : 100.0;

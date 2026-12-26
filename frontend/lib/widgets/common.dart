@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
+import 'liquid_glass.dart';
 import 'sc_icon.dart';
 import 'smartcook_food_image.dart';
 
@@ -74,11 +75,45 @@ class _SmartCookButtonState extends State<SmartCookButton> {
       fg = c.buttonPrimaryFg;
     }
 
+    final glassActive = context.scGlass.enabled;
+    final nestedGlass = context.scGlassDepth > 0;
+    final glassSubtle = c.glassSpec(LiquidGlassLevel.subtle, nested: nestedGlass);
+    final useGlassSecondary =
+        glassActive && widget.secondary && !disabled && !isSuccess && !isError && !widget.danger;
+    final useGlassPrimary = glassActive && !widget.secondary && !disabled;
+
     final resolvedBg = disabled
         ? bg.withValues(alpha: 0.48)
-        : (hovering && !widget.secondary
-            ? Color.lerp(bg, c.primaryDeep, 0.25)!
-            : (hovering && widget.secondary ? c.surfaceSecondary : bg));
+        : (useGlassSecondary
+            ? (hovering
+                ? Color.lerp(glassSubtle.baseTint, c.primarySoft, 0.36)!
+                    .withValues(alpha: (glassSubtle.glassOpacity + 0.16).clamp(0.42, 0.84))
+                : glassSubtle.baseTint.withValues(
+                    alpha: (glassSubtle.glassOpacity + 0.10).clamp(0.36, 0.78),
+                  ))
+            : (hovering && !widget.secondary
+                ? Color.lerp(bg, c.primaryDeep, 0.25)!
+                : (hovering && widget.secondary ? c.surfaceSecondary : bg)));
+
+    final buttonDecorGradient = useGlassSecondary
+        ? LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              resolvedBg,
+              Color.lerp(resolvedBg, glassSubtle.refractionTint, 0.14)!,
+            ],
+          )
+        : (useGlassPrimary
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color.lerp(resolvedBg, Colors.white, c.isDark ? 0.08 : 0.12)!,
+                  resolvedBg,
+                ],
+              )
+            : null);
 
     return FocusableActionDetector(
       onShowFocusHighlight: (v) => setState(() => focused = v),
@@ -101,13 +136,24 @@ class _SmartCookButtonState extends State<SmartCookButton> {
               width: widget.expand ? double.infinity : null,
               padding: const EdgeInsets.symmetric(horizontal: 20),
               decoration: BoxDecoration(
-                color: resolvedBg,
+                color: buttonDecorGradient == null ? resolvedBg : null,
+                gradient: buttonDecorGradient,
                 borderRadius: BorderRadius.circular(SmartCookRadius.md),
                 border: focused
                     ? Border.all(color: c.accent, width: 2)
-                    : (widget.secondary ? Border.all(color: c.divider, width: 1.2) : null),
+                    : (widget.secondary
+                        ? Border.all(
+                            color: useGlassSecondary ? glassSubtle.borderTint : c.divider,
+                            width: 1.15,
+                          )
+                        : (useGlassPrimary
+                            ? Border.all(
+                                color: Colors.white.withValues(alpha: c.isDark ? 0.24 : 0.42),
+                                width: 0.9,
+                              )
+                            : null)),
                 boxShadow: hovering && !disabled && !widget.secondary
-                    ? [BoxShadow(color: bg.withValues(alpha: 0.18), blurRadius: 14, offset: const Offset(0, 5))]
+                    ? [BoxShadow(color: bg.withValues(alpha: 0.22), blurRadius: 16, offset: const Offset(0, 5))]
                     : [BoxShadow(color: Colors.black.withValues(alpha: c.isDark ? 0.18 : 0.05), blurRadius: 8, offset: const Offset(0, 2))],
               ),
               child: Material(
@@ -213,6 +259,7 @@ class SmartCookCard extends StatelessWidget {
     this.borderRadius = SmartCookRadius.lg,
     this.gradient,
     this.elevated = false,
+    this.glassLevel,
   });
 
   final Widget child;
@@ -223,25 +270,43 @@ class SmartCookCard extends StatelessWidget {
   final double borderRadius;
   final Gradient? gradient;
   final bool elevated;
+  final LiquidGlassLevel? glassLevel;
 
   @override
   Widget build(BuildContext context) {
     final c = context.scColors;
-    final card = Container(
+    final glassActive = context.scGlass.enabled;
+    final radius = BorderRadius.circular(borderRadius);
+
+    // Thống nhất 100% thẻ SmartCookCard qua hệ thống LiquidGlassBox (kể cả thẻ có tintColor
+    // và tự động chống nhòe/double-blur khi thẻ nằm trong card cha hoặc Bottom Sheet).
+    if (glassActive && gradient == null) {
+      return LiquidGlassBox(
+        level: glassLevel ?? (elevated ? LiquidGlassLevel.floating : LiquidGlassLevel.standard),
+        padding: padding,
+        borderRadius: radius,
+        tintColor: backgroundColor,
+        borderColor: borderColor,
+        onTap: onTap,
+        child: child,
+      );
+    }
+
+    final Widget card = Container(
       padding: padding,
       decoration: BoxDecoration(
         color: gradient == null
             ? (backgroundColor ?? (elevated ? c.surfaceElevated : c.surface))
             : null,
         gradient: gradient,
-        borderRadius: BorderRadius.circular(borderRadius),
+        borderRadius: radius,
         border: Border.all(
           color: borderColor ?? c.divider.withValues(alpha: c.isDark ? 0.95 : 0.85),
         ),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: c.isDark ? 0.22 : 0.045),
-            blurRadius: elevated ? 16 : 12,
+            blurRadius: elevated ? 18 : 12,
             offset: Offset(0, elevated ? 5 : 3),
           ),
           if (!c.isDark)
@@ -254,12 +319,13 @@ class SmartCookCard extends StatelessWidget {
       ),
       child: child,
     );
+
     if (onTap == null) return card;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(borderRadius),
+        borderRadius: radius,
         child: card,
       ),
     );
@@ -331,68 +397,206 @@ class SmartCookSearchBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
+    final glassActive = context.scGlass.enabled;
 
     if (readOnly && onTap != null) {
-      return InkWell(
+      return LiquidGlassBox(
+        level: LiquidGlassLevel.subtle,
+        useBackdropFilter: false,
+        borderRadius: BorderRadius.circular(SmartCookRadius.pill),
         onTap: onTap,
-        borderRadius: BorderRadius.circular(SmartCookRadius.md),
-        child: Container(
-          height: 50,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: BorderRadius.circular(SmartCookRadius.md),
-            border: Border.all(color: c.divider),
-          ),
-          child: Row(
-            children: [
-              SmartCookSvgIcon('search', size: 19, color: c.textSecondary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  hint,
-                  style: t.bodyMedium.copyWith(color: c.textSecondary),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        height: 48,
+        child: Row(
+          children: [
+            SmartCookSvgIcon('search', size: 19, color: c.textSecondary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                hint,
+                style: t.bodyMedium.copyWith(color: c.textSecondary),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              SmartCookSvgIcon('filter', size: 19, color: c.primary),
-            ],
-          ),
+            ),
+            SmartCookSvgIcon('filter', size: 19, color: c.primary),
+          ],
         ),
       );
+    }
+
+    final field = TextField(
+      controller: controller,
+      onChanged: onChanged,
+      autocorrect: false,
+      // Suggestions can rewrite an unfinished Telex/VNI syllable while the
+      // IME is still composing it. Keep text entry predictable across the app.
+      enableSuggestions: false,
+      style: t.bodyMedium,
+      decoration: InputDecoration(
+        hintText: hint,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        filled: false,
+        prefixIcon: Padding(
+          padding: const EdgeInsets.all(14),
+          child: SmartCookSvgIcon('search', size: 18, color: c.textSecondary),
+        ),
+        suffixIcon: onFilterTap != null
+            ? IconButton(
+                onPressed: onFilterTap,
+                icon: SmartCookSvgIcon('filter', size: 18, color: c.primary),
+              )
+            : null,
+      ),
+    );
+
+    if (glassActive) {
+      return _GlassSearchInputWrapper(child: field);
     }
 
     return Container(
       decoration: BoxDecoration(
         color: c.surface,
-        borderRadius: BorderRadius.circular(SmartCookRadius.md),
+        borderRadius: BorderRadius.circular(SmartCookRadius.pill),
         border: Border.all(color: c.divider),
       ),
-      child: TextField(
-        controller: controller,
-        onChanged: onChanged,
-        autocorrect: false,
-        // Suggestions can rewrite an unfinished Telex/VNI syllable while the
-        // IME is still composing it. Keep text entry predictable across the app.
-        enableSuggestions: false,
-        style: t.bodyMedium,
-        decoration: InputDecoration(
-          hintText: hint,
-          border: InputBorder.none,
-          enabledBorder: InputBorder.none,
-          focusedBorder: InputBorder.none,
-          filled: false,
-          prefixIcon: Padding(
-            padding: const EdgeInsets.all(14),
-            child: SmartCookSvgIcon('search', size: 18, color: c.textSecondary),
-          ),
-          suffixIcon: onFilterTap != null
-              ? IconButton(
-                  onPressed: onFilterTap,
-                  icon: SmartCookSvgIcon('filter', size: 18, color: c.primary),
-                )
-              : null,
+      child: field,
+    );
+  }
+}
+
+class _GlassSearchInputWrapper extends StatefulWidget {
+  const _GlassSearchInputWrapper({required this.child});
+  final Widget child;
+
+  @override
+  State<_GlassSearchInputWrapper> createState() =>
+      _GlassSearchInputWrapperState();
+}
+
+class _GlassSearchInputWrapperState extends State<_GlassSearchInputWrapper> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    return Focus(
+      onFocusChange: (hasFocus) {
+        if (mounted && _focused != hasFocus) {
+          setState(() => _focused = hasFocus);
+        }
+      },
+      child: LiquidGlassBox(
+        level: LiquidGlassLevel.subtle,
+        useBackdropFilter: false,
+        borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+        borderColor: _focused ? c.primary : null,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Chip lọc đồng bộ vật liệu Liquid Glass Level 1 (Subtle) & trạng thái chọn nổi bật.
+class SmartCookGlassChip extends StatelessWidget {
+  const SmartCookGlassChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.icon,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final String? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    final t = context.scText;
+  final bool glassActive = context.scGlass.enabled;
+    final bool inModal = context.scGlassDepth > 0;
+
+    if (glassActive) {
+      final unselectedFill = inModal
+          ? Color.lerp(c.surfaceElevated, c.primarySoft, c.isDark ? 0.14 : 0.20)
+          : null;
+      return LiquidGlassBox(
+        level: selected ? LiquidGlassLevel.floating : LiquidGlassLevel.subtle,
+        useBackdropFilter: false,
+        borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+        tintColor: selected
+            ? Color.lerp(Colors.white, c.primarySoft, c.isDark ? 0.35 : 0.72)
+            : unselectedFill,
+        borderColor: selected ? c.primary : null,
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+        onTap: onTap,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              SmartCookSvgIcon(
+                icon!,
+                size: 13,
+                color: selected ? c.primaryDeep : c.textSecondary,
+              ),
+              const SizedBox(width: 5),
+            ],
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: t.caption.copyWith(
+                  color: selected
+                      ? c.primaryDeep
+                      : c.textPrimary,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? c.primarySoft : c.surface,
+          borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+          border: Border.all(color: selected ? c.primary : c.divider),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              SmartCookSvgIcon(
+                icon!,
+                size: 13,
+                color: selected ? c.primaryDeep : c.textSecondary,
+              ),
+              const SizedBox(width: 5),
+            ],
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: t.caption.copyWith(
+                  color: selected ? c.primaryDeep : c.textSecondary,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -422,13 +626,31 @@ class SmartCookAvatar extends StatelessWidget {
     final t = context.scText;
     final initial = name.trim().isEmpty ? 'S' : name.trim().substring(0, 1).toUpperCase();
 
+    final glassActive = context.scGlass.enabled;
+    final avatarRadius = BorderRadius.circular(radius);
     final child = Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: c.primarySoft,
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: c.divider),
+        color: c.primarySoft.withValues(alpha: glassActive ? 0.85 : 1.0),
+        borderRadius: avatarRadius,
+        border: Border.all(
+          color: glassActive
+              ? (c.isDark
+                  ? Colors.white.withValues(alpha: 0.34)
+                  : Colors.white.withValues(alpha: 0.92))
+              : c.divider,
+          width: glassActive ? 1.4 : 1.0,
+        ),
+        boxShadow: glassActive
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: c.isDark ? 0.28 : 0.08),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ]
+            : null,
       ),
       child: (imagePath != null && imagePath!.isNotEmpty)
           ? SmartCookFoodImage(
@@ -502,11 +724,21 @@ class ScTag extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
+    final glassActive = context.scGlass.enabled && color == null;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: color ?? c.primarySoft,
+        color: color ??
+            (glassActive ? c.primarySoft.withValues(alpha: c.isDark ? 0.58 : 0.72) : c.primarySoft),
         borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+        border: glassActive
+            ? Border.all(
+                color: c.isDark
+                    ? Colors.white.withValues(alpha: 0.20)
+                    : Colors.white.withValues(alpha: 0.85),
+                width: 0.9,
+              )
+            : null,
       ),
       child: Text(
         text,
@@ -657,6 +889,17 @@ class _SmartCookTextFieldState extends State<SmartCookTextField> {
           child: textField,
           builder: (_, child) {
             final focused = _focus.hasFocus;
+            final glassActive = context.scGlass.enabled;
+            if (glassActive && widget.enabled) {
+              return LiquidGlassBox(
+                level: LiquidGlassLevel.subtle,
+                borderRadius: BorderRadius.circular(SmartCookRadius.md),
+                borderColor: hasError
+                    ? c.error
+                    : (focused ? c.primary : null),
+                child: child ?? const SizedBox.shrink(),
+              );
+            }
             return AnimatedContainer(
               duration: motion.ms(160),
               decoration: BoxDecoration(
@@ -752,6 +995,7 @@ class SmartCookRecipeCard extends StatelessWidget {
     required this.recipe,
     required this.onTap,
     this.onFavorite,
+    this.isSaved,
     this.heroTagPrefix = 'recipe',
     this.allergyWarnings = const [],
   });
@@ -759,17 +1003,36 @@ class SmartCookRecipeCard extends StatelessWidget {
   final Recipe recipe;
   final VoidCallback onTap;
   final VoidCallback? onFavorite;
+  final bool? isSaved;
   final String heroTagPrefix;
   final List<String> allergyWarnings;
+
+  static String _formatCardCost(int cost) {
+    if (cost <= 0) return 'Chưa rõ giá';
+    final s = cost.toString();
+    final buf = StringBuffer();
+    for (int i = 0; i < s.length; i++) {
+      final posFromRight = s.length - i;
+      buf.write(s[i]);
+      if (posFromRight > 1 && posFromRight % 3 == 1) {
+        buf.write('.');
+      }
+    }
+    return '${buf.toString()} đ';
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
     final motion = context.scMotion;
+    final effectiveSaved = isSaved ?? recipe.saved;
 
     final thumb = SmartCookFoodImage(
       imagePath: recipe.imageUrl,
+      thumbnailPath: recipe.displayThumbnailUrl,
+      imageType: recipe.imageType,
+      verificationStatus: recipe.verificationStatus,
       title: recipe.name,
       width: 92,
       height: 88,
@@ -793,28 +1056,62 @@ class SmartCookRecipeCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    ScTag(recipe.category),
-                    if (allergyWarnings.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: ScTag(
-                          'Tránh: ${allergyWarnings.first}',
-                          color: c.error.withValues(alpha: 0.14),
-                          textColor: c.error,
-                        ),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 5,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ScTag(recipe.category),
+                          if (recipe.isAiGeneratedContent)
+                            ScTag(
+                              'AI đề xuất – Cần kiểm tra',
+                              color: c.warning.withValues(alpha: c.isDark ? 0.22 : 0.14),
+                              textColor: c.warning,
+                            )
+                          else if (recipe.recipeSource == 'USER_SHARED' ||
+                              recipe.contentVerificationStatus == 'PENDING_MODERATION')
+                            ScTag(
+                              'Cộng đồng',
+                              color: c.teal.withValues(alpha: c.isDark ? 0.20 : 0.12),
+                              textColor: c.teal,
+                            )
+                          else
+                            ScTag(
+                              'Đã xác thực',
+                              color: c.primary.withValues(alpha: c.isDark ? 0.20 : 0.10),
+                              textColor: c.primary,
+                            ),
+                          if (allergyWarnings.isNotEmpty)
+                            ScTag(
+                              'Tránh: ${allergyWarnings.first}',
+                              color: c.error.withValues(alpha: 0.14),
+                              textColor: c.error,
+                            ),
+                        ],
                       ),
-                    ],
-                    const Spacer(),
+                    ),
                     if (onFavorite != null)
-                      GestureDetector(
-                        onTap: onFavorite,
-                        child: SmartCookSvgIcon(
-                          'heart',
-                          selected: recipe.saved,
-                          size: 19,
-                          color: c.textSecondary,
-                          selectedColor: c.error,
+                      Material(
+                        color: Colors.transparent,
+                        child: Tooltip(
+                          message: effectiveSaved ? 'Bỏ yêu thích' : 'Lưu yêu thích',
+                          child: InkWell(
+                            onTap: onFavorite,
+                            customBorder: const CircleBorder(),
+                            child: Padding(
+                              padding: const EdgeInsets.all(7),
+                              child: SmartCookSvgIcon(
+                                'heart',
+                                selected: effectiveSaved,
+                                size: 20,
+                                color: c.textSecondary,
+                                selectedColor: c.error,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                   ],
@@ -841,8 +1138,11 @@ class SmartCookRecipeCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      '${recipe.cost} đ',
-                      style: t.label.copyWith(color: c.primary, fontWeight: FontWeight.w800),
+                      _formatCardCost(recipe.cost),
+                      style: t.label.copyWith(
+                        color: recipe.cost <= 0 ? c.textSecondary : c.primary,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ],
                 ),
@@ -857,16 +1157,18 @@ class SmartCookRecipeCard extends StatelessWidget {
 
 /// Alias tương thích ngược.
 class RecipeHorizontalCard extends StatelessWidget {
-  const RecipeHorizontalCard({super.key, required this.recipe, required this.onTap, this.onFavorite});
+  const RecipeHorizontalCard({super.key, required this.recipe, required this.onTap, this.onFavorite, this.isSaved});
   final Recipe recipe;
   final VoidCallback onTap;
   final VoidCallback? onFavorite;
+  final bool? isSaved;
 
   @override
   Widget build(BuildContext context) => SmartCookRecipeCard(
         recipe: recipe,
         onTap: onTap,
         onFavorite: onFavorite,
+        isSaved: isSaved,
       );
 }
 
@@ -1086,14 +1388,86 @@ class SmartCookDialog {
     required String title,
     required Widget content,
     List<Widget>? actions,
+    String? icon,
+    double maxWidth = 440,
   }) {
+    final c = context.scColors;
     return showDialog<T>(
       context: context,
-      builder: (_) => AlertDialog(
-        title: Text(title),
-        content: content,
-        actions: actions,
-      ),
+      barrierColor: Colors.black.withValues(alpha: c.isDark ? 0.66 : 0.46),
+      builder: (ctx) {
+        final ct = ctx.scColors;
+        if (!ctx.scGlass.enabled) {
+          return AlertDialog(
+            title: Text(title),
+            content: content,
+            actions: actions,
+          );
+        }
+        final t = ctx.scText;
+        final maxH = MediaQuery.sizeOf(ctx).height * 0.82;
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxH),
+            child: LiquidGlassBox(
+              level: LiquidGlassLevel.modal,
+              borderRadius: BorderRadius.circular(26),
+              padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      if (icon != null) ...[
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: ct.primarySoft.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          child: Center(
+                            child: SmartCookSvgIcon(
+                              icon,
+                              size: 18,
+                              color: ct.primary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(child: Text(title, style: t.h2)),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      child: DefaultTextStyle.merge(
+                        style: t.bodyMedium.copyWith(color: ct.textSecondary),
+                        child: content,
+                      ),
+                    ),
+                  ),
+                  if (actions != null && actions.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: actions,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1102,12 +1476,26 @@ class SmartCookBottomSheet {
   static Future<T?> show<T>({
     required BuildContext context,
     required WidgetBuilder builder,
+    bool wrapWithGlassFrame = false,
+    double maxHeightFactor = 0.88,
+    EdgeInsetsGeometry padding = const EdgeInsets.fromLTRB(20, 12, 20, 22),
   }) {
+    final c = context.scColors;
     return showModalBottomSheet<T>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: builder,
+      barrierColor: Colors.black.withValues(alpha: c.isDark ? 0.64 : 0.46),
+      builder: (ctx) {
+        final built = builder(ctx);
+        if (!wrapWithGlassFrame) return built;
+        return SmartCookGlassSheetContainer(
+          level: LiquidGlassLevel.modal,
+          maxHeightFactor: maxHeightFactor,
+          padding: padding,
+          child: built,
+        );
+      },
     );
   }
 }

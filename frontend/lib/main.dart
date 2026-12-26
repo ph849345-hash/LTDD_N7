@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'widgets/horizontal_bar.dart';
 import 'core/app_theme.dart';
 import 'screens/auth_screen.dart';
 import 'screens/main_shell.dart';
@@ -24,6 +25,8 @@ class _SmartCookAppState extends State<SmartCookApp> {
   late SmartCookSeason _season;
   late SmartCookThemePreference _themePreference;
   late bool _motionEnabled;
+  late bool _liquidGlassEnabled;
+  late SmartCookPerformanceMode _performanceMode;
   late bool _hasSeenOnboarding;
   late bool _isLoggedIn;
 
@@ -37,10 +40,12 @@ class _SmartCookAppState extends State<SmartCookApp> {
     _season = appState.effectiveSeason;
     _themePreference = appState.themePreference;
     _motionEnabled = appState.motionEnabled;
+    _liquidGlassEnabled = appState.liquidGlassEnabled;
+    _performanceMode = appState.performanceMode;
     _hasSeenOnboarding = appState.hasSeenOnboarding;
     _isLoggedIn = appState.isLoggedIn;
-    _lightTheme = AppTheme.build(_season, Brightness.light);
-    _darkTheme = AppTheme.build(_season, Brightness.dark);
+    _lightTheme = AppTheme.build(_season, Brightness.light, glassEnabled: _liquidGlassEnabled);
+    _darkTheme = AppTheme.build(_season, Brightness.dark, glassEnabled: _liquidGlassEnabled);
 
     appState.addListener(_onShellStateChanged);
     appState.loadPreferences();
@@ -52,12 +57,16 @@ class _SmartCookAppState extends State<SmartCookApp> {
     final nextSeason = appState.effectiveSeason;
     final nextThemePref = appState.themePreference;
     final nextMotion = appState.motionEnabled;
+    final nextGlass = appState.liquidGlassEnabled;
+    final nextPerf = appState.performanceMode;
     final nextOnboarding = appState.hasSeenOnboarding;
     final nextLoggedIn = appState.isLoggedIn;
 
     if (nextSeason == _season &&
         nextThemePref == _themePreference &&
         nextMotion == _motionEnabled &&
+        nextGlass == _liquidGlassEnabled &&
+        nextPerf == _performanceMode &&
         nextOnboarding == _hasSeenOnboarding &&
         nextLoggedIn == _isLoggedIn) {
       return;
@@ -65,13 +74,15 @@ class _SmartCookAppState extends State<SmartCookApp> {
 
     if (!mounted) return;
     setState(() {
-      if (nextSeason != _season) {
+      if (nextSeason != _season || nextGlass != _liquidGlassEnabled) {
         _season = nextSeason;
-        _lightTheme = AppTheme.build(_season, Brightness.light);
-        _darkTheme = AppTheme.build(_season, Brightness.dark);
+        _lightTheme = AppTheme.build(_season, Brightness.light, glassEnabled: nextGlass);
+        _darkTheme = AppTheme.build(_season, Brightness.dark, glassEnabled: nextGlass);
       }
       _themePreference = nextThemePref;
       _motionEnabled = nextMotion;
+      _liquidGlassEnabled = nextGlass;
+      _performanceMode = nextPerf;
       _hasSeenOnboarding = nextOnboarding;
       _isLoggedIn = nextLoggedIn;
     });
@@ -93,11 +104,17 @@ class _SmartCookAppState extends State<SmartCookApp> {
       systemDisableAnimations: systemDisableAnimations,
     );
 
-    return SmartCookMotionScope(
-      data: motionData,
-      child: MaterialApp(
+    return SmartCookGlassScope(
+      data: SmartCookGlassData(
+        enabled: _liquidGlassEnabled,
+        performanceMode: _performanceMode,
+      ),
+      child: SmartCookMotionScope(
+        data: motionData,
+        child: MaterialApp(
         title: 'SmartCook',
         debugShowCheckedModeBanner: false,
+        scrollBehavior: const SmartCookScrollBehavior(),
         theme: _lightTheme,
         darkTheme: _darkTheme,
         themeMode: _themePreference.flutterThemeMode,
@@ -118,6 +135,7 @@ class _SmartCookAppState extends State<SmartCookApp> {
                 ? MainShell(state: appState)
                 : AuthScreen(state: appState)),
       ),
+    ),
     );
   }
 }

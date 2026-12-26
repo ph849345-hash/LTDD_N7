@@ -6,15 +6,22 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @Component
 public class TokenAuthFilter extends OncePerRequestFilter {
     private final PhienDangNhapRepository sessionRepository;
+    private TaiKhoanRepository accountRepository;
 
     public TokenAuthFilter(PhienDangNhapRepository sessionRepository) {
         this.sessionRepository = sessionRepository;
+    }
+
+    @Autowired(required = false)
+    public void setAccountRepository(TaiKhoanRepository accountRepository) {
+        this.accountRepository = accountRepository;
     }
 
     @Override
@@ -31,29 +38,45 @@ public class TokenAuthFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String token = AuthService.extractBearer(request.getHeader("Authorization"));
         String path = request.getRequestURI();
+        String method = request.getMethod();
 
-        boolean requireAuth = path.startsWith("/api/fridge")
+        boolean requireAuth = (path.startsWith("/api/fridge")
+                        && !(path.startsWith("/api/fridge/images/") && method.equalsIgnoreCase("GET")))
                 || path.startsWith("/api/shopping")
                 || path.startsWith("/api/notifications")
                 || path.startsWith("/api/preferences")
                 || path.startsWith("/api/personalization")
                 || path.startsWith("/api/nutrition")
                 || path.startsWith("/api/profile")
+                || (path.startsWith("/api/ai") && !path.startsWith("/api/ai/media/"))
+                || path.startsWith("/api/engagement")
+                || path.startsWith("/api/meal-plans")
+                || (path.startsWith("/api/learning")
+                        && !(path.startsWith("/api/learning/images/") && method.equalsIgnoreCase("GET")))
+                || path.startsWith("/api/themes")
                 || (path.startsWith("/api/recipes")
-                        && !request.getMethod().equalsIgnoreCase("GET")
-                        && !path.equals("/api/recipes/ai-search"))
-                || path.startsWith("/api/recipes/collections")
+                        && !method.equalsIgnoreCase("GET"))
+                || (path.startsWith("/api/recipes/collections")
+                        && !path.equals("/api/recipes/collections/public"))
                 || path.equals("/api/recipes/favorites")
-                || (path.startsWith("/api/users/") && !request.getMethod().equalsIgnoreCase("GET"))
-                || (path.startsWith("/api/community/") && !request.getMethod().equalsIgnoreCase("GET"))
+                || (path.startsWith("/api/users/") && !method.equalsIgnoreCase("GET"))
+                || (path.startsWith("/api/community/") && !method.equalsIgnoreCase("GET"))
                 || path.equals("/api/community/bookmarks")
-                || (path.startsWith("/api/stories") && !request.getMethod().equalsIgnoreCase("GET"));
+                || (path.startsWith("/api/stories") && !method.equalsIgnoreCase("GET"));
 
         if (token != null && !token.isBlank()) {
             var session = sessionRepository.findByTokenHashAndRevokedFalseAndExpiresAtAfter(
                     AuthService.sha256(token), LocalDateTime.now());
             if (session.isPresent()) {
-                request.setAttribute("accountId", session.get().getAccountId());
+                var accountId = session.get().getAccountId();
+                if (accountRepository != null) {
+                    var acc = accountRepository.findById(accountId);
+                    if (acc.isPresent() && !acc.get().isActive()) {
+                        unauthorized(request, response, "Tài khoản này đã bị tạm khóa.");
+                        return;
+                    }
+                }
+                request.setAttribute("accountId", accountId);
             } else if (requireAuth) {
                 unauthorized(request, response, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
                 return;

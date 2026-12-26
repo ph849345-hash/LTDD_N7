@@ -23,46 +23,54 @@ Future<void> showReportContentDialog(
   String selected = reasons.first;
   final customCtrl = TextEditingController();
 
-  final submitted = await showDialog<String>(
+  final submitted = await SmartCookDialog.show<String>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDlg) => AlertDialog(
-        title: const Text('Báo cáo nội dung vi phạm'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ...reasons.map(
-                (r) => RadioListTile<String>(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(r, style: ctx.scText.bodySmall),
-                  value: r,
-                  groupValue: selected,
-                  onChanged: (v) => setDlg(() => selected = v ?? r),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SmartCookTextField(
-                controller: customCtrl,
-                label: 'Ghi chú thêm (không bắt buộc)',
-                maxLines: 2,
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Hủy')),
-          ElevatedButton(
-            onPressed: () {
-              final extra = customCtrl.text.trim();
-              Navigator.pop(ctx, extra.isEmpty ? selected : '$selected: $extra');
+    icon: 'close',
+    title: 'Báo cáo nội dung vi phạm',
+    content: StatefulBuilder(
+      builder: (ctx, setDlg) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          RadioGroup<String>(
+            groupValue: selected,
+            onChanged: (v) {
+              if (v != null) {
+                setDlg(() => selected = v);
+              }
             },
-            child: const Text('Gửi báo cáo'),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: reasons
+                  .map(
+                    (r) => RadioListTile<String>(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(r, style: ctx.scText.bodySmall),
+                      value: r,
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SmartCookTextField(
+            controller: customCtrl,
+            label: 'Ghi chú thêm (không bắt buộc)',
+            maxLines: 2,
           ),
         ],
       ),
     ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Hủy')),
+      ElevatedButton(
+        onPressed: () {
+          final extra = customCtrl.text.trim();
+          Navigator.pop(context, extra.isEmpty ? selected : '$selected: $extra');
+        },
+        child: const Text('Gửi báo cáo'),
+      ),
+    ],
   );
   customCtrl.dispose();
   if (submitted == null || !context.mounted) return;
@@ -108,9 +116,16 @@ class _ChallengesAndBadgesScreenState extends State<ChallengesAndBadgesScreen> {
     try {
       final results = await Future.wait([_api.listChallenges(), _api.listBadges()]);
       if (!mounted) return;
+      final chList = results[0] as List<CookingChallenge>;
+      final badgeList = results[1] as List<EarnedBadge>;
+      await widget.state.syncEngagementProgress(
+        badgesCount: badgeList.length,
+        completedChallenges: chList.where((c) => c.completed).length,
+      );
+      if (!mounted) return;
       setState(() {
-        _challenges = results[0] as List<CookingChallenge>;
-        _badges = results[1] as List<EarnedBadge>;
+        _challenges = chList;
+        _badges = badgeList;
       });
     } catch (_) {
       if (!mounted) return;
@@ -128,8 +143,15 @@ class _ChallengesAndBadgesScreenState extends State<ChallengesAndBadgesScreen> {
   }
 
   Future<void> _logOne(CookingChallenge ch) async {
+    final beforeDone = _challenges.where((e) => e.completed).length;
     final msg = await _api.logChallengeProgress(ch.id);
     await _load();
+    final afterDone = _challenges.where((e) => e.completed).length;
+    await widget.state.syncEngagementProgress(
+      badgesCount: _badges.length,
+      completedChallenges: afterDone,
+      completedNewChallenge: afterDone > beforeDone,
+    );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
@@ -297,46 +319,43 @@ class _KitchenDiaryScreenState extends State<KitchenDiaryScreen> {
     final dishCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
     int rating = 5;
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Ghi nhật ký vào bếp'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+      icon: 'edit',
+      title: 'Ghi nhật ký vào bếp',
+      content: StatefulBuilder(
+        builder: (ctx, setDlg) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SmartCookTextField(controller: dishCtrl, label: 'Tên món đã nấu *'),
+            const SizedBox(height: 10),
+            SmartCookTextField(controller: noteCtrl, label: 'Cảm nhận / Kinh nghiệm rút ra', maxLines: 3),
+            const SizedBox(height: 10),
+            Row(
               children: [
-                SmartCookTextField(controller: dishCtrl, label: 'Tên món đã nấu *'),
-                const SizedBox(height: 10),
-                SmartCookTextField(controller: noteCtrl, label: 'Cảm nhận / Kinh nghiệm rút ra', maxLines: 3),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Text('Đánh giá: ', style: ctx.scText.label),
-                    ...List.generate(
-                      5,
-                      (i) => IconButton(
-                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                        padding: EdgeInsets.zero,
-                        onPressed: () => setDlg(() => rating = i + 1),
-                        icon: SmartCookSvgIcon(
-                          'star',
-                          size: 20,
-                          color: (i + 1) <= rating ? ctx.scColors.accent : ctx.scColors.divider,
-                        ),
-                      ),
+                Text('Đánh giá: ', style: ctx.scText.label),
+                ...List.generate(
+                  5,
+                  (i) => IconButton(
+                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => setDlg(() => rating = i + 1),
+                    icon: SmartCookSvgIcon(
+                      'star',
+                      size: 20,
+                      color: (i + 1) <= rating ? ctx.scColors.accent : ctx.scColors.divider,
                     ),
-                  ],
+                  ),
                 ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Lưu nhật ký')),
           ],
         ),
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Lưu nhật ký')),
+      ],
     );
     final dish = dishCtrl.text.trim();
     final note = noteCtrl.text.trim();
@@ -463,27 +482,24 @@ class _CookTogetherScreenState extends State<CookTogetherScreen> {
     final titleCtrl = TextEditingController();
     final dishCtrl = TextEditingController();
     final descCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Tạo hoạt động "Nấu cùng nhau"'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SmartCookTextField(controller: titleCtrl, label: 'Tiêu đề buổi nấu *'),
-              const SizedBox(height: 10),
-              SmartCookTextField(controller: dishCtrl, label: 'Món ăn nấu chung *'),
-              const SizedBox(height: 10),
-              SmartCookTextField(controller: descCtrl, label: 'Mô tả ngắn', maxLines: 2),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Tạo phòng')),
+      icon: 'community',
+      title: 'Tạo hoạt động "Nấu cùng nhau"',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SmartCookTextField(controller: titleCtrl, label: 'Tiêu đề buổi nấu *'),
+          const SizedBox(height: 10),
+          SmartCookTextField(controller: dishCtrl, label: 'Món ăn nấu chung *'),
+          const SizedBox(height: 10),
+          SmartCookTextField(controller: descCtrl, label: 'Mô tả ngắn', maxLines: 2),
         ],
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Tạo phòng')),
+      ],
     );
     final t = titleCtrl.text.trim();
     final d = dishCtrl.text.trim();
@@ -501,34 +517,33 @@ class _CookTogetherScreenState extends State<CookTogetherScreen> {
     final noteCtrl = TextEditingController();
     XFile? picked;
     final picker = ImagePicker();
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: Text('Tham gia: ${ev.dishName}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SmartCookTextField(controller: noteCtrl, label: 'Cảm nhận thành phẩm', maxLines: 2),
-              const SizedBox(height: 10),
-              SmartCookButton(
-                label: picked == null ? 'Chọn ảnh thành phẩm' : 'Đã chọn 1 ảnh',
-                icon: 'image',
-                secondary: true,
-                height: 40,
-                onPressed: () async {
-                  final f = await picker.pickImage(source: ImageSource.gallery);
-                  if (f != null) setDlg(() => picked = f);
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Gửi & Tham gia')),
+      icon: 'camera',
+      title: 'Tham gia: ${ev.dishName}',
+      content: StatefulBuilder(
+        builder: (ctx, setDlg) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SmartCookTextField(controller: noteCtrl, label: 'Cảm nhận thành phẩm', maxLines: 2),
+            const SizedBox(height: 10),
+            SmartCookButton(
+              label: picked == null ? 'Chọn ảnh thành phẩm' : 'Đã chọn 1 ảnh',
+              icon: 'image',
+              secondary: true,
+              height: 40,
+              onPressed: () async {
+                final f = await picker.pickImage(source: ImageSource.gallery);
+                if (f != null) setDlg(() => picked = f);
+              },
+            ),
           ],
         ),
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Gửi & Tham gia')),
+      ],
     );
     final note = noteCtrl.text.trim();
     noteCtrl.dispose();
@@ -667,23 +682,22 @@ class _PublicCollectionsScreenState extends State<PublicCollectionsScreen> {
   Future<void> _create() async {
     final nameCtrl = TextEditingController();
     final descCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Tạo bộ sưu tập công khai'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SmartCookTextField(controller: nameCtrl, label: 'Tên bộ sưu tập *'),
-            const SizedBox(height: 10),
-            SmartCookTextField(controller: descCtrl, label: 'Mô tả', maxLines: 2),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Tạo công khai')),
+      icon: 'bookmark',
+      title: 'Tạo bộ sưu tập công khai',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SmartCookTextField(controller: nameCtrl, label: 'Tên bộ sưu tập *'),
+          const SizedBox(height: 10),
+          SmartCookTextField(controller: descCtrl, label: 'Mô tả', maxLines: 2),
         ],
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Tạo công khai')),
+      ],
     );
     final name = nameCtrl.text.trim();
     final desc = descCtrl.text.trim();

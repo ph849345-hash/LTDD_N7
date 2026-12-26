@@ -1,10 +1,27 @@
 {
-    "java.compile.nullAnalysis.mode": "automatic",
-    "dart.flutterSdkPath": ".tools/flutter",
+    "java.compile.nullAnalysis.mode": "disabled",
+    "java.import.gradle.enabled": false,
+    "java.import.maven.enabled": true,
+    "java.import.exclusions": [
+        "**/node_modules/**",
+        "**/.metadata/**",
+        "**/archetype-resources/**",
+        "**/META-INF/maven/**",
+        "**/frontend/**"
+    ],
+    "java.jdt.ls.java.home": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.9-hotspot",
+    "java.configuration.runtimes": [
+        {
+            "name": "JavaSE-21",
+            "path": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.9-hotspot",
+            "default": true
+        }
+    ],
+    "dart.flutterSdkPath": "C:\\flutter",
     "dart.runAllTestsWithoutPub": true,
     "dart.env": {
-        "JAVA_HOME": "C:\\Users\\DELL\\.gradle\\jdks\\eclipse_adoptium-21-amd64-windows.2",
-        "ANDROID_HOME": "C:\\Users\\DELL\\AppData\\Local\\Android\\Sdk",
+        "JAVA_HOME": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.9-hotspot",
+        "ANDROID_HOME": "C:\\Users\\ASUS\\AppData\\Local\\Android\\Sdk",
         "NO_PROXY": "127.0.0.1,localhost",
         "HTTP_PROXY": "",
         "HTTPS_PROXY": ""

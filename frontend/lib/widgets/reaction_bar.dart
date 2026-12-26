@@ -1,290 +1,380 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/services.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
-import 'sc_icon.dart';
+import 'liquid_glass.dart';
 
-/// Danh mục 7 biểu tượng cảm xúc kiểu Facebook (render hoàn toàn bằng SVG vector
-/// để hiển thị sắc nét trên mọi nền tảng Web/Mobile không phụ thuộc font emoji hệ thống).
 class ReactionMeta {
   const ReactionMeta({
     required this.key,
+    required this.emoji,
     required this.label,
     required this.color,
-    required this.svgBody,
   });
 
   final String key;
+  final String emoji;
   final String label;
   final Color color;
-  final String svgBody;
 }
 
 class ReactionCatalog {
+  static const ReactionMeta like = ReactionMeta(
+    key: 'like',
+    emoji: '👍',
+    label: 'Thích',
+    color: Color(0xFF1877F2),
+  );
+  static const ReactionMeta love = ReactionMeta(
+    key: 'love',
+    emoji: '❤️',
+    label: 'Yêu thích',
+    color: Color(0xFFE0245E),
+  );
+  static const ReactionMeta haha = ReactionMeta(
+    key: 'haha',
+    emoji: '😆',
+    label: 'Haha',
+    color: Color(0xFFF5A623),
+  );
+  static const ReactionMeta wow = ReactionMeta(
+    key: 'wow',
+    emoji: '😮',
+    label: 'Wow',
+    color: Color(0xFFF5A623),
+  );
+  static const ReactionMeta sad = ReactionMeta(
+    key: 'sad',
+    emoji: '😢',
+    label: 'Buồn',
+    color: Color(0xFF5D87B5),
+  );
+  static const ReactionMeta angry = ReactionMeta(
+    key: 'angry',
+    emoji: '😡',
+    label: 'Phẫn nộ',
+    color: Color(0xFFD94B2B),
+  );
+  static const ReactionMeta care = ReactionMeta(
+    key: 'care',
+    emoji: '🥰',
+    label: 'Thương thương',
+    color: Color(0xFFF59E0B),
+  );
+
+  /// 6 biểu tượng chuẩn trên khay nhấn giữ cảm xúc phong cách Facebook.
   static const List<ReactionMeta> all = [
-    ReactionMeta(
-      key: 'like',
-      label: 'Thích',
-      color: Color(0xFF1877F2),
-      svgBody:
-          '<circle cx="12" cy="12" r="11" fill="#1877F2"/>'
-          '<path d="M7.5 11.2h2.1v5.8H7.5z" fill="#FFFFFF"/>'
-          '<path d="M10.4 17h4.4c.7 0 1.3-.4 1.5-1l1-3.3c.2-.8-.4-1.6-1.2-1.6h-2.5l.4-2.1c.1-.7-.4-1.4-1.1-1.4-.4 0-.8.2-1 .6L10.4 11z" fill="#FFFFFF"/>',
-    ),
-    ReactionMeta(
-      key: 'love',
-      label: 'Yêu thích',
-      color: Color(0xFFF33E58),
-      svgBody:
-          '<circle cx="12" cy="12" r="11" fill="#F33E58"/>'
-          '<path d="M12 17.6s-5.4-3.4-5.4-6.9A3.1 3.1 0 0 1 12 8.7a3.1 3.1 0 0 1 5.4 2c0 3.5-5.4 6.9-5.4 6.9Z" fill="#FFFFFF"/>',
-    ),
-    ReactionMeta(
-      key: 'care',
-      label: 'Thương thương',
-      color: Color(0xFFF59E0B),
-      svgBody:
-          '<circle cx="12" cy="12" r="11" fill="#F7B125"/>'
-          '<path d="M7.8 9.2c.4-.6 1.2-.6 1.6 0M14.6 9.2c.4-.6 1.2-.6 1.6 0" stroke="#2D1B06" stroke-width="1.4" stroke-linecap="round" fill="none"/>'
-          '<path d="M12 18.2s-3.3-2.1-3.3-4.2a1.9 1.9 0 0 1 3.3-1.2 1.9 1.9 0 0 1 3.3 1.2c0 2.1-3.3 4.2-3.3 4.2Z" fill="#F33E58"/>'
-          '<circle cx="7.4" cy="14.2" r="1.4" fill="#FDE68A"/>'
-          '<circle cx="16.6" cy="14.2" r="1.4" fill="#FDE68A"/>',
-    ),
-    ReactionMeta(
-      key: 'haha',
-      label: 'Haha',
-      color: Color(0xFFEAB308),
-      svgBody:
-          '<circle cx="12" cy="12" r="11" fill="#F7B125"/>'
-          '<path d="M6.8 8.3l2.6 1.4-2.6 1.2M17.2 8.3l-2.6 1.4 2.6 1.2" stroke="#2D1B06" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
-          '<path d="M7.2 12.6h9.6c0 2.8-2.1 5-4.8 5s-4.8-2.2-4.8-5Z" fill="#2D1B06"/>'
-          '<path d="M9.4 15.8c.7-.8 1.6-1.1 2.6-1.1s1.9.3 2.6 1.1c-.7.7-1.6 1.1-2.6 1.1s-1.9-.4-2.6-1.1Z" fill="#F33E58"/>',
-    ),
-    ReactionMeta(
-      key: 'wow',
-      label: 'Wow',
-      color: Color(0xFFF59E0B),
-      svgBody:
-          '<circle cx="12" cy="12" r="11" fill="#F7B125"/>'
-          '<path d="M7.2 7.2c.6-.7 1.6-.8 2.4-.4M14.4 6.8c.8-.4 1.8-.3 2.4.4" stroke="#2D1B06" stroke-width="1.3" stroke-linecap="round" fill="none"/>'
-          '<ellipse cx="8.6" cy="10.2" rx="1.1" ry="1.4" fill="#2D1B06"/>'
-          '<ellipse cx="15.4" cy="10.2" rx="1.1" ry="1.4" fill="#2D1B06"/>'
-          '<ellipse cx="12" cy="15.5" rx="2.1" ry="2.8" fill="#2D1B06"/>',
-    ),
-    ReactionMeta(
-      key: 'sad',
-      label: 'Buồn',
-      color: Color(0xFF3B82F6),
-      svgBody:
-          '<circle cx="12" cy="12" r="11" fill="#F7B125"/>'
-          '<path d="M6.8 8.8c.8-.2 1.7-.6 2.3-1.2M17.2 8.8c-.8-.2-1.7-.6-2.3-1.2" stroke="#2D1B06" stroke-width="1.3" stroke-linecap="round" fill="none"/>'
-          '<circle cx="8.8" cy="11" r="1.2" fill="#2D1B06"/>'
-          '<circle cx="15.2" cy="11" r="1.2" fill="#2D1B06"/>'
-          '<path d="M9 16.5c.8-1.3 2-1.8 3-1.8s2.2.5 3 1.8" stroke="#2D1B06" stroke-width="1.5" stroke-linecap="round" fill="none"/>'
-          '<path d="M16.8 12.6s1.4 1.9 1.4 2.9a1.4 1.4 0 0 1-2.8 0c0-1 1.4-2.9 1.4-2.9Z" fill="#3B82F6"/>',
-    ),
-    ReactionMeta(
-      key: 'angry',
-      label: 'Phẫn nộ',
-      color: Color(0xFFEA580C),
-      svgBody:
-          '<circle cx="12" cy="12" r="11" fill="#EA580C"/>'
-          '<path d="M7 8.4l3.3 1.6M17 8.4l-3.3 1.6" stroke="#2D1B06" stroke-width="1.6" stroke-linecap="round"/>'
-          '<circle cx="9" cy="11.6" r="1.1" fill="#2D1B06"/>'
-          '<circle cx="15" cy="11.6" r="1.1" fill="#2D1B06"/>'
-          '<path d="M8.6 16.4c.9-1 2-1.4 3.4-1.4s2.5.4 3.4 1.4" stroke="#2D1B06" stroke-width="1.5" stroke-linecap="round" fill="none"/>',
-    ),
+    like,
+    love,
+    haha,
+    wow,
+    sad,
+    angry,
   ];
 
+  static final Map<String, ReactionMeta> _lookup = {
+    for (final item in all) item.key: item,
+    care.key: care,
+  };
+
   static ReactionMeta byKey(String? key) {
-    if (key == null || key.isEmpty) return all[1];
-    final lower = key.trim().toLowerCase();
-    return all.firstWhere((e) => e.key == lower, orElse: () => all[1]);
+    if (key == null || key.isEmpty) return love;
+    return _lookup[key.toLowerCase()] ?? love;
   }
 }
 
-/// Render 1 biểu tượng cảm xúc SVG kích thước tùy chọn.
 class ReactionIconWidget extends StatelessWidget {
   const ReactionIconWidget(
     this.reactionKey, {
     super.key,
-    this.size = 20,
+    this.size = 18,
   });
 
-  final String reactionKey;
+  final String? reactionKey;
   final double size;
 
   @override
   Widget build(BuildContext context) {
     final meta = ReactionCatalog.byKey(reactionKey);
-    return SvgPicture.string(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${meta.svgBody}</svg>',
-      width: size,
-      height: size,
+    return Text(
+      meta.emoji,
+      style: TextStyle(fontSize: size, height: 1.05),
     );
   }
 }
 
-/// Dải tóm tắt các biểu tượng cảm xúc nhiều nhất + tổng số lượt cảm xúc trên bài viết.
 class ReactionSummaryRow extends StatelessWidget {
   const ReactionSummaryRow({
     super.key,
     required this.post,
-    this.onTap,
   });
 
   final CommunityPost post;
-  final VoidCallback? onTap;
-
-  List<String> _topReactionKeys() {
-    if (post.reactions.isEmpty) {
-      return [post.myReaction ?? (post.liked ? 'love' : 'love')];
-    }
-    final sorted = post.reactions.entries.where((e) => e.value > 0).toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    if (sorted.isEmpty) {
-      return [post.myReaction ?? 'love'];
-    }
-    return sorted.take(3).map((e) => e.key).toList();
-  }
 
   @override
   Widget build(BuildContext context) {
     final t = context.scText;
     final c = context.scColors;
-    final topKeys = post.likes > 0 ? _topReactionKeys() : const <String>[];
-    final activeMeta = post.liked ? ReactionCatalog.byKey(post.myReaction) : null;
+    final total = post.likes;
+    if (total <= 0) {
+      return Text(
+        'Chưa có cảm xúc',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: t.caption,
+      );
+    }
 
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (topKeys.isNotEmpty) ...[
-              SizedBox(
-                width: topKeys.length == 1 ? 18 : 18 + (topKeys.length - 1) * 13.0,
-                height: 18,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    for (int i = 0; i < topKeys.length; i++)
-                      Positioned(
-                        left: i * 13.0,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(color: c.surface, width: 1.4),
-                          ),
-                          child: ReactionIconWidget(topKeys[i], size: 16),
-                        ),
-                      ),
-                  ],
+    final counts = <String, int>{};
+    post.reactions.forEach((k, v) {
+      if (v > 0) counts[k] = v;
+    });
+    if (counts.isEmpty) {
+      final fallbackKey = (post.myReaction != null && post.myReaction!.isNotEmpty)
+          ? post.myReaction!
+          : 'love';
+      counts[fallbackKey] = total;
+    }
+
+    const order = ['like', 'love', 'care', 'haha', 'wow', 'sad', 'angry'];
+    final sortedKeys = counts.keys.toList()
+      ..sort((a, b) {
+        final cmp = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
+        if (cmp != 0) return cmp;
+        final ia = order.indexOf(a);
+        final ib = order.indexOf(b);
+        return (ia == -1 ? 99 : ia).compareTo(ib == -1 ? 99 : ib);
+      });
+    final topKeys = sortedKeys.take(3).toList();
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 14.0 + (topKeys.length - 1) * 12.0 + 4,
+          height: 20,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              for (int i = 0; i < topKeys.length; i++)
+                Positioned(
+                  left: i * 12.0,
+                  child: Container(
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      color: c.surface,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: c.surface, width: 1.5),
+                    ),
+                    child: Center(
+                      child: ReactionIconWidget(topKeys[i], size: 12),
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-            ] else ...[
-              SmartCookSvgIcon('heart', size: 15, color: c.textSecondary),
-              const SizedBox(width: 5),
             ],
-            Text(
-              '${post.likes}',
-              style: t.caption.copyWith(
-                color: activeMeta?.color ?? c.textSecondary,
-                fontWeight: post.liked ? FontWeight.w700 : FontWeight.w600,
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
+        const SizedBox(width: 4),
+        Text(
+          '$total',
+          style: t.caption.copyWith(fontWeight: FontWeight.w700),
+        ),
+      ],
     );
   }
 }
 
-/// Nút bấm cảm xúc kiểu Facebook:
-/// * Chạm nhanh: bật/tắt cảm xúc.
-/// * Nhấn giữ hoặc bấm nút khay cảm xúc bên cạnh: mở thanh 7 cảm xúc
-///   (Thích, Yêu thích, Thương thương, Haha, Wow, Buồn, Phẫn nộ).
-class PostReactionControl extends StatelessWidget {
+/// Nút thả cảm xúc phong cách Facebook:
+/// - Nhấn 1 lần: mặc định thả `👍 Thích` nếu chưa có cảm xúc; nếu đã có cảm xúc thì gỡ bỏ.
+/// - Nhấn giữ + trượt ngón tay hoặc bấm nút mở rộng: hiện thanh kính nổi 6 biểu tượng
+///   (`👍 Thích`, `❤️ Yêu thích`, `😆 Haha`, `😮 Wow`, `😢 Buồn`, `😡 Phẫn nộ`),
+///   phóng to biểu tượng đang chọn kèm nhãn nổi và thả tay để chọn.
+class PostReactionControl extends StatefulWidget {
   const PostReactionControl({
     super.key,
     required this.post,
     required this.onSelectReaction,
+    this.enabled = true,
     this.compact = false,
   });
 
   final CommunityPost post;
   final ValueChanged<String?> onSelectReaction;
+  final bool enabled;
   final bool compact;
 
-  Future<void> _openReactionPicker(BuildContext anchorContext) async {
-    final renderObject = anchorContext.findRenderObject();
-    final overlayObj = Overlay.maybeOf(anchorContext)?.context.findRenderObject();
-    if (renderObject is! RenderBox || overlayObj is! RenderBox) {
-      await _showFallbackReactionSheet(anchorContext);
+  @override
+  State<PostReactionControl> createState() => _PostReactionControlState();
+}
+
+class _PostReactionControlState extends State<PostReactionControl> {
+  final GlobalKey _anchorKey = GlobalKey();
+  late final List<GlobalKey> _optionKeys = List.generate(ReactionCatalog.all.length, (_) => GlobalKey());
+  OverlayEntry? _overlayEntry;
+  final ValueNotifier<int?> _hoveredIndex = ValueNotifier<int?>(null);
+  Rect _trayRect = Rect.zero;
+  bool _longPressDragActive = false;
+  bool _enteredTrayDuringDrag = false;
+
+  @override
+  void dispose() {
+    _removeOverlay();
+    _hoveredIndex.dispose();
+    super.dispose();
+  }
+
+  void _removeOverlay() {
+    _overlayEntry?.remove();
+    _overlayEntry = null;
+    _hoveredIndex.value = null;
+    _longPressDragActive = false;
+    _enteredTrayDuringDrag = false;
+  }
+
+  void _selectReactionKey(String? reactionKey) {
+    if (!widget.enabled) return;
+    widget.onSelectReaction(reactionKey);
+  }
+
+  void _handlePrimaryTap() {
+    if (!widget.enabled) return;
+    if (_overlayEntry != null) {
+      _removeOverlay();
+      return;
+    }
+    HapticFeedback.selectionClick();
+    // Chạm đơn: chưa có cảm xúc -> mặc định 👍 Thích; đã có cảm xúc -> bỏ cảm xúc.
+    _selectReactionKey(widget.post.liked ? null : ReactionCatalog.like.key);
+  }
+
+  void _toggleTrayFromPickerButton() {
+    if (!widget.enabled) return;
+    if (_overlayEntry != null) {
+      _removeOverlay();
+      return;
+    }
+    _showOverlayTray(fromLongPress: false);
+  }
+
+  void _showOverlayTray({required bool fromLongPress}) {
+    _overlayEntry?.remove();
+    _overlayEntry = null;
+
+    final box = _anchorKey.currentContext?.findRenderObject() as RenderBox?;
+    final overlayState = Overlay.maybeOf(context, rootOverlay: true);
+    if (box == null || !box.attached || overlayState == null) return;
+
+    final mq = MediaQuery.of(context);
+    final screen = mq.size;
+    final pad = mq.padding;
+    final anchorPos = box.localToGlobal(Offset.zero);
+    final anchorRect = anchorPos & box.size;
+
+    final trayWidth = math.min<double>(296.0, math.max<double>(220.0, screen.width - 20.0));
+    const double trayHeight = 52.0;
+
+    final left = (anchorRect.left - 4.0)
+        .clamp(10.0, math.max<double>(10.0, screen.width - trayWidth - 10.0))
+        .toDouble();
+    final preferTop = anchorRect.top - trayHeight - 10.0;
+    final openBelow = preferTop < (pad.top + 8.0);
+    final double top = openBelow
+        ? (anchorRect.bottom + 8.0)
+            .clamp(
+              pad.top + 8.0,
+              math.max<double>(pad.top + 8.0, screen.height - pad.bottom - trayHeight - 10.0),
+            )
+            .toDouble()
+        : preferTop;
+
+    _trayRect = Rect.fromLTWH(left, top, trayWidth, trayHeight);
+    _longPressDragActive = fromLongPress;
+    _enteredTrayDuringDrag = false;
+    _hoveredIndex.value = null;
+
+    final entry = OverlayEntry(
+      builder: (overlayCtx) {
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  if (!_longPressDragActive) _removeOverlay();
+                },
+                onPanDown: (_) {
+                  if (!_longPressDragActive) _removeOverlay();
+                },
+              ),
+            ),
+            Positioned(
+              left: left,
+              top: top,
+              width: trayWidth,
+              child: _FloatingReactionDock(
+                postId: widget.post.id,
+                selectedKey: widget.post.liked ? widget.post.myReaction : null,
+                openBelow: openBelow,
+                hoveredIndex: _hoveredIndex,
+                optionKeys: _optionKeys,
+                onPick: (pickedKey) {
+                  _removeOverlay();
+                  _selectReactionKey(pickedKey);
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    overlayState.insert(entry);
+    _overlayEntry = entry;
+  }
+
+  void _updateHoverFromGlobal(Offset globalPos) {
+    if (_overlayEntry == null || _trayRect == Rect.zero) return;
+    // Cho phép trượt ngón tay rộng theo chiều dọc quanh khay (~72px trên / 46px dưới)
+    final verticalActive = globalPos.dy >= _trayRect.top - 72 &&
+        globalPos.dy <= _trayRect.bottom + 46;
+    final horizontalActive = globalPos.dx >= _trayRect.left - 24 &&
+        globalPos.dx <= _trayRect.right + 24;
+
+    if (!verticalActive || !horizontalActive) {
+      if (_hoveredIndex.value != null) {
+        _hoveredIndex.value = null;
+      }
       return;
     }
 
-    final targetTopLeft = renderObject.localToGlobal(Offset.zero, ancestor: overlayObj);
-    final overlaySize = overlayObj.size;
-    final barWidth = 304.0;
-    final left = (targetTopLeft.dx - 12).clamp(12.0, (overlaySize.width - barWidth - 12).clamp(12.0, overlaySize.width));
-    final preferTop = targetTopLeft.dy - 68;
-    final top = preferTop >= 20 ? preferTop : (targetTopLeft.dy + renderObject.size.height + 8);
-
-    final picked = await showGeneralDialog<String>(
-      context: anchorContext,
-      barrierDismissible: true,
-      barrierLabel: 'Chọn cảm xúc',
-      barrierColor: Colors.black26,
-      transitionDuration: const Duration(milliseconds: 140),
-      pageBuilder: (dlgCtx, _, __) => Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: () => Navigator.of(dlgCtx).pop(),
-            ),
-          ),
-          Positioned(
-            left: left,
-            top: top,
-            child: Material(
-              color: Colors.transparent,
-              child: _ReactionTrayCard(
-                currentReaction: post.liked ? (post.myReaction ?? 'love') : null,
-                onPick: (key) => Navigator.of(dlgCtx).pop(key),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-
-    if (picked != null) {
-      onSelectReaction(picked);
+    _enteredTrayDuringDrag = true;
+    int? bestIdx;
+    double bestDist = double.infinity;
+    for (int i = 0; i < _optionKeys.length; i++) {
+      final ro = _optionKeys[i].currentContext?.findRenderObject();
+      if (ro is RenderBox && ro.attached) {
+        final cx = ro.localToGlobal(ro.size.center(Offset.zero)).dx;
+        final d = (globalPos.dx - cx).abs();
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
     }
-  }
-
-  Future<void> _showFallbackReactionSheet(BuildContext context) async {
-    final c = context.scColors;
-    final picked = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: c.surface,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-          child: _ReactionTrayCard(
-            currentReaction: post.liked ? (post.myReaction ?? 'love') : null,
-            onPick: (key) => Navigator.of(ctx).pop(key),
-          ),
-        ),
-      ),
-    );
-    if (picked != null) {
-      onSelectReaction(picked);
+    if (bestIdx == null) {
+      const itemCount = 6;
+      final innerLeft = _trayRect.left + 8;
+      final innerWidth = math.max(1.0, _trayRect.width - 16);
+      final slotWidth = innerWidth / itemCount;
+      final relX = (globalPos.dx - innerLeft).clamp(0.0, innerWidth - 0.1);
+      bestIdx = (relX / slotWidth).floor().clamp(0, itemCount - 1);
+    }
+    if (_hoveredIndex.value != bestIdx) {
+      _hoveredIndex.value = bestIdx;
+      HapticFeedback.selectionClick();
     }
   }
 
@@ -292,43 +382,73 @@ class PostReactionControl extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
-    final hasReacted = post.liked;
-    final activeMeta = hasReacted ? ReactionCatalog.byKey(post.myReaction) : null;
+    final post = widget.post;
+    final activeMeta = post.liked ? ReactionCatalog.byKey(post.myReaction) : null;
 
     return Row(
-      mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
+      key: _anchorKey,
       mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(
-          child: InkWell(
-            onTap: () => onSelectReaction(null),
-            onLongPress: () => _openReactionPicker(context),
-            borderRadius: BorderRadius.circular(10),
+          child: GestureDetector(
+            key: ValueKey('reaction-main-btn-${post.id}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: _handlePrimaryTap,
+            onLongPressStart: (details) {
+              if (!widget.enabled) return;
+              HapticFeedback.mediumImpact();
+              _showOverlayTray(fromLongPress: true);
+              _updateHoverFromGlobal(details.globalPosition);
+            },
+            onLongPressMoveUpdate: (details) {
+              if (!widget.enabled) return;
+              _updateHoverFromGlobal(details.globalPosition);
+            },
+            onLongPressEnd: (_) {
+              if (!widget.enabled) return;
+              final hovered = _hoveredIndex.value;
+              if (_enteredTrayDuringDrag && hovered != null) {
+                final picked = ReactionCatalog.all[hovered].key;
+                _removeOverlay();
+                HapticFeedback.lightImpact();
+                _selectReactionKey(picked);
+              } else {
+                // Nếu chỉ nhấn giữ tại chỗ mà chưa trượt qua khay, giữ khay mở để người dùng chạm chọn.
+                _longPressDragActive = false;
+              }
+            },
+            onLongPressCancel: () {
+              if (_longPressDragActive) {
+                _removeOverlay();
+              }
+            },
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 6, vertical: 6),
+              padding: EdgeInsets.symmetric(
+                vertical: widget.compact ? 4 : 6,
+                horizontal: widget.compact ? 4 : 6,
+              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   if (activeMeta != null)
-                    ReactionIconWidget(activeMeta.key, size: compact ? 16 : 18)
+                    ReactionIconWidget(activeMeta.key, size: widget.compact ? 15 : 17)
                   else
-                    SmartCookSvgIcon(
-                      'heart',
-                      size: compact ? 16 : 18,
+                    Icon(
+                      Icons.thumb_up_alt_outlined,
+                      size: widget.compact ? 15 : 17,
                       color: c.textSecondary,
                     ),
-                  const SizedBox(width: 5),
+                  SizedBox(width: widget.compact ? 4 : 5),
                   Flexible(
                     child: Text(
-                      compact
-                          ? (hasReacted ? '${post.likes} ${activeMeta!.label}' : '${post.likes}')
-                          : (hasReacted ? activeMeta!.label : 'Cảm xúc'),
+                      activeMeta != null ? activeMeta.label : 'Thích',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: t.caption.copyWith(
+                        fontSize: widget.compact ? 11.5 : null,
                         color: activeMeta?.color ?? c.textSecondary,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: activeMeta != null ? FontWeight.w700 : FontWeight.w500,
                       ),
                     ),
                   ),
@@ -337,19 +457,16 @@ class PostReactionControl extends StatelessWidget {
             ),
           ),
         ),
-        Tooltip(
-          message: 'Chọn biểu tượng cảm xúc',
-          child: InkWell(
-            key: ValueKey('reaction-picker-btn-${post.id}'),
-            onTap: () => _openReactionPicker(context),
-            borderRadius: BorderRadius.circular(10),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
-              child: SmartCookSvgIcon(
-                'chevron-down',
-                size: 13,
-                color: activeMeta?.color ?? c.textSecondary,
-              ),
+        InkWell(
+          key: ValueKey('reaction-picker-btn-${post.id}'),
+          onTap: _toggleTrayFromPickerButton,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
+            child: Icon(
+              Icons.keyboard_arrow_up_rounded,
+              size: 15,
+              color: c.textSecondary,
             ),
           ),
         ),
@@ -358,53 +475,216 @@ class PostReactionControl extends StatelessWidget {
   }
 }
 
-class _ReactionTrayCard extends StatelessWidget {
-  const _ReactionTrayCard({
-    required this.currentReaction,
+class _FloatingReactionDock extends StatefulWidget {
+  const _FloatingReactionDock({
+    required this.postId,
+    required this.selectedKey,
+    required this.openBelow,
+    required this.hoveredIndex,
+    required this.optionKeys,
     required this.onPick,
   });
 
-  final String? currentReaction;
+  final String postId;
+  final String? selectedKey;
+  final bool openBelow;
+  final ValueNotifier<int?> hoveredIndex;
+  final List<GlobalKey> optionKeys;
   final ValueChanged<String> onPick;
+
+  @override
+  State<_FloatingReactionDock> createState() => _FloatingReactionDockState();
+}
+
+class _FloatingReactionDockState extends State<_FloatingReactionDock>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _enterCtrl;
+  late final Animation<double> _scaleAnim;
+  late final Animation<double> _fadeAnim;
+
+  @override
+  void initState() {
+    super.initState();
+    _enterCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 190),
+    );
+    _scaleAnim = Tween<double>(begin: 0.86, end: 1.0)
+        .chain(CurveTween(curve: Curves.easeOutBack))
+        .animate(_enterCtrl);
+    _fadeAnim = Tween<double>(begin: 0.0, end: 1.0)
+        .chain(CurveTween(curve: Curves.easeOut))
+        .animate(_enterCtrl);
+    _enterCtrl.forward();
+  }
+
+  @override
+  void dispose() {
+    _enterCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.scColors;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: c.surfaceElevated,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: c.divider),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: ReactionCatalog.all.map((meta) {
-          final isSelected = currentReaction == meta.key;
-          return Tooltip(
-            message: meta.label,
-            child: InkWell(
-              onTap: () => onPick(meta.key),
+    final motion = SmartCookMotionScope.of(context);
+    const items = ReactionCatalog.all;
+
+    Widget dock = ValueListenableBuilder<int?>(
+      valueListenable: widget.hoveredIndex,
+      builder: (ctx, hovered, _) {
+        return Material(
+          color: Colors.transparent,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                padding: const EdgeInsets.all(5),
-                decoration: BoxDecoration(
-                  color: isSelected ? meta.color.withValues(alpha: 0.18) : Colors.transparent,
-                  shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: c.isDark ? 0.42 : 0.16),
+                  blurRadius: 20,
+                  offset: const Offset(0, 6),
                 ),
-                child: ReactionIconWidget(meta.key, size: isSelected ? 30 : 27),
+              ],
+            ),
+            child: LiquidGlassBox(
+              key: ValueKey('reaction-tray-${widget.postId}'),
+              level: LiquidGlassLevel.premium,
+              borderRadius: BorderRadius.circular(999),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  for (int i = 0; i < items.length; i++)
+                    _DockEmojiOption(
+                      key: widget.optionKeys[i],
+                      meta: items[i],
+                      isSelected: widget.selectedKey == items[i].key,
+                      isHovered: hovered == i,
+                      openBelow: widget.openBelow,
+                      onHoverChanged: (entering) {
+                        if (entering) {
+                          widget.hoveredIndex.value = i;
+                        } else if (widget.hoveredIndex.value == i) {
+                          widget.hoveredIndex.value = null;
+                        }
+                      },
+                      onTap: () => widget.onPick(items[i].key),
+                    ),
+                ],
               ),
             ),
-          );
-        }).toList(),
+          ),
+        );
+      },
+    );
+
+    if (!motion.enabled) return dock;
+
+    return FadeTransition(
+      opacity: _fadeAnim,
+      child: ScaleTransition(
+        alignment: widget.openBelow ? Alignment.topCenter : Alignment.bottomCenter,
+        scale: _scaleAnim,
+        child: dock,
+      ),
+    );
+  }
+}
+
+class _DockEmojiOption extends StatelessWidget {
+  const _DockEmojiOption({
+    super.key,
+    required this.meta,
+    required this.isSelected,
+    required this.isHovered,
+    required this.openBelow,
+    required this.onHoverChanged,
+    required this.onTap,
+  });
+
+  final ReactionMeta meta;
+  final bool isSelected;
+  final bool isHovered;
+  final bool openBelow;
+  final ValueChanged<bool> onHoverChanged;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    final motion = SmartCookMotionScope.of(context);
+    final double scale = isHovered ? 1.42 : (isSelected ? 1.12 : 1.0);
+    final double dy = isHovered ? (openBelow ? 6.0 : -8.0) : 0.0;
+
+    return Expanded(
+      child: MouseRegion(
+        onEnter: (_) => onHoverChanged(true),
+        onExit: (_) => onHoverChanged(false),
+        cursor: SystemMouseCursors.click,
+        child: Tooltip(
+          message: meta.label,
+          child: Semantics(
+            button: true,
+            label: meta.label,
+            child: InkWell(
+              key: ValueKey('reaction-tray-option-${meta.key}'),
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(999),
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  AnimatedContainer(
+                    duration: motion.ms(130),
+                    curve: Curves.easeOutBack,
+                    transform: Matrix4.identity()
+                      ..translateByDouble(0.0, dy, 0.0, 1.0)
+                      ..scaleByDouble(scale, scale, 1.0, 1.0),
+                    transformAlignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? meta.color.withValues(alpha: c.isDark ? 0.24 : 0.14)
+                          : Colors.transparent,
+                      shape: BoxShape.circle,
+                    ),
+                    child: ReactionIconWidget(meta.key, size: 22),
+                  ),
+                  if (isHovered)
+                    Positioned(
+                      top: openBelow ? null : -34,
+                      bottom: openBelow ? -34 : null,
+                      child: IgnorePointer(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: c.isDark ? const Color(0xFF1E2420) : const Color(0xFF1B241E),
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.22),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            meta.label,
+                            maxLines: 1,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

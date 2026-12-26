@@ -94,9 +94,9 @@ class _MainShellState extends State<MainShell> {
     ];
 
     return DecorativeScaffold(
-      extendBody: false,
+      extendBody: true,
       showDecoration: true,
-      decorationOpacity: 0.90,
+      decorationOpacity: 0.72,
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680),
@@ -115,6 +115,7 @@ class _MainShellState extends State<MainShell> {
       bottomNavigationBar: SmartCookBottomNavigation(
         items: _navItems,
         currentIndex: _selectedTab,
+        smartExpandable: widget.state.smartNavEnabled,
         onTap: (idx) {
           if (widget.state.selectedTab != idx) {
             widget.state.setTab(idx);

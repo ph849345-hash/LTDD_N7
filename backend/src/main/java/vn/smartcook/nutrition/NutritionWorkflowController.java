@@ -4,12 +4,14 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.fridge.FridgeController;
+import vn.smartcook.learning.LearningAndProgressionService;
 import vn.smartcook.nutrition.NutritionWorkflowDtos.*;
 import vn.smartcook.recipe.CongThuc;
 import vn.smartcook.recipe.CongThucRepository;
@@ -22,6 +24,12 @@ public class NutritionWorkflowController {
     private final FoodDiaryService foodDiaryService;
     private final FridgeController fridgeController;
     private final CongThucRepository recipeRepo;
+    private LearningAndProgressionService learningService;
+
+    @Autowired(required = false)
+    public void setLearningService(LearningAndProgressionService learningService) {
+        this.learningService = learningService;
+    }
 
     public NutritionWorkflowController(
             NutritionFoodService foodService,
@@ -208,6 +216,10 @@ public class NutritionWorkflowController {
             parts.add("Đã hoàn thành món \"" + fullNutrition.recipeName() + "\".");
         }
 
+        if (doDiary && diarySaved && learningService != null) {
+            learningService.recordRecipeCompleted(accountId);
+        }
+
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("cookingSessionId", sessionId);
         res.put("recipeNutrition", fullNutrition);
@@ -271,6 +283,21 @@ public class NutritionWorkflowController {
     public Map<String, Object> deleteDiaryEntry(@PathVariable UUID id, HttpServletRequest request) {
         foodDiaryService.deleteEntry(accountId(request), id);
         return Map.of("message", "Đã xóa mục khỏi nhật ký dinh dưỡng.");
+    }
+
+    @GetMapping("/goal")
+    public Map<String, Object> getDailyGoal(HttpServletRequest request) {
+        DailyNutritionGoalDto goal = foodDiaryService.resolveDailyGoal(accountId(request));
+        return Map.of("goal", goal);
+    }
+
+    @PutMapping("/goal")
+    public Map<String, Object> updateDailyGoal(
+            @RequestBody(required = false) DailyGoalUpdateRequest req,
+            HttpServletRequest request
+    ) {
+        DailyNutritionGoalDto goal = foodDiaryService.saveDailyGoal(accountId(request), req);
+        return Map.of("goal", goal, "message", "Đã cập nhật mục tiêu dinh dưỡng hàng ngày.");
     }
 
     private UUID accountId(HttpServletRequest request) {

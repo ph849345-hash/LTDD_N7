@@ -214,4 +214,109 @@ class HealthProfileServiceTest {
         assertEquals(70.5, res.profile().weightKg());
         assertEquals(23.0, res.bmi().bmi());
     }
+
+    @Test
+    void evaluateBmi_marksPregnantOrMedicalConditionAsSpecialWithoutAdultThresholds() {
+        BmiEvaluationDto eval = service.evaluateBmi(64.0, 160.0, 27, true);
+        assertEquals(25.0, eval.bmi());
+        assertTrue(eval.isAdult());
+        assertFalse(eval.adultClassificationApplicable());
+        assertEquals("special_condition", eval.categoryCode());
+        assertNull(eval.minHealthyWeightKg());
+        assertNull(eval.maxHealthyWeightKg());
+        assertTrue(eval.guidance().contains("thai kỳ"));
+    }
+
+    @Test
+    void periodFilterAndActivityCrudAndHealthReportWorkAndExcludeAllergies() {
+        UUID uid = UUID.randomUUID();
+        NhatKyHoatDongRepository actRepo = mock(NhatKyHoatDongRepository.class);
+        vn.smartcook.recipe.CongThucRepository rRepo = mock(vn.smartcook.recipe.CongThucRepository.class);
+        MucTieuDinhDuongRepository gRepo = mock(MucTieuDinhDuongRepository.class);
+        service.setActivityRepo(actRepo);
+        service.setRecipeRepo(rRepo);
+        service.setGoalRepo(gRepo);
+
+        HoSoSucKhoe hp = new HoSoSucKhoe();
+        hp.setAccountId(uid);
+        hp.setAge(26);
+        hp.setGender("nu");
+        hp.setHeightCm(new BigDecimal("162.00"));
+        hp.setWeightKg(new BigDecimal("60.00"));
+        hp.setStartWeightKg(new BigDecimal("64.00"));
+        hp.setTargetWeightKg(new BigDecimal("56.00"));
+        hp.setWeightGoal("giam_can");
+        hp.setActivityLevel("van_dong_vua");
+        hp.setDietModes("it_chat_beo");
+        hp.setAllergies("Tôm");
+        hp.setDislikes("");
+
+        LichSuCanNang old90 = new LichSuCanNang();
+        old90.setId(UUID.randomUUID());
+        old90.setAccountId(uid);
+        old90.setRecordedDate(LocalDate.now().minusDays(60));
+        old90.setWeightKg(new BigDecimal("64.00"));
+
+        LichSuCanNang recent5 = new LichSuCanNang();
+        recent5.setId(UUID.randomUUID());
+        recent5.setAccountId(uid);
+        recent5.setRecordedDate(LocalDate.now().minusDays(2));
+        recent5.setWeightKg(new BigDecimal("60.00"));
+
+        when(healthRepo.findById(uid)).thenReturn(Optional.of(hp));
+        when(prefRepo.findById(uid)).thenReturn(Optional.empty());
+        when(accountRepo.findById(uid)).thenReturn(Optional.empty());
+        when(gRepo.findById(uid)).thenReturn(Optional.empty());
+        when(weightRepo.findByAccountIdOrderByRecordedDateAscCreatedAtAsc(uid))
+                .thenReturn(List.of(old90, recent5));
+
+        List<WeightHistoryEntryDto> sevenDays = service.listWeightHistory(uid, "7d");
+        assertEquals(1, sevenDays.size());
+        assertEquals(60.0, sevenDays.get(0).weightKg());
+
+        List<NhatKyHoatDong> savedActs = new ArrayList<>();
+        when(actRepo.save(any(NhatKyHoatDong.class))).thenAnswer(inv -> {
+            NhatKyHoatDong a = inv.getArgument(0);
+            if (a.getId() == null) a.setId(UUID.randomUUID());
+            savedActs.add(a);
+            return a;
+        });
+        when(actRepo.findByAccountIdAndActivityDateGreaterThanEqualOrderByActivityDateDescCreatedAtDesc(eq(uid), any()))
+                .thenAnswer(inv -> List.copyOf(savedActs));
+
+        ActivityLogDto added = service.addActivity(
+                uid,
+                new ActivityLogRequest("chay_bo", LocalDate.now(), 30, "trung_binh", "Sáng sớm")
+        );
+        assertEquals("Chạy bộ", added.activityLabel());
+        assertEquals(30, added.durationMinutes());
+        assertTrue(added.isEstimate());
+        assertTrue(added.estimatedCaloriesKcal() > 100);
+
+        vn.smartcook.recipe.CongThuc unsafeShrimp = new vn.smartcook.recipe.CongThuc();
+        unsafeShrimp.setId(UUID.randomUUID());
+        unsafeShrimp.setName("Canh chua tôm");
+        unsafeShrimp.setCategory("Món trưa");
+        unsafeShrimp.setDescription("Tôm tươi nấu chua");
+        unsafeShrimp.setVerificationStatus("VERIFIED");
+        unsafeShrimp.setImageUrl("/images/tom.jpg");
+
+        vn.smartcook.recipe.CongThuc safeChicken = new vn.smartcook.recipe.CongThuc();
+        safeChicken.setId(UUID.randomUUID());
+        safeChicken.setName("Ức gà hấp cải xanh");
+        safeChicken.setCategory("Món trưa");
+        safeChicken.setDescription("Ức gà luộc hấp thanh đạm ít dầu");
+        safeChicken.setVerificationStatus("VERIFIED");
+        safeChicken.setImageUrl("/images/ga.jpg");
+
+        when(rRepo.findAll()).thenReturn(List.of(unsafeShrimp, safeChicken));
+
+        HealthReportResponse report = service.getHealthReport(uid, "30d");
+        assertTrue(report.configured());
+        assertNotNull(report.goalProgress());
+        assertEquals(50.0, report.goalProgress().progressPercent());
+        assertEquals(1, report.activities().size());
+        assertFalse(report.dailyMenu().isEmpty());
+        assertTrue(report.dailyMenu().stream().noneMatch(m -> m.dishName().contains("tôm")));
+    }
 }

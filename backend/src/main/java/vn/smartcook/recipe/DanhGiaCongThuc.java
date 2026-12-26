@@ -24,6 +24,15 @@ public class DanhGiaCongThuc {
     @Column(name = "noi_dung", nullable = false, length = 1500)
     private String comment = "";
 
+    @Column(name = "da_nau_thu", nullable = false)
+    private boolean cookedTested = false;
+
+    @Column(name = "do_chinh_xac")
+    private Integer accuracyRating;
+
+    @Column(name = "nhan_xet_dinh_luong", length = 60)
+    private String feasibilityNote;
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
@@ -58,4 +67,10 @@ public class DanhGiaCongThuc {
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+    public boolean isCookedTested() { return cookedTested; }
+    public void setCookedTested(boolean cookedTested) { this.cookedTested = cookedTested; }
+    public Integer getAccuracyRating() { return accuracyRating; }
+    public void setAccuracyRating(Integer accuracyRating) { this.accuracyRating = accuracyRating; }
+    public String getFeasibilityNote() { return feasibilityNote; }
+    public void setFeasibilityNote(String feasibilityNote) { this.feasibilityNote = feasibilityNote; }
 }

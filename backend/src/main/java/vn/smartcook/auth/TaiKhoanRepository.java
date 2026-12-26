@@ -32,6 +32,8 @@ public interface TaiKhoanRepository extends JpaRepository<TaiKhoan, UUID> {
                    LOWER(t.fullName) LIKE LOWER(CONCAT('%', :q, '%'))
                 OR (t.username IS NOT NULL AND LOWER(t.username) LIKE LOWER(CONCAT('%', :q, '%')))
                 OR (t.bio IS NOT NULL AND LOWER(t.bio) LIKE LOWER(CONCAT('%', :q, '%')))
+                OR (t.specialty IS NOT NULL AND LOWER(t.specialty) LIKE LOWER(CONCAT('%', :q, '%')))
+                OR (t.roleBadge IS NOT NULL AND LOWER(t.roleBadge) LIKE LOWER(CONCAT('%', :q, '%')))
               )
             ORDER BY t.createdAt DESC
             """)

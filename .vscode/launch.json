@@ -2,6 +2,18 @@
     "version": "0.2.0",
     "configurations": [
         {
+            "name": "SmartCook - Backend (Spring Boot)",
+            "type": "java",
+            "request": "launch",
+            "mainClass": "vn.smartcook.SmartCookApiApplication",
+            "projectName": "vn.smartcook-smartcook-api",
+            "cwd": "${workspaceFolder}/backend",
+            "vmArgs": "-Dfile.encoding=UTF-8",
+            "env": {
+                "JAVA_HOME": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.9-hotspot"
+            }
+        },
+        {
             "name": "SmartCook - Máy ảo Android (Emulator)",
             "cwd": "frontend",
             "request": "launch",
@@ -11,8 +23,8 @@
                 "--dart-define=API_BASE_URL=http://10.0.2.2:8081"
             ],
             "env": {
-                "JAVA_HOME": "C:\\Users\\DELL\\.gradle\\jdks\\eclipse_adoptium-21-amd64-windows.2",
-                "ANDROID_HOME": "C:\\Users\\DELL\\AppData\\Local\\Android\\Sdk"
+                "JAVA_HOME": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.9-hotspot",
+                "ANDROID_HOME": "C:\\Users\\ASUS\\AppData\\Local\\Android\\Sdk"
             }
         },
         {
@@ -63,8 +75,8 @@
                 "--dart-define=API_BASE_URL=http://localhost:8081"
             ],
             "env": {
-                "JAVA_HOME": "C:\\Users\\DELL\\.gradle\\jdks\\eclipse_adoptium-21-amd64-windows.2",
-                "ANDROID_HOME": "C:\\Users\\DELL\\AppData\\Local\\Android\\Sdk"
+                "JAVA_HOME": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.9-hotspot",
+                "ANDROID_HOME": "C:\\Users\\ASUS\\AppData\\Local\\Android\\Sdk"
             }
         }
     ]

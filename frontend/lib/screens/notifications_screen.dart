@@ -4,6 +4,7 @@ import '../services/engagement_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
+import '../widgets/horizontal_bar.dart';
 import '../widgets/sc_icon.dart';
 import 'community_hub_sheets.dart';
 
@@ -47,13 +48,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           ),
           TextButton(
             onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
               await EngagementApi(widget.state.api).markAllNotificationsRead();
               for (final n in notices) {
                 widget.state.markNotificationRead(n.id);
               }
               if (!mounted) return;
               setState(() {});
-              ScaffoldMessenger.of(context).showSnackBar(
+              messenger.showSnackBar(
                 const SnackBar(content: Text('Đã đánh dấu tất cả thông báo là đã đọc.')),
               );
             },
@@ -64,22 +66,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 10, 20, 25),
         children: [
-          Row(
+          SmartCookHorizontalStrip.children(
+            height: 40,
+            spacing: 8,
+            selectedIndex: _filter == 'Tất cả' ? 0 : 1,
             children: ['Tất cả', 'Chưa đọc'].map((f) {
               final selected = _filter == f;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: Text(f),
+              return Center(
+                child: SmartCookGlassChip(
+                  label: f,
                   selected: selected,
-                  onSelected: (_) => setState(() => _filter = f),
-                  selectedColor: c.primary,
-                  backgroundColor: c.surface,
-                  side: BorderSide(color: selected ? c.primary : c.divider),
-                  labelStyle: t.caption.copyWith(
-                    color: selected ? c.buttonPrimaryFg : c.textSecondary,
-                    fontWeight: FontWeight.w700,
-                  ),
+                  onTap: () => setState(() => _filter = f),
                 ),
               );
             }).toList(),
@@ -133,12 +130,19 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: SmartCookCard(
+                  glassLevel: LiquidGlassLevel.notification,
                   onTap: () {
                     widget.state.markNotificationRead(n.id);
                     setState(() {});
                   },
-                  backgroundColor: n.isRead ? c.surface : c.primarySoft.withValues(alpha: 0.45),
-                  borderColor: n.isRead ? c.divider : c.primary.withValues(alpha: 0.35),
+                  backgroundColor: n.isRead
+                      ? null
+                      : Color.lerp(
+                          c.surface,
+                          c.primarySoft,
+                          c.isDark ? 0.28 : 0.58,
+                        ),
+                  borderColor: n.isRead ? c.divider : c.primary.withValues(alpha: 0.42),
                   padding: const EdgeInsets.all(14),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,

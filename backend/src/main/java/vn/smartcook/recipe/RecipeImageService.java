@@ -2,6 +2,11 @@ package vn.smartcook.recipe;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -20,6 +25,11 @@ import java.time.Duration;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -64,15 +74,18 @@ public class RecipeImageService {
     private static final List<String> BLOCKED_IMAGE_DOMAINS = List.of(
             "shutterstock.com", "gettyimages.com", "alamy.com", "istockphoto.com",
             "dreamstime.com", "123rf.com", "depositphotos.com", "vecteezy.com",
-            "tiktok.com", "facebook.com", "instagram.com", "fbcdn.net", "fbsbx.com",
-            "youtube.com", "youtu.be", "shopee.vn", "susercontent.com", "lazada.vn",
-            "tiki.vn", "sendo.vn"
+            "freepik.com", "pngtree.com", "pinterest.com", "pinimg.com", "pikbest.com",
+            "cleanpng.com", "tiktok.com", "facebook.com", "instagram.com",
+            "fbcdn.net", "fbsbx.com", "youtube.com", "youtu.be",
+            "shopee.vn", "susercontent.com", "lazada.vn", "tiki.vn", "sendo.vn",
+            "plus.unsplash.com", "rawpixel.com", "stock.adobe.com",
+            "abposters.com", "europosters.ie", "allposters.com"
     );
     private static final List<String> SERPER_BAD_TITLE_TERMS = List.of(
             "logo", "banner", "menu", "vector", "icon", "clipart", "cartoon",
             "drawing", "sticker", "infographic", "bang gia", "tuyen dung",
             "khai truong", "dia chi", "ban do", "voucher", "giam gia",
-            "freeship", "meme", "avatar", "hinh nen"
+            "freeship", "meme", "avatar", "hinh nen", "transparent", "checkerboard"
     );
     private static final List<String> WIKI_VI_FOOD_TERMS = List.of(
             "mon an", "am thuc", "mon ", "canh", "banh", "bun", "pho", "chao",
@@ -115,7 +128,7 @@ public class RecipeImageService {
         );
     }
 
-    RecipeImageService(
+    public RecipeImageService(
             Path uploadDir,
             ObjectMapper objectMapper,
             HttpClient httpClient,
@@ -138,8 +151,571 @@ public class RecipeImageService {
         this.uriValidator = uriValidator == null ? RecipeImageService::isSafePublicHttpUri : uriValidator;
     }
 
+    public record ImageCandidate(
+            byte[] bytes,
+            String mimeType,
+            String imageSource,
+            String sourceUrl,
+            String attribution,
+            String licenseInformation
+    ) { }
+
+    public record StoredImageFiles(
+            String imageUrl,
+            String thumbnailUrl,
+            String storageKey
+    ) { }
+
     public boolean isSerperConfigured() {
         return !serperApiKey.isEmpty();
+    }
+
+    public Path getUploadDir() {
+        return uploadDir;
+    }
+
+    /**
+     * Thu thập nhiều ứng viên ảnh thực tế kèm thông tin nguồn & giấy phép để đưa qua AI Vision xác minh.
+     * Thứ tự ưu tiên: Wikimedia Commons (giấy phép mở) -> Wikipedia VI -> Serper (lọc rác/watermark) -> TheMealDB.
+     */
+    public List<ImageCandidate> collectExternalCandidates(
+            String dishName,
+            String englishQuery,
+            List<String> mainIngredients,
+            int maxCandidates
+    ) {
+        String primaryName = (dishName != null && !dishName.isBlank()) ? dishName.trim() : "";
+        String engName = (englishQuery != null && !englishQuery.isBlank()) ? englishQuery.trim() : "";
+        if (primaryName.isEmpty() && engName.isEmpty()) {
+            return List.of();
+        }
+        int cap = Math.max(1, Math.min(8, maxCandidates));
+        List<ImageCandidate> out = new ArrayList<>();
+        Set<String> seenUrls = new HashSet<>();
+
+        // 1. Wikimedia Commons (ưu tiên nguồn ảnh có thông tin giấy phép rõ ràng)
+        List<String> wikiQueries = new ArrayList<>();
+        if (!primaryName.isEmpty()) wikiQueries.add(primaryName);
+        if (!engName.isEmpty()) wikiQueries.add(engName);
+        for (String wq : wikiQueries) {
+            if (out.size() >= cap) break;
+            try {
+                for (ExternalImageRef ref : searchWikimediaCandidatesRich(wq)) {
+                    if (out.size() >= cap) break;
+                    if (!seenUrls.add(ref.downloadUrl())) continue;
+                    Optional<byte[]> bytesOpt = downloadImageBytes(ref.downloadUrl(), MIN_FULL_IMAGE_BYTES, BOT_USER_AGENT);
+                    if (bytesOpt.isPresent()) {
+                        String ext = detectImageExtension(bytesOpt.get());
+                        if (ext != null) {
+                            out.add(new ImageCandidate(
+                                    bytesOpt.get(),
+                                    extToMime(ext),
+                                    "WIKIMEDIA_COMMONS",
+                                    ref.pageUrl(),
+                                    ref.attribution(),
+                                    ref.license()
+                            ));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Wikimedia rich search skipped for '{}': {}", wq, e.getMessage());
+            }
+        }
+
+        // 2. Wikipedia Tiếng Việt
+        if (out.size() < cap && !primaryName.isEmpty()) {
+            try {
+                Optional<ExternalImageRef> wikiVi = searchWikipediaViRich(primaryName);
+                if (wikiVi.isPresent() && seenUrls.add(wikiVi.get().downloadUrl())) {
+                    Optional<byte[]> bytesOpt = downloadImageBytes(wikiVi.get().downloadUrl(), MIN_FULL_IMAGE_BYTES, BOT_USER_AGENT);
+                    if (bytesOpt.isPresent()) {
+                        String ext = detectImageExtension(bytesOpt.get());
+                        if (ext != null) {
+                            out.add(new ImageCandidate(
+                                    bytesOpt.get(),
+                                    extToMime(ext),
+                                    "WIKIPEDIA_VI",
+                                    wikiVi.get().pageUrl(),
+                                    wikiVi.get().attribution(),
+                                    wikiVi.get().license()
+                            ));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Wiki VI rich search skipped for '{}': {}", primaryName, e.getMessage());
+            }
+        }
+
+        // 3. Serper.dev (kết hợp tên món + nguyên liệu chính để tránh ảnh chung chung sai món)
+        if (out.size() < cap && !serperApiKey.isEmpty()) {
+            try {
+                String extraIng = (mainIngredients != null && !mainIngredients.isEmpty())
+                        ? " " + mainIngredients.get(0)
+                        : "";
+                String base = !primaryName.isEmpty() ? primaryName : engName;
+                String norm = stripAccents(base).toLowerCase(Locale.ROOT);
+                String smartQuery = (!primaryName.isEmpty() && !norm.contains("mon an"))
+                        ? primaryName + " món ăn" + (norm.contains("chua") || norm.contains("sot") ? "" : extraIng)
+                        : base;
+                for (ExternalImageRef ref : searchSerperCandidatesRich(smartQuery)) {
+                    if (out.size() >= cap) break;
+                    if (!seenUrls.add(ref.downloadUrl())) continue;
+                    Optional<byte[]> bytesOpt = downloadImageBytes(ref.downloadUrl(), MIN_FULL_IMAGE_BYTES, BROWSER_USER_AGENT);
+                    if (bytesOpt.isPresent()) {
+                        String ext = detectImageExtension(bytesOpt.get());
+                        if (ext != null) {
+                            out.add(new ImageCandidate(
+                                    bytesOpt.get(),
+                                    extToMime(ext),
+                                    "SERPER",
+                                    ref.pageUrl(),
+                                    ref.attribution(),
+                                    ref.license()
+                            ));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Serper rich search skipped for '{}': {}", primaryName, e.getMessage());
+            }
+        }
+
+        // 4. TheMealDB (cho các món quốc tế / có tên tiếng Anh)
+        if (out.size() < cap && !engName.isEmpty()) {
+            try {
+                Optional<String> thumb = searchTheMealDbThumbnail(engName);
+                if (thumb.isPresent() && seenUrls.add(thumb.get())) {
+                    Optional<byte[]> bytesOpt = downloadImageBytes(thumb.get(), MIN_FULL_IMAGE_BYTES, BOT_USER_AGENT);
+                    if (bytesOpt.isPresent()) {
+                        String ext = detectImageExtension(bytesOpt.get());
+                        if (ext != null) {
+                            out.add(new ImageCandidate(
+                                    bytesOpt.get(),
+                                    extToMime(ext),
+                                    "THE_MEAL_DB",
+                                    thumb.get(),
+                                    "TheMealDB Public Food API",
+                                    "TheMealDB Open Food Database"
+                            ));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("TheMealDB rich search skipped for '{}': {}", engName, e.getMessage());
+            }
+        }
+
+        return out;
+    }
+
+    /**
+     * Nén ảnh chuẩn (<=1200px) và tạo đồng thời ảnh thumbnail (<=480px) vào thư mục uploads/recipes.
+     */
+    public StoredImageFiles saveOptimizedImagePair(String baseFilePrefix, byte[] rawBytes, boolean replaceExisting)
+            throws Exception {
+        return saveOptimizedImagePairToDir(uploadDir, "/api/recipes/images/", baseFilePrefix, rawBytes, replaceExisting);
+    }
+
+    /**
+     * Thư mục lưu trữ ảnh bài học nấu ăn đặt cạnh thư mục ảnh công thức (uploads/lessons).
+     */
+    public Path resolveLessonUploadDir() {
+        Path normalized = uploadDir.toAbsolutePath().normalize();
+        String folderName = normalized.getFileName() != null ? normalized.getFileName().toString() : "";
+        Path base = ("recipes".equalsIgnoreCase(folderName) && normalized.getParent() != null)
+                ? normalized.getParent().resolve("lessons")
+                : normalized.resolve("lessons");
+        return base.toAbsolutePath().normalize();
+    }
+
+    /**
+     * Lưu cặp ảnh chính & thumbnail tối ưu cho bài học nấu ăn (/api/learning/images/...).
+     */
+    public Path resolveIngredientUploadDir() {
+        Path normalized = uploadDir.toAbsolutePath().normalize();
+        String folderName = normalized.getFileName() != null ? normalized.getFileName().toString() : "";
+        Path base = ("recipes".equalsIgnoreCase(folderName) && normalized.getParent() != null)
+                ? normalized.getParent().resolve("ingredients")
+                : normalized.resolve("ingredients");
+        return base.toAbsolutePath().normalize();
+    }
+
+    public Optional<Path> resolveIngredientImage(String filename) {
+        return resolveStoredImageInDir(resolveIngredientUploadDir(), filename);
+    }
+
+    public StoredImageFiles saveIngredientImagePair(String baseFilePrefix, byte[] rawBytes, boolean replaceExisting)
+            throws Exception {
+        return saveOptimizedImagePairToDir(
+                resolveIngredientUploadDir(),
+                "/api/fridge/images/",
+                baseFilePrefix,
+                rawBytes,
+                replaceExisting
+        );
+    }
+
+    public StoredImageFiles saveLessonImagePair(String baseFilePrefix, byte[] rawBytes, boolean replaceExisting)
+            throws Exception {
+        return saveOptimizedImagePairToDir(
+                resolveLessonUploadDir(),
+                "/api/learning/images/",
+                baseFilePrefix,
+                rawBytes,
+                replaceExisting
+        );
+    }
+
+    public StoredImageFiles saveOptimizedImagePairToDir(
+            Path targetDir,
+            String urlPrefix,
+            String baseFilePrefix,
+            byte[] rawBytes,
+            boolean replaceExisting
+    ) throws Exception {
+        String detectedExt = detectImageExtension(rawBytes);
+        if (detectedExt == null) {
+            throw new IllegalArgumentException("Định dạng ảnh không hợp lệ (chỉ hỗ trợ JPG/PNG/WEBP).");
+        }
+        Path normalizedDir = targetDir.toAbsolutePath().normalize();
+        Files.createDirectories(normalizedDir);
+
+        byte[] fullBytes = compressJpegIfBeneficial(rawBytes, 1200, 0.86f);
+        String fullExt = detectImageExtension(fullBytes);
+        if (fullExt == null) {
+            fullBytes = rawBytes;
+            fullExt = detectedExt;
+        }
+
+        String safePrefix = baseFilePrefix.replaceAll("[^a-zA-Z0-9_-]", "-");
+        if (safePrefix.length() > 75) safePrefix = safePrefix.substring(0, 75);
+        String stamp = replaceExisting ? ("-" + System.currentTimeMillis()) : "";
+        String fullFilename = safePrefix + stamp + fullExt;
+        Path fullTarget = normalizedDir.resolve(fullFilename).normalize();
+        if (!fullTarget.startsWith(normalizedDir)) {
+            throw new SecurityException("Invalid upload target");
+        }
+        Files.write(fullTarget, fullBytes);
+
+        byte[] thumbBytes = compressJpegIfBeneficial(fullBytes, 480, 0.80f);
+        String thumbExt = detectImageExtension(thumbBytes);
+        if (thumbExt == null) {
+            thumbBytes = fullBytes;
+            thumbExt = fullExt;
+        }
+        String thumbFilename = "thumb-" + safePrefix + stamp + thumbExt;
+        Path thumbTarget = normalizedDir.resolve(thumbFilename).normalize();
+        if (!thumbTarget.startsWith(normalizedDir)) {
+            throw new SecurityException("Invalid thumbnail target");
+        }
+        Files.write(thumbTarget, thumbBytes);
+
+        if (replaceExisting) {
+            cleanupOldPrefixedFiles(normalizedDir, safePrefix, fullFilename, thumbFilename);
+        }
+
+        String cleanUrlPrefix = urlPrefix.endsWith("/") ? urlPrefix : (urlPrefix + "/");
+        return new StoredImageFiles(
+                cleanUrlPrefix + fullFilename,
+                cleanUrlPrefix + thumbFilename,
+                fullFilename
+        );
+    }
+
+    /**
+     * Kiểm tra một đường dẫn ảnh lưu cục bộ (dưới /api/recipes/images/ hoặc /api/learning/images/) có tồn tại & đọc được không.
+     */
+    public boolean isLocalUploadAccessible(String imageUrl) {
+        if (imageUrl == null || imageUrl.isBlank()) return false;
+        String trimmed = imageUrl.trim();
+        if (trimmed.startsWith("/api/recipes/images/")) {
+            return isFileReadable(resolveStoredImage(trimmed.substring("/api/recipes/images/".length())));
+        }
+        if (trimmed.startsWith("/api/learning/images/")) {
+            return isFileReadable(resolveLessonImage(trimmed.substring("/api/learning/images/".length())));
+        }
+        if (trimmed.startsWith("/api/fridge/images/")) {
+            return isFileReadable(resolveIngredientImage(trimmed.substring("/api/fridge/images/".length())));
+        }
+        return !trimmed.startsWith("svg-dish:")
+                && !trimmed.endsWith("food_hero.png")
+                && !trimmed.endsWith("home_hero.png");
+    }
+
+    private boolean isFileReadable(Optional<Path> p) {
+        if (p.isEmpty()) return false;
+        try {
+            return Files.size(p.get()) >= MIN_THUMB_IMAGE_BYTES;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Hỗ trợ đọc byte từ URL tải về an toàn (chặn SSRF/IP nội bộ).
+     */
+    public Optional<byte[]> downloadImageBytes(String imageUrl, int minBytes, String userAgent) throws Exception {
+        URI current = parseUri(imageUrl);
+        if (current == null || !uriValidator.test(current)) {
+            return Optional.empty();
+        }
+
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            HttpRequest.Builder rb = HttpRequest.newBuilder()
+                    .uri(current)
+                    .timeout(Duration.ofSeconds(5))
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "image/jpeg,image/png,image/webp,image/*;q=0.8")
+                    .GET();
+            if (current.getScheme() != null && current.getHost() != null) {
+                rb.header("Referer", current.getScheme() + "://" + current.getHost() + "/");
+            }
+            HttpResponse<InputStream> imgResp = httpClient.send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
+            int status = imgResp.statusCode();
+            if (status >= 300 && status < 400) {
+                try (InputStream ignored = imgResp.body()) {
+                }
+                Optional<String> location = imgResp.headers().firstValue("Location");
+                if (location.isEmpty() || hop == MAX_REDIRECTS) return Optional.empty();
+                URI next = current.resolve(location.get().trim());
+                if (!uriValidator.test(next)) return Optional.empty();
+                current = next;
+                continue;
+            }
+            if (status < 200 || status >= 300 || imgResp.body() == null) {
+                if (imgResp.body() != null) {
+                    try (InputStream ignored = imgResp.body()) {}
+                }
+                return Optional.empty();
+            }
+            String contentType = imgResp.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
+            if (!contentType.isEmpty()
+                    && (contentType.contains("text/html") || contentType.contains("svg") || contentType.contains("gif"))) {
+                try (InputStream ignored = imgResp.body()) {}
+                return Optional.empty();
+            }
+            byte[] bytes;
+            try (InputStream in = imgResp.body()) {
+                bytes = readBoundedBytes(in, MAX_IMAGE_BYTES);
+            }
+            if (bytes == null || bytes.length < minBytes) return Optional.empty();
+            if (detectImageExtension(bytes) == null) return Optional.empty();
+            return Optional.of(bytes);
+        }
+        return Optional.empty();
+    }
+
+    private byte[] compressJpegIfBeneficial(byte[] rawBytes, int maxDim, float quality) {
+        try {
+            BufferedImage src = ImageIO.read(new ByteArrayInputStream(rawBytes));
+            if (src == null) return rawBytes;
+            int w = src.getWidth();
+            int h = src.getHeight();
+            double scale = Math.min(1.0, (double) maxDim / Math.max(w, h));
+            if (scale >= 0.99 && rawBytes.length <= 280_000) {
+                return rawBytes;
+            }
+            int dstW = Math.max(1, (int) Math.round(w * scale));
+            int dstH = Math.max(1, (int) Math.round(h * scale));
+            BufferedImage rgb = new BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = rgb.createGraphics();
+            try {
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 0, dstW, dstH);
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+                g.drawImage(src, 0, 0, dstW, dstH, null);
+            } finally {
+                g.dispose();
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
+            if (writers.hasNext()) {
+                ImageWriter writer = writers.next();
+                try (ImageOutputStream ios = ImageIO.createImageOutputStream(baos)) {
+                    writer.setOutput(ios);
+                    ImageWriteParam param = writer.getDefaultWriteParam();
+                    if (param.canWriteCompressed()) {
+                        param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                        param.setCompressionQuality(quality);
+                    }
+                    writer.write(null, new IIOImage(rgb, null, null), param);
+                } finally {
+                    writer.dispose();
+                }
+            } else {
+                ImageIO.write(rgb, "jpg", baos);
+            }
+            byte[] out = baos.toByteArray();
+            return (out.length >= MIN_THUMB_IMAGE_BYTES && (dstW < w || out.length < rawBytes.length))
+                    ? out
+                    : rawBytes;
+        } catch (Exception e) {
+            return rawBytes;
+        }
+    }
+
+    private void cleanupOldPrefixedFiles(Path targetDir, String safePrefix, String keepFull, String keepThumb) {
+        if (!Files.isDirectory(targetDir)) return;
+        try (var stream = Files.list(targetDir)) {
+            stream.filter(Files::isRegularFile).forEach(p -> {
+                String name = p.getFileName().toString();
+                if (!name.equals(keepFull) && !name.equals(keepThumb)
+                        && (name.startsWith(safePrefix + "-") || name.startsWith(safePrefix + ".")
+                        || name.startsWith("thumb-" + safePrefix + "-") || name.startsWith("thumb-" + safePrefix + "."))) {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (Exception ignored) {}
+                }
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private static String extToMime(String ext) {
+        return switch (ext) {
+            case ".png" -> "image/png";
+            case ".webp" -> "image/webp";
+            default -> "image/jpeg";
+        };
+    }
+
+    private record ExternalImageRef(String downloadUrl, String pageUrl, String attribution, String license) { }
+
+    private Optional<ExternalImageRef> searchWikipediaViRich(String dishName) throws Exception {
+        String normalizedTitle = dishName.trim().replaceAll("\\s+", " ").replace(' ', '_');
+        String encoded = URLEncoder.encode(normalizedTitle, StandardCharsets.UTF_8).replace("+", "%20");
+        URI uri = URI.create(wikiViBaseUrl + encoded);
+        if (!uriValidator.test(uri)) return Optional.empty();
+        String body = sendGetJsonWithRedirects(uri, Duration.ofSeconds(4));
+        if (body == null || body.isBlank()) return Optional.empty();
+        JsonNode root = objectMapper.readTree(body);
+        if (!"standard".equalsIgnoreCase(root.path("type").asText(""))) return Optional.empty();
+        String summaryText = stripAccents(root.path("description").asText("") + " " + root.path("extract").asText("")).toLowerCase(Locale.ROOT);
+        boolean looksLikeFood = false;
+        for (String term : WIKI_VI_FOOD_TERMS) {
+            if (summaryText.contains(term)) {
+                looksLikeFood = true;
+                break;
+            }
+        }
+        if (!looksLikeFood) return Optional.empty();
+        String orig = root.path("originalimage").path("source").asText("").trim();
+        String thumb = root.path("thumbnail").path("source").asText("").trim();
+        String chosen = !thumb.isEmpty() ? thumb : orig;
+        if (chosen.isEmpty()) return Optional.empty();
+        String pageUrl = root.path("content_urls").path("desktop").path("page").asText(uri.toString());
+        return Optional.of(new ExternalImageRef(chosen, pageUrl, "Wikipedia Tiếng Việt", "CC BY-SA / Wikimedia"));
+    }
+
+    private List<ExternalImageRef> searchSerperCandidatesRich(String query) throws Exception {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("q", query);
+        payload.put("gl", "vn");
+        payload.put("hl", "vi");
+        payload.put("num", 8);
+
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(serperUrl))
+                .timeout(serperTimeout)
+                .header("X-API-KEY", serperApiKey)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (resp.statusCode() != 200 || resp.body() == null || resp.body().isBlank()) return List.of();
+        JsonNode images = objectMapper.readTree(resp.body()).path("images");
+        if (!images.isArray() || images.isEmpty()) return List.of();
+
+        List<ExternalImageRef> list = new ArrayList<>();
+        for (JsonNode item : images) {
+            if (!isAcceptableSerperCandidate(item)) continue;
+            String imageUrl = item.path("imageUrl").asText("").trim();
+            String thumbUrl = item.path("thumbnailUrl").asText("").trim();
+            String link = item.path("link").asText(imageUrl).trim();
+            String domain = item.path("domain").asText("web").trim();
+            String dl = !imageUrl.isEmpty() ? imageUrl : thumbUrl;
+            if (!dl.isEmpty()) {
+                list.add(new ExternalImageRef(
+                        dl,
+                        link,
+                        "Nguồn ảnh web (" + domain + ")",
+                        "Kiểm duyệt AI Vision • Nguồn gốc: " + domain
+                ));
+            }
+            if (list.size() >= 4) break;
+        }
+        return list;
+    }
+
+    private List<ExternalImageRef> searchWikimediaCandidatesRich(String query) throws Exception {
+        List<String> coreTokens = extractCoreTokens(query);
+        if (coreTokens.isEmpty()) return List.of();
+        String cleanSearch = String.join(" ", coreTokens);
+        String encoded = URLEncoder.encode(cleanSearch + " filetype:bitmap", StandardCharsets.UTF_8);
+        String url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch="
+                + encoded
+                + "&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=800&format=json";
+
+        URI wikiUri = URI.create(url);
+        if (!uriValidator.test(wikiUri)) return List.of();
+
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(wikiUri)
+                .timeout(Duration.ofSeconds(4))
+                .header("User-Agent", BOT_USER_AGENT)
+                .GET()
+                .build();
+        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() != 200 || resp.body() == null || resp.body().isBlank()) return List.of();
+
+        JsonNode pages = objectMapper.readTree(resp.body()).path("query").path("pages");
+        if (!pages.isObject()) return List.of();
+
+        int requiredHits = coreTokens.size() >= 2 ? 2 : 1;
+        List<Map.Entry<Integer, ExternalImageRef>> ranked = new ArrayList<>();
+        Iterator<JsonNode> it = pages.elements();
+        while (it.hasNext()) {
+            JsonNode page = it.next();
+            String title = stripAccents(page.path("title").asText("")).toLowerCase(Locale.ROOT);
+            JsonNode infoArr = page.path("imageinfo");
+            if (!infoArr.isArray() || infoArr.isEmpty()) continue;
+            JsonNode info = infoArr.get(0);
+            String mime = info.path("mime").asText("").toLowerCase(Locale.ROOT);
+            String thumb = info.path("thumburl").asText("");
+            String orig = info.path("url").asText("");
+            String dl = !thumb.isEmpty() ? thumb : orig;
+            if (dl.isEmpty() || !(mime.equals("image/jpeg") || mime.equals("image/png") || mime.equals("image/webp"))) {
+                continue;
+            }
+            boolean nonFood = false;
+            for (String bad : NON_FOOD_WORDS) {
+                if (title.contains(bad)) {
+                    nonFood = true;
+                    break;
+                }
+            }
+            if (nonFood) continue;
+            int hits = 0;
+            for (String tok : coreTokens) {
+                if (title.contains(tok)) hits++;
+            }
+            if (hits >= requiredHits) {
+                String descUrl = info.path("descriptionurl").asText(dl);
+                JsonNode meta = info.path("extmetadata");
+                String license = meta.path("LicenseShortName").path("value").asText("Wikimedia Commons CC/PD")
+                        .replaceAll("<[^>]+>", "").trim();
+                String artist = meta.path("Artist").path("value").asText("Wikimedia Commons contributor")
+                        .replaceAll("<[^>]+>", "").trim();
+                if (artist.length() > 80) artist = artist.substring(0, 80);
+                ranked.add(Map.entry(hits, new ExternalImageRef(dl, descUrl, artist, license)));
+            }
+        }
+        ranked.sort((a, b) -> Integer.compare(b.getKey(), a.getKey()));
+        return ranked.stream().limit(3).map(Map.Entry::getValue).toList();
     }
 
     public String fetchAndSaveDishImage(String dishName, String englishQuery) {
@@ -213,6 +789,147 @@ public class RecipeImageService {
                 log.warn("Could not fetch Wikimedia image for '{}': {}", q, e.getMessage());
             }
         }
+        return null;
+    }
+
+    public String resolveOrFetchIngredientPhoto(String ingredientName, String category, boolean allowRemoteFetch) {
+        String cleanName = ingredientName != null ? ingredientName.trim() : "";
+        if (cleanName.isEmpty()) return null;
+
+        Path dir = resolveIngredientUploadDir();
+        String slug = dishSlug(cleanName);
+
+        Optional<String> cachedExact = findCachedIngredientUrl(dir, "ing-" + slug);
+        if (cachedExact.isPresent()) {
+            return cachedExact.get();
+        }
+
+        String catLower = category != null ? category.toLowerCase(Locale.ROOT) : "";
+        boolean isLeftover = catLower.contains("thức ăn thừa") || catLower.contains("đồ ăn thừa");
+
+        String canonicalKey = isLeftover ? null : canonicalIngredientSeedKey(cleanName);
+        if (canonicalKey != null) {
+            Optional<String> seededCanonical = findCachedIngredientUrl(dir, "ing-" + canonicalKey);
+            if (seededCanonical.isPresent()) {
+                return seededCanonical.get();
+            }
+        }
+
+        if (!allowRemoteFetch || serperApiKey.isEmpty()) {
+            return null;
+        }
+        try {
+            String query = isLeftover
+                    ? cleanName + " món ăn"
+                    : cleanName + (category != null && !category.isBlank() ? " tươi nguyên liệu" : " nguyên liệu nấu ăn");
+            Optional<byte[]> bytesOpt = fetchIngredientBytesFromSerper(query);
+            if (bytesOpt.isPresent()) {
+                StoredImageFiles stored = saveIngredientImagePair("ing-" + slug, bytesOpt.get(), false);
+                log.info("Saved real ingredient photo for '{}' -> {}", cleanName, stored.thumbnailUrl());
+                return stored.thumbnailUrl();
+            }
+        } catch (Exception e) {
+            log.debug("Ingredient photo fetch skipped for '{}': {}", cleanName, e.getMessage());
+        }
+        return null;
+    }
+
+    private Optional<String> findCachedIngredientUrl(Path dir, String prefix) {
+        if (!Files.isDirectory(dir)) return Optional.empty();
+        for (String candidatePrefix : List.of("thumb-" + prefix, prefix)) {
+            for (String ext : CACHE_EXTENSIONS) {
+                String filename = candidatePrefix + ext;
+                Path file = dir.resolve(filename).normalize();
+                try {
+                    if (file.startsWith(dir)
+                            && Files.isRegularFile(file)
+                            && Files.size(file) >= MIN_THUMB_IMAGE_BYTES) {
+                        return Optional.of("/api/fridge/images/" + filename);
+                    }
+                } catch (Exception ignored) { }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<byte[]> fetchIngredientBytesFromSerper(String query) throws Exception {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("q", query);
+        payload.put("gl", "vn");
+        payload.put("hl", "vi");
+        payload.put("num", 6);
+
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(serperUrl))
+                .timeout(serperTimeout)
+                .header("X-API-KEY", serperApiKey)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (resp.statusCode() != 200 || resp.body() == null || resp.body().isBlank()) {
+            return Optional.empty();
+        }
+        JsonNode images = objectMapper.readTree(resp.body()).path("images");
+        if (!images.isArray() || images.isEmpty()) return Optional.empty();
+
+        int attempts = 0;
+        for (JsonNode item : images) {
+            if (attempts >= 3) break;
+            if (!isAcceptableSerperCandidate(item)) continue;
+            String imageUrl = item.path("imageUrl").asText("").trim();
+            if (imageUrl.isEmpty()) continue;
+            attempts++;
+            try {
+                Optional<byte[]> bytes = downloadImageBytes(imageUrl, MIN_FULL_IMAGE_BYTES, BROWSER_USER_AGENT);
+                if (bytes.isPresent() && detectImageExtension(bytes.get()) != null) {
+                    return bytes;
+                }
+            } catch (Exception ignored) { }
+        }
+        return Optional.empty();
+    }
+
+    static String canonicalIngredientSeedKey(String rawName) {
+        if (rawName == null || rawName.isBlank()) return null;
+        String rawLower = rawName.toLowerCase(Locale.ROOT).trim();
+        String n = stripAccents(rawLower);
+        if (n.contains("ca chua bi")) return "ca-chua-bi";
+        if (rawLower.contains("cà chua") || n.contains("ca chua")) return "ca-chua";
+        if (n.contains("bong cai") || n.contains("sup lo")) return "bong-cai-xanh";
+        if (n.contains("xa lach") || n.contains("rau diep")) return "xa-lach";
+        if (n.contains("cu cai do") || n.contains("radish")) return "cu-cai-do";
+        if (n.contains("ca rot")) return "ca-rot";
+        if (n.contains("dua leo") || n.contains("dua chuot")) return "dua-leo";
+        if (n.contains("ot chuong")) return "ot-chuong";
+        if (rawLower.contains("ớt ") || rawLower.equals("ớt")) return "ot-do";
+        if (n.contains("nuoc ep cam") || n.contains("nuoc cam")) return "nuoc-cam";
+        if (rawLower.equals("cam") || rawLower.contains("quả cam") || rawLower.contains("cam ")) return "cam";
+        if (rawLower.contains("táo") || rawLower.equals("táo")) return "tao";
+        if (n.contains("viet quat")) return "viet-quat";
+        if (rawLower.equals("nho") || rawLower.contains("nho ")) return "nho-xanh";
+        if (rawLower.contains("dâu")) return "dau-tay";
+        if (n.contains("hat kho") || n.contains("hanh nhan") || n.contains("hat dieu") || n.contains("oc cho")) return "hat-kho";
+        if (rawLower.contains("mứt") || rawLower.contains("sốt đỏ") || n.contains("sot do")) return "mut-sot-do";
+        if (rawLower.contains("xốt") || rawLower.contains("gia vị") || n.contains("xot hoac gia vi")) return "xot-gia-vi";
+        if (n.contains("sua tuoi") || rawLower.contains("sữa")) return "sua-tuoi";
+        if (rawLower.contains("trứng") || n.contains("trung ga")) return "trung-ga";
+        if (n.contains("ca hoi") || rawLower.startsWith("cá ")) return "ca-tuoi";
+        if (n.contains("thit heo") || n.contains("thit lon")) return "thit-heo";
+        if (n.contains("thit bo")) return "thit-bo";
+        if (n.contains("thit ga") || n.contains("uc ga")) return "thit-ga";
+        if (n.contains("rau thom") || n.contains("rau mui") || rawLower.contains("ngò")) return "rau-thom";
+        if (n.contains("rau muong")) return "rau-muong";
+        if (n.contains("rau cai") || n.contains("cai thia") || n.contains("cai ngot")) return "rau-cai";
+        if (rawLower.contains("nấm")) return "nam";
+        if (n.contains("chuoi")) return "chuoi";
+        if (rawLower.contains("tôm")) return "tom-tuoi";
+        if (rawLower.contains("hành")) return "hanh";
+        if (rawLower.contains("tỏi")) return "toi";
+        if (rawLower.contains("gừng")) return "gung";
+        if (n.contains("khoai")) return "khoai-tay";
         return null;
     }
 
@@ -351,6 +1068,7 @@ public class RecipeImageService {
         String normalizedTitle = dishName.trim().replaceAll("\\s+", " ").replace(' ', '_');
         String encoded = URLEncoder.encode(normalizedTitle, StandardCharsets.UTF_8).replace("+", "%20");
         URI uri = URI.create(wikiViBaseUrl + encoded);
+        if (!uriValidator.test(uri)) return Optional.empty();
         String body = sendGetJsonWithRedirects(uri, Duration.ofSeconds(4));
         if (body == null || body.isBlank()) {
             return Optional.empty();
@@ -557,14 +1275,35 @@ public class RecipeImageService {
     }
 
     public Optional<Path> resolveStoredImage(String filename) {
+        return resolveStoredImageInDir(uploadDir, filename);
+    }
+
+    public Optional<Path> resolveLessonImage(String filename) {
+        return resolveStoredImageInDir(resolveLessonUploadDir(), filename);
+    }
+
+    public Optional<Path> resolveStoredImageInDir(Path targetDir, String filename) {
         if (filename == null || filename.isBlank() || filename.contains("..") || filename.contains("/") || filename.contains("\\")) {
             return Optional.empty();
         }
-        Path file = uploadDir.resolve(filename).normalize();
-        if (!file.startsWith(uploadDir) || !Files.exists(file) || !Files.isRegularFile(file)) {
+        Path normalizedDir = targetDir.toAbsolutePath().normalize();
+        Path file = normalizedDir.resolve(filename).normalize();
+        if (!file.startsWith(normalizedDir) || !Files.exists(file) || !Files.isRegularFile(file)) {
             return Optional.empty();
         }
         return Optional.of(file);
+    }
+
+    public static String resolveImageContentType(Path file, String filename) {
+        String lower = filename != null ? filename.toLowerCase(Locale.ROOT) : "";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        try {
+            String probed = Files.probeContentType(file);
+            if (probed != null && !probed.isBlank()) return probed;
+        } catch (Exception ignored) { }
+        return "image/jpeg";
     }
 
     private Optional<String> searchTheMealDbThumbnail(String englishQuery) throws Exception {
@@ -625,8 +1364,11 @@ public class RecipeImageService {
                 + encoded
                 + "&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=640&format=json";
 
+        URI wikiUri = URI.create(url);
+        if (!uriValidator.test(wikiUri)) return Optional.empty();
+
         HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
+                .uri(wikiUri)
                 .timeout(Duration.ofSeconds(4))
                 .header("User-Agent", BOT_USER_AGENT)
                 .GET()
@@ -676,7 +1418,7 @@ public class RecipeImageService {
         return Optional.ofNullable(bestUrl);
     }
 
-    static String stripAccents(String raw) {
+    public static String stripAccents(String raw) {
         if (raw == null || raw.isEmpty()) return "";
         String decomposed = Normalizer.normalize(raw, Normalizer.Form.NFD);
         return DIACRITICS.matcher(decomposed).replaceAll("")
@@ -684,7 +1426,7 @@ public class RecipeImageService {
                 .replace('Đ', 'D');
     }
 
-    static String dishSlug(String raw) {
+    public static String dishSlug(String raw) {
         String ascii = stripAccents(raw == null ? "" : raw.trim()).toLowerCase(Locale.ROOT);
         String base = ascii.replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
         if (base.isEmpty()) base = "mon";

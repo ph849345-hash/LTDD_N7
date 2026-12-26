@@ -2,6 +2,8 @@ package vn.smartcook.common;
 
 import java.util.HashMap;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -12,6 +14,7 @@ import vn.smartcook.profile.RenameCooldownException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
     @ExceptionHandler(RenameCooldownException.class)
     ResponseEntity<Map<String, Object>> handleRenameCooldown(RenameCooldownException ex) {
         Map<String, Object> body = new HashMap<>();
@@ -36,7 +39,8 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     ResponseEntity<Map<String, String>> handleUnknown(Exception ex) {
-        ex.printStackTrace();
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("message", ex.getMessage() == null ? "Máy chủ gặp lỗi. Vui lòng thử lại sau." : ex.getMessage()));
+        log.error("Unhandled API exception: {}", ex.getMessage(), ex);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(Map.of("message", "Máy chủ gặp sự cố tạm thời. Vui lòng thử lại sau."));
     }
 }

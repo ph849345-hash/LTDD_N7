@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import '../core/app_theme.dart';
+import '../core/kitchen_formatter.dart';
 import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
+import '../widgets/horizontal_bar.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
 
 String _formatShoppingVnd(int amount) {
@@ -19,8 +22,11 @@ String _formatShoppingVnd(int amount) {
   return '${amount < 0 ? '-' : ''}${buf.toString()} đ';
 }
 
-String _formatQty(double v) =>
-    v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(1);
+String _formatPriceOrUnknown(ShoppingItem item) {
+  if (item.actualPrice != null) return _formatShoppingVnd(item.actualPrice!);
+  if (item.price <= 0) return 'Chưa rõ giá';
+  return _formatShoppingVnd(item.price);
+}
 
 class ShoppingScreen extends StatefulWidget {
   const ShoppingScreen({super.key, required this.state});
@@ -123,29 +129,28 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
       return;
     }
 
-    final choice = await showDialog<String>(
+    final choice = await SmartCookDialog.show<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Dọn danh sách đi chợ'),
-        content: Text(
-          'Hiện có $allCount nguyên liệu ($boughtCount đã mua). Bạn muốn xóa mục nào?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Hủy'),
-          ),
-          if (boughtCount > 0)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, 'bought'),
-              child: Text('Xóa $boughtCount món đã mua'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'all'),
-            child: Text('Xóa tất cả ($allCount)', style: TextStyle(color: c.error)),
-          ),
-        ],
+      icon: 'trash',
+      title: 'Dọn danh sách đi chợ',
+      content: Text(
+        'Hiện có $allCount nguyên liệu ($boughtCount đã mua). Bạn muốn xóa mục nào?',
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        if (boughtCount > 0)
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'bought'),
+            child: Text('Xóa $boughtCount món đã mua'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, 'all'),
+          child: Text('Xóa tất cả ($allCount)', style: TextStyle(color: c.error)),
+        ),
+      ],
     );
 
     if (choice == null || !mounted) return;
@@ -170,21 +175,20 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
   }
 
   Future<void> _confirmDeleteGroup(String groupTitle, List<ShoppingItem> items) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Xóa nhóm "$groupTitle"?'),
-        content: Text(
-          'Xóa toàn bộ ${items.length} nguyên liệu thuộc nhóm "$groupTitle" khỏi danh sách đi chợ?',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Xóa ${items.length} món', style: TextStyle(color: ctx.scColors.error)),
-          ),
-        ],
+      icon: 'trash',
+      title: 'Xóa nhóm "$groupTitle"?',
+      content: Text(
+        'Xóa toàn bộ ${items.length} nguyên liệu thuộc nhóm "$groupTitle" khỏi danh sách đi chợ?',
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Xóa ${items.length} món', style: TextStyle(color: context.scColors.error)),
+        ),
+      ],
     );
     if (confirmed != true || !mounted) return;
     await widget.state.removeShoppingGroup(items);
@@ -204,19 +208,18 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nhập vào tủ lạnh?'),
-        content: Text('Chuyển $boughtCount món đã mua thành nguyên liệu trong Tủ lạnh thông minh?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Đồng ý'),
-          ),
-        ],
-      ),
+      icon: 'fridge',
+      title: 'Nhập vào tủ lạnh?',
+      content: Text('Chuyển $boughtCount món đã mua thành nguyên liệu trong Tủ lạnh thông minh?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Đồng ý'),
+        ),
+      ],
     );
 
     if (confirmed == true && mounted) {
@@ -243,56 +246,56 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
   }
 
   Future<void> _showActualPriceDialog(ShoppingItem item) async {
+    final initialVal = item.actualPrice ?? (item.price > 0 ? item.price : null);
     final ctrl = TextEditingController(
-      text: (item.actualPrice ?? item.price).toString(),
+      text: initialVal != null ? initialVal.toString() : '',
     );
-    final result = await showDialog<int?>(
+    final result = await SmartCookDialog.show<int?>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nhập giá thực tế'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${item.name} • Dự kiến: ${_formatShoppingVnd(item.price)}',
-              style: context.scText.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              keyboardType: TextInputType.number,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Giá thực tế (VNĐ)',
-                hintText: 'Ví dụ: 55000',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Hủy'),
+      icon: 'shopping',
+      title: 'Nhập giá thực tế',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${item.name} • Dự kiến: ${item.price <= 0 ? 'Chưa rõ giá' : _formatShoppingVnd(item.price)}',
+            style: context.scText.bodySmall,
           ),
-          if (item.actualPrice != null)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, -1),
-              child: const Text('Xóa giá thực tế'),
+          const SizedBox(height: 12),
+          TextField(
+            controller: ctrl,
+            keyboardType: TextInputType.number,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Giá thực tế (VNĐ)',
+              hintText: 'Ví dụ: 55000',
             ),
-          ElevatedButton(
-            onPressed: () {
-              final parsed = int.tryParse(ctrl.text.replaceAll(RegExp(r'[^0-9]'), ''));
-              if (parsed == null) {
-                Navigator.pop(ctx);
-              } else {
-                Navigator.pop(ctx, parsed);
-              }
-            },
-            child: const Text('Lưu'),
           ),
         ],
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        if (item.actualPrice != null)
+          TextButton(
+            onPressed: () => Navigator.pop(context, -1),
+            child: const Text('Xóa giá thực tế'),
+          ),
+        ElevatedButton(
+          onPressed: () {
+            final parsed = int.tryParse(ctrl.text.replaceAll(RegExp(r'[^0-9]'), ''));
+            if (parsed == null) {
+              Navigator.pop(context);
+            } else {
+              Navigator.pop(context, parsed);
+            }
+          },
+          child: const Text('Lưu'),
+        ),
+      ],
     );
     ctrl.dispose();
     if (result == null || !mounted) return;
@@ -303,19 +306,15 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
     final subs = _substitutesFor(item.name);
     await SmartCookBottomSheet.show<void>(
       context: context,
+      wrapWithGlassFrame: true,
+      padding: const EdgeInsets.fromLTRB(22, 12, 22, 26),
       builder: (ctx) {
         final c = ctx.scColors;
         final t = ctx.scText;
-        return Container(
-          padding: const EdgeInsets.fromLTRB(22, 20, 22, 26),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
               Row(
                 children: [
                   Expanded(
@@ -328,12 +327,17 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                 ],
               ),
               Text(
-                'Giá hiện tại: ${_formatShoppingVnd(item.price)}',
+                item.price <= 0
+                    ? 'Giá hiện tại: Chưa rõ giá (tiết kiệm ước lượng theo %)'
+                    : 'Giá hiện tại: ${_formatShoppingVnd(item.price)}',
                 style: t.caption,
               ),
               const SizedBox(height: 12),
               ...subs.map((sub) {
-                final lowerPrice = (((item.price * sub.factor) / 1000).round() * 1000).clamp(1000, item.price);
+                final int lowerPrice = item.price <= 0
+                    ? 0
+                    : (((item.price * sub.factor) / 1000).round() * 1000)
+                        .clamp(1000, item.price < 1000 ? 1000 : item.price);
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: SmartCookCard(
@@ -380,7 +384,6 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                 );
               }),
             ],
-          ),
         );
       },
     );
@@ -423,7 +426,8 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
 
     final remainingCost = widget.state.shoppingTotal;
     final boughtCost = widget.state.boughtTotal;
-    final totalEstimated = allItems.fold<int>(0, (sum, item) => sum + item.price);
+    final unknownPriceCount =
+        allItems.where((e) => e.price <= 0 && e.actualPrice == null).length;
     final effectiveTotal = allItems.fold<int>(0, (sum, item) => sum + (item.actualPrice ?? item.price));
     final progress = (remainingCost + boughtCost) > 0
         ? (boughtCost / (remainingCost + boughtCost)).clamp(0.0, 1.0)
@@ -491,14 +495,18 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  _formatShoppingVnd(totalEstimated),
+                  allItems.isNotEmpty && effectiveTotal == 0 && unknownPriceCount == allItems.length
+                      ? 'Chưa rõ giá'
+                      : _formatShoppingVnd(effectiveTotal),
                   style: t.display.copyWith(fontSize: 24, color: c.primaryDeep),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   allItems.isEmpty
                       ? 'Chưa có nguyên liệu nào. Bạn có thể thêm từ công thức món ăn hoặc nhấn nút (+).'
-                      : 'Tổng giá ước lượng của ${allItems.length} nguyên liệu đang có trong danh sách.',
+                      : unknownPriceCount > 0
+                          ? 'Còn $unknownPriceCount món chưa rõ giá • Tổng hiện tại tính theo giá đã biết/thực tế (bấm bút để cập nhật).'
+                          : 'Tổng ${allItems.length} món (tự cập nhật theo giá thực tế bạn nhập; giá ước lượng chỉ để tham khảo).',
                   style: t.caption.copyWith(color: c.primaryDeep.withValues(alpha: 0.85)),
                 ),
                 const SizedBox(height: 10),
@@ -637,37 +645,34 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          Wrap(
+          SmartCookHorizontalStrip.children(
+            height: 40,
             spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              ...['Tất cả', 'Cần mua', 'Đã mua'].map((f) {
-                final selected = _filter == f;
-                return ChoiceChip(
-                  label: Text(f),
+            selectedIndex: ['Tất cả', 'Cần mua', 'Đã mua'].indexOf(_filter),
+            children: ['Tất cả', 'Cần mua', 'Đã mua'].map((f) {
+              final selected = _filter == f;
+              return Center(
+                child: SmartCookGlassChip(
+                  label: f,
                   selected: selected,
-                  onSelected: (_) => setState(() => _filter = f),
-                  selectedColor: c.primary,
-                  backgroundColor: c.surface,
-                  side: BorderSide(color: selected ? c.primary : c.divider),
-                  labelStyle: t.caption.copyWith(
-                    color: selected ? c.buttonPrimaryFg : c.textSecondary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                );
-              }),
-              ActionChip(
-                avatar: SmartCookSvgIcon('fridge', size: 15, color: c.primary),
-                label: Text(
-                  'Trừ nguyên liệu đã có trong tủ',
-                  style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700),
+                  onTap: () => setState(() => _filter = f),
                 ),
-                backgroundColor: c.primarySoft,
-                side: BorderSide(color: c.primary.withValues(alpha: 0.35)),
-                onPressed: _handleDeductFridge,
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ActionChip(
+              avatar: SmartCookSvgIcon('fridge', size: 15, color: c.primary),
+              label: Text(
+                'Trừ nguyên liệu đã có trong tủ',
+                style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700),
               ),
-            ],
+              backgroundColor: c.primarySoft,
+              side: BorderSide(color: c.primary.withValues(alpha: 0.35)),
+              onPressed: _handleDeductFridge,
+            ),
           ),
           const SizedBox(height: 14),
           if (filteredItems.isEmpty)
@@ -810,16 +815,22 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                                             children: [
                                               if (item.actualPrice != null) ...[
                                                 Text(
-                                                  'Dự kiến: ${_formatShoppingVnd(item.price)}',
+                                                  item.price <= 0
+                                                      ? 'Dự kiến: Chưa rõ giá'
+                                                      : 'Dự kiến: ${_formatShoppingVnd(item.price)}',
                                                   style: t.caption.copyWith(
                                                     fontSize: 10.5,
-                                                    decoration: TextDecoration.lineThrough,
+                                                    decoration: item.price <= 0
+                                                        ? null
+                                                        : TextDecoration.lineThrough,
                                                   ),
                                                 ),
                                                 Text(
                                                   'Thực tế: ${_formatShoppingVnd(item.actualPrice!)}',
                                                   style: t.label.copyWith(
-                                                    color: item.actualPrice! <= item.price ? c.success : c.error,
+                                                    color: (item.price <= 0 || item.actualPrice! <= item.price)
+                                                        ? c.success
+                                                        : c.error,
                                                     fontSize: 12.5,
                                                   ),
                                                 ),
@@ -828,9 +839,11 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                                                   mainAxisSize: MainAxisSize.min,
                                                   children: [
                                                     Text(
-                                                      _formatShoppingVnd(item.price),
+                                                      _formatPriceOrUnknown(item),
                                                       style: t.label.copyWith(
-                                                        color: item.bought ? c.textSecondary : c.primary,
+                                                        color: item.price <= 0
+                                                            ? c.warning
+                                                            : (item.bought ? c.textSecondary : c.primary),
                                                         fontSize: 13,
                                                       ),
                                                     ),
@@ -849,7 +862,11 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                                     children: [
                                       Expanded(
                                         child: Text(
-                                          '${_formatQty(item.amount)} ${item.unit}',
+                                          KitchenFormatter.formatQuantity(
+                                            item.amount,
+                                            item.unit,
+                                            ingredientName: item.name,
+                                          ),
                                           style: t.caption,
                                         ),
                                       ),
@@ -951,8 +968,9 @@ class _AddShoppingItemSheetState extends State<_AddShoppingItemSheet> {
   final _nameCtrl = TextEditingController();
   final _amountCtrl = TextEditingController(text: '1');
   final _unitCtrl = TextEditingController(text: 'bó');
-  final _priceCtrl = TextEditingController(text: '20000');
+  final _priceCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
+  bool _unknownPrice = false;
   bool _saving = false;
 
   @override
@@ -970,7 +988,8 @@ class _AddShoppingItemSheetState extends State<_AddShoppingItemSheet> {
     if (name.isEmpty || _saving) return;
     setState(() => _saving = true);
     final amount = double.tryParse(_amountCtrl.text.replaceAll(',', '.')) ?? 1.0;
-    final price = int.tryParse(_priceCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 20000;
+    final parsedPrice = int.tryParse(_priceCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    final price = _unknownPrice ? 0 : parsedPrice;
     final unit = _unitCtrl.text.trim().isEmpty ? 'phần' : _unitCtrl.text.trim();
     final note = _noteCtrl.text.trim().isEmpty ? 'Tự thêm' : _noteCtrl.text.trim();
     await widget.state.addShoppingItem(name, amount, unit, price, sourceNote: note);
@@ -980,21 +999,14 @@ class _AddShoppingItemSheetState extends State<_AddShoppingItemSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.scColors;
     final t = context.scText;
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(22, 20, 22, 26),
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+    return SmartCookGlassSheetContainer(
+      padding: const EdgeInsets.fromLTRB(22, 12, 22, 24),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
               Row(
                 children: [
                   Text('Thêm món cần mua', style: t.h2),
@@ -1036,13 +1048,27 @@ class _AddShoppingItemSheetState extends State<_AddShoppingItemSheet> {
                     flex: 3,
                     child: SmartCookTextField(
                       controller: _priceCtrl,
-                      label: 'Giá dự kiến (đ)',
+                      enabled: !_unknownPrice,
+                      label: _unknownPrice ? 'Chưa rõ giá' : 'Giá dự kiến (đ)',
+                      hint: 'Để trống nếu chưa rõ',
                       keyboardType: TextInputType.number,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              CheckboxListTile(
+                value: _unknownPrice,
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text('Chưa rõ giá (nhập giá thực tế sau khi mua)', style: t.bodySmall),
+                onChanged: (v) {
+                  setState(() {
+                    _unknownPrice = v ?? false;
+                    if (_unknownPrice) _priceCtrl.clear();
+                  });
+                },
+              ),
+              const SizedBox(height: 6),
               SmartCookTextField(
                 controller: _noteCtrl,
                 label: 'Mua cho món ăn (không bắt buộc)',
@@ -1057,7 +1083,6 @@ class _AddShoppingItemSheetState extends State<_AddShoppingItemSheet> {
             ],
           ),
         ),
-      ),
     );
   }
 }

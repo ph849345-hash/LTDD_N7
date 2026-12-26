@@ -101,10 +101,11 @@ class DietaryMatcher {
     'thit', 'thit heo', 'thit lon', 'thit bo', 'thit ga', 'thit vit', 'ba chi',
     'suon', 'suon non', 'suon cot let', 'uc ga', 'dui ga', 'ga ta', 'ga chien',
     'ga nuong', 'ga hap', 'bo luc lac', 'pho bo', 'bun bo', 'bo xao',
-    'ca hoi', 'ca loc', 'ca thu', 'ca ngu', 'ca kho', 'ca chien', 'ca tuoi', 'ca fillet',
+    'ca hoi', 'ca loc', 'ca thu', 'ca ngu', 'ca dieu hong', 'ca basa', 'ca tra', 'ca nuc', 'ca ro phi',
+    'ca kho', 'ca chien', 'ca tuoi', 'ca fillet',
     'chao ca', 'cha ca', 'tom', 'tom tuoi', 'muc', 'muc tuoi', 'cua', 'ngheu',
     'so huyet', 'so diep', 'hai san', 'xuc xich', 'pate', 'cha lua', 'cha com',
-    'gio lua', 'nuoc mam', 'mam tom', 'mam nem', 'ruoc', 'xuong ong', 'xuong heo', 'xuong bo',
+    'gio lua', 'nuoc mam', 'mam tom', 'mam nem', 'dau hao', 'ruoc', 'xuong ong', 'xuong heo', 'xuong bo',
   ];
 
   static const List<String> _highOilPhrases = [
@@ -141,12 +142,14 @@ class DietaryMatcher {
     'hai san': [
       'hai san', 'tom', 'tom tuoi', 'tom the', 'tom su', 'cua', 'cua bien', 'cua dong',
       'ghe', 'ghe tuoi', 'muc', 'muc tuoi', 'ngheu', 'so huyet', 'so diep', 'bach tuoc',
-      'ca hoi', 'ca loc', 'ca thu', 'ca ngu', 'ca kho', 'ca chien', 'ca tuoi', 'cha ca',
+      'ca hoi', 'ca loc', 'ca thu', 'ca ngu', 'ca dieu hong', 'ca basa', 'ca tra', 'ca nuc', 'ca ro phi',
+      'ca kho', 'ca chien', 'ca tuoi', 'cha ca', 'dau hao',
     ],
     'tom': ['tom', 'tom tuoi', 'tom the', 'tom su', 'tom hum', 'tom kho', 'tep', 'mam tom', 'cha tom', 'ruoc'],
     'cua': ['cua', 'cua bien', 'cua dong', 'ghe', 'ghe tuoi', 'thit cua', 'banh canh ghe', 'bun rieu cua'],
     'ca': [
-      'ca hoi', 'ca loc', 'ca thu', 'ca ngu', 'ca basa', 'ca thac lac', 'ca kho', 'ca chien',
+      'ca hoi', 'ca loc', 'ca thu', 'ca ngu', 'ca dieu hong', 'ca basa', 'ca tra', 'ca nuc', 'ca ro phi',
+      'ca thac lac', 'ca kho', 'ca chien',
       'ca tuoi', 'ca fillet', 'chao ca', 'cha ca', 'nuoc mam',
     ],
     'dau phong': ['dau phong', 'lac', 'bo dau phong'],
@@ -344,8 +347,10 @@ class DietaryMatcher {
   static String normalizeDiet(String raw) {
     final n = normalize(raw);
     if (n.isEmpty || n == 'tat ca') return '';
-    if (n.contains('chay')) return dietVegetarian;
-    if (n.contains('it dau') || n == 'it_dau') return dietLowOil;
+    if (n.contains('chay') || n == 'an_chay') return dietVegetarian;
+    if (n.contains('it dau') || n == 'it_dau' || n.contains('it chat beo') || n == 'it_chat_beo') {
+      return dietLowOil;
+    }
     if (n.contains('it duong') || n == 'it_duong') return dietLowSugar;
     if (n.contains('giau dam') || n == 'giau_dam' || n.contains('protein')) return dietHighProtein;
     return n;

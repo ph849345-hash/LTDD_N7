@@ -47,9 +47,19 @@ public class HealthProfileController {
     }
 
     @GetMapping("/weight-history")
-    public Map<String, Object> listWeightHistory(HttpServletRequest request) {
-        var entries = service.listWeightHistory(requireAccountId(request));
-        return Map.of("entries", entries, "total", entries.size());
+    public Map<String, Object> listWeightHistory(
+            @RequestParam(defaultValue = "all") String period,
+            HttpServletRequest request
+    ) {
+        UUID uid = requireAccountId(request);
+        var entries = service.listWeightHistory(uid, period);
+        var summary = service.summarizeEntries(entries);
+        return Map.of(
+                "entries", entries,
+                "summary", summary,
+                "period", period,
+                "total", entries.size()
+        );
     }
 
     @PostMapping("/weight-history")
@@ -67,6 +77,64 @@ public class HealthProfileController {
             HttpServletRequest request
     ) {
         return service.deleteWeightEntry(requireAccountId(request), id);
+    }
+
+    @GetMapping("/activities")
+    public Map<String, Object> listActivities(
+            @RequestParam(defaultValue = "30d") String period,
+            HttpServletRequest request
+    ) {
+        UUID uid = requireAccountId(request);
+        var list = service.listActivities(uid, period);
+        return Map.of(
+                "activities", list,
+                "summary", service.summarizeActivities(list),
+                "period", period,
+                "total", list.size()
+        );
+    }
+
+    @PostMapping("/activities")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Map<String, Object> addActivity(
+            @RequestBody ActivityLogRequest body,
+            @RequestParam(defaultValue = "30d") String period,
+            HttpServletRequest request
+    ) {
+        UUID uid = requireAccountId(request);
+        var created = service.addActivity(uid, body);
+        var list = service.listActivities(uid, period);
+        return Map.of(
+                "entry", created,
+                "activities", list,
+                "summary", service.summarizeActivities(list),
+                "message", "Đã ghi nhận hoạt động " + created.activityLabel() + " (" + created.durationMinutes() + " phút)."
+        );
+    }
+
+    @DeleteMapping("/activities/{id}")
+    public Map<String, Object> deleteActivity(
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "30d") String period,
+            HttpServletRequest request
+    ) {
+        UUID uid = requireAccountId(request);
+        service.deleteActivity(uid, id);
+        var list = service.listActivities(uid, period);
+        return Map.of(
+                "deleted", true,
+                "activities", list,
+                "summary", service.summarizeActivities(list),
+                "message", "Đã xóa nhật ký hoạt động."
+        );
+    }
+
+    @GetMapping("/health-report")
+    public HealthReportResponse getHealthReport(
+            @RequestParam(defaultValue = "30d") String period,
+            HttpServletRequest request
+    ) {
+        return service.getHealthReport(requireAccountId(request), period);
     }
 
     private UUID requireAccountId(HttpServletRequest request) {

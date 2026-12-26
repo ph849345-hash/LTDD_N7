@@ -27,20 +27,25 @@ public final class DietaryTagClassifier {
             "thit", "thit heo", "thit lon", "thit bo", "thit ga", "thit vit", "ba chi",
             "suon", "suon non", "suon cot let", "uc ga", "dui ga", "ga ta", "ga chien",
             "ga nuong", "ga hap", "bo luc lac", "pho bo", "bun bo", "bo xao",
-            "ca hoi", "ca loc", "ca thu", "ca ngu", "ca kho", "ca chien", "ca tuoi", "ca fillet",
+            "ca hoi", "ca loc", "ca thu", "ca ngu", "ca dieu hong", "ca basa", "ca tra", "ca nuc", "ca ro phi",
+            "ca kho", "ca chien", "ca hap", "ca nuong", "ca tuoi", "ca fillet",
             "chao ca", "cha ca", "tom", "tom tuoi", "muc", "muc tuoi", "cua", "ngheu",
             "so huyet", "so diep", "hai san", "xuc xich", "pate", "cha lua", "cha com",
-            "gio lua", "nuoc mam", "mam tom", "mam nem", "ruoc", "xuong ong", "xuong heo", "xuong bo"
+            "gio lua", "nuoc mam", "mam tom", "mam nem", "dau hao", "ruoc", "xuong ong", "xuong heo", "xuong bo"
     );
 
     private static final List<String> HIGH_OIL_PHRASES = List.of(
-            "chien ngap dau", "chien gion", "ga ran", "khoai tay chien", "quay gion",
-            "banh xeo", "mo heo", "top mo", "cha gio", "nem ran", "xao nhieu dau"
+            "chien ngap dau", "ngap dau", "chao dau", "dau ran", "ran ngap dau",
+            "chien gion", "ran gion", "chien vang", "ga ran", "khoai tay chien",
+            "quay gion", "banh xeo", "banh tai yen", "banh tieu", "banh ran", "banh cam",
+            "mo heo", "top mo", "cha gio", "nem ran", "xao nhieu dau"
     );
 
     private static final List<String> HIGH_SUGAR_PHRASES = List.of(
-            "che", "che ba mau", "tra sua", "banh ngot", "banh flan", "kem tuoi", "mut", "siro",
-            "sua dac", "caramel", "sot mat ong", "chua ngot", "nuoc mau"
+            "che ", "che ba mau", "che chuoi", "che dau", "tra sua",
+            "banh ngot", "banh tai yen", "banh bo", "banh da lon", "banh chuoi", "banh flan",
+            "kem tuoi", "mut", "siro", "sua dac", "caramel", "sot mat ong",
+            "chua ngot", "nuoc mau", "duong cat", "duong trang", "duong nau", "duong phen", "duong thot not"
     );
 
     private static final List<String> HIGH_PROTEIN_PHRASES = List.of(
@@ -64,10 +69,10 @@ public final class DietaryTagClassifier {
     );
 
     private static final Map<String, List<String>> ALLERGEN_ALIASES = Map.ofEntries(
-            Map.entry("hai san", List.of("hai san", "tom", "tom tuoi", "tom the", "tom su", "cua", "cua bien", "cua dong", "ghe", "ghe tuoi", "muc", "muc tuoi", "ngheu", "so huyet", "so diep", "bach tuoc", "ca hoi", "ca loc", "ca thu", "ca ngu", "ca kho", "ca chien", "ca tuoi", "cha ca")),
+            Map.entry("hai san", List.of("hai san", "tom", "tom tuoi", "tom the", "tom su", "cua", "cua bien", "cua dong", "ghe", "ghe tuoi", "muc", "muc tuoi", "ngheu", "so huyet", "so diep", "bach tuoc", "ca hoi", "ca loc", "ca thu", "ca ngu", "ca dieu hong", "ca basa", "ca tra", "ca nuc", "ca ro phi", "ca kho", "ca chien", "ca hap", "ca nuong", "ca tuoi", "cha ca", "dau hao")),
             Map.entry("tom", List.of("tom", "tom tuoi", "tom the", "tom su", "tom hum", "tom kho", "tep", "mam tom", "cha tom", "ruoc")),
             Map.entry("cua", List.of("cua", "cua bien", "cua dong", "ghe", "ghe tuoi", "thit cua", "banh canh ghe", "bun rieu cua")),
-            Map.entry("ca", List.of("ca hoi", "ca loc", "ca thu", "ca ngu", "ca basa", "ca thac lac", "ca kho", "ca chien", "ca tuoi", "ca fillet", "chao ca", "cha ca", "nuoc mam")),
+            Map.entry("ca", List.of("ca hoi", "ca loc", "ca thu", "ca ngu", "ca dieu hong", "ca basa", "ca tra", "ca nuc", "ca ro phi", "ca thac lac", "ca kho", "ca chien", "ca hap", "ca nuong", "ca tuoi", "ca fillet", "chao ca", "cha ca", "nuoc mam")),
             Map.entry("dau phong", List.of("dau phong", "lac", "bo dau phong")),
             Map.entry("sua", List.of("sua", "sua tuoi", "sua dac", "pho mai", "bo lat", "kem tuoi", "whipping")),
             Map.entry("trung", List.of("trung", "trung ga", "trung vit", "trung cut")),
@@ -107,21 +112,61 @@ public final class DietaryTagClassifier {
         if (isVeg) tags.add(DIET_VEGETARIAN);
 
         // 2. Ít dầu
-        boolean isLowOil = !containsAnyPhrase(paddedText, HIGH_OIL_PHRASES)
+        boolean deepOrHeavyOil = hasHeavyOilIngredient(r)
+                || containsAnyPhrase(paddedText, List.of("ngap dau", "chien gion", "ran gion", "dau an nhieu"));
+        boolean isLowOil = !deepOrHeavyOil && !containsAnyPhrase(paddedText, HIGH_OIL_PHRASES)
                 && (containsAnyPhrase(paddedName, List.of("luoc", "hap", "canh", "chao", "sup", "salad",
                         "goi", "pho", "bun", "hu tieu", "banh cuon", "tron"))
                 || !containsAnyPhrase(paddedName, List.of("chien", "ran", "xao")));
         if (isLowOil) tags.add(DIET_LOW_OIL);
 
         // 3. Ít đường
-        boolean isLowSugar = !containsAnyPhrase(paddedText, HIGH_SUGAR_PHRASES);
+        boolean highSugar = hasHeavySugarIngredient(r) || containsAnyPhrase(paddedText, HIGH_SUGAR_PHRASES);
+        boolean isLowSugar = !highSugar;
         if (isLowSugar) tags.add(DIET_LOW_SUGAR);
 
-        // 4. Giàu đạm
-        boolean isHighProtein = containsAnyPhrase(paddedText, HIGH_PROTEIN_PHRASES);
+        // 4. Giàu đạm (không gắn cho bánh ngọt/đồ tráng miệng nhiều đường/chiên)
+        boolean sweetDessertCake = containsAnyPhrase(paddedName, List.of("banh ngot", "banh tai yen", "banh bo", "banh tieu", "che "));
+        boolean isHighProtein = !sweetDessertCake && containsAnyPhrase(paddedText, HIGH_PROTEIN_PHRASES);
         if (isHighProtein) tags.add(DIET_HIGH_PROTEIN);
 
         return tags;
+    }
+
+    private static boolean hasHeavyOilIngredient(CongThuc r) {
+        if (r == null || r.getIngredients() == null) return false;
+        for (NguyenLieuCongThuc nl : r.getIngredients()) {
+            String n = padWords(nl.getName());
+            String unit = normalize(nl.getUnit());
+            double amt = nl.getAmount() != null ? nl.getAmount().doubleValue() : 0.0;
+            if (containsAnyPhrase(n, List.of("dau an", "dau thuc vat", "dau ran", "mo heo", "dau phong"))) {
+                if (("ml".equals(unit) || "g".equals(unit) || "gr".equals(unit) || "gram".equals(unit)) && amt >= 45.0) {
+                    return true;
+                }
+                if ((unit.contains("muong canh") || unit.contains("thia canh") || "chen".equals(unit) || "bat".equals(unit)) && amt >= 3.0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasHeavySugarIngredient(CongThuc r) {
+        if (r == null || r.getIngredients() == null) return false;
+        for (NguyenLieuCongThuc nl : r.getIngredients()) {
+            String n = padWords(nl.getName());
+            String unit = normalize(nl.getUnit());
+            double amt = nl.getAmount() != null ? nl.getAmount().doubleValue() : 0.0;
+            if (containsAnyPhrase(n, List.of("duong", "duong cat", "duong trang", "duong nau", "duong phen", "duong thot not", "sua dac", "mat ong", "siro"))) {
+                if (("g".equals(unit) || "gr".equals(unit) || "gram".equals(unit) || "ml".equals(unit)) && amt >= 15.0) {
+                    return true;
+                }
+                if ((unit.contains("muong") || unit.contains("thia") || "chen".equals(unit) || "bat".equals(unit)) && amt >= 2.0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static List<String> computeSuitableAudiences(CongThuc r) {
@@ -196,8 +241,10 @@ public final class DietaryTagClassifier {
     public static String normalizeDiet(String raw) {
         String n = normalize(raw);
         if (n.isEmpty() || n.equals("tat ca")) return "";
-        if (n.contains("chay")) return DIET_VEGETARIAN;
-        if (n.contains("it dau") || n.equals("it_dau")) return DIET_LOW_OIL;
+        if (n.contains("chay") || n.equals("an_chay")) return DIET_VEGETARIAN;
+        if (n.contains("it dau") || n.equals("it_dau") || n.contains("it chat beo") || n.equals("it_chat_beo")) {
+            return DIET_LOW_OIL;
+        }
         if (n.contains("it duong") || n.equals("it_duong")) return DIET_LOW_SUGAR;
         if (n.contains("giau dam") || n.equals("giau_dam") || n.contains("protein")) return DIET_HIGH_PROTEIN;
         return n;

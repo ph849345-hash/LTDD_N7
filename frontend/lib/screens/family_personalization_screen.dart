@@ -5,6 +5,7 @@ import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
 
 /// Màn hình Cá nhân hóa & Hồ sơ gia đình (Mục 3: Chức năng 4, 5, 6, 7, 8, 9, 10, 11).
@@ -138,19 +139,18 @@ class _FamilyPersonalizationScreenState extends State<FamilyPersonalizationScree
 
   Future<void> _confirmDeleteMember(FamilyMemberProfile member) async {
     final c = context.scColors;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Xóa hồ sơ thành viên?'),
-        content: Text('Bạn có chắc muốn xóa hồ sơ của "${member.name}" khỏi gia đình?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Xóa', style: TextStyle(color: c.error)),
-          ),
-        ],
-      ),
+      icon: 'trash',
+      title: 'Xóa hồ sơ thành viên?',
+      content: Text('Bạn có chắc muốn xóa hồ sơ của "${member.name}" khỏi gia đình?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Xóa', style: TextStyle(color: c.error)),
+        ),
+      ],
     );
     if (confirmed != true || !mounted) return;
     try {
@@ -838,35 +838,18 @@ class _FamilyMemberEditorSheetState extends State<_FamilyMemberEditorSheet> {
     final allergyChoices = <String>{...DietaryMatcher.suggestedAllergies, ..._allergies}.toList();
     final dislikeChoices = <String>{...DietaryMatcher.suggestedDislikes, ..._dislikes}.toList();
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: Container(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.88),
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: c.divider,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                widget.editing == null ? 'Thêm hồ sơ thành viên' : 'Chỉnh sửa thành viên',
-                style: t.h2,
-              ),
+    return SmartCookGlassSheetContainer(
+      maxHeightFactor: 0.88,
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.editing == null ? 'Thêm hồ sơ thành viên' : 'Chỉnh sửa thành viên',
+              style: t.h2,
+            ),
               const SizedBox(height: 14),
               Row(
                 children: [
@@ -1022,7 +1005,6 @@ class _FamilyMemberEditorSheetState extends State<_FamilyMemberEditorSheet> {
             ],
           ),
         ),
-      ),
     );
   }
 }

@@ -5,6 +5,7 @@ import '../models/app_models.dart';
 import '../services/engagement_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
 import 'create_recipe_sheet.dart';
 import 'health_profile_screen.dart';
@@ -168,19 +169,18 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Future<void> _deleteRecipe(Recipe recipe) async {
-    final confirm = await showDialog<bool>(
+    final confirm = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Xóa công thức?'),
-        content: Text('Công thức "${recipe.name}" sẽ bị xóa khỏi trang cá nhân.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Xóa', style: TextStyle(color: ctx.scColors.error)),
-          ),
-        ],
-      ),
+      icon: 'trash',
+      title: 'Xóa công thức?',
+      content: Text('Công thức "${recipe.name}" sẽ bị xóa khỏi trang cá nhân.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Xóa', style: TextStyle(color: context.scColors.error)),
+        ),
+      ],
     );
     if (confirm == true && mounted) {
       try {
@@ -197,11 +197,13 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Future<void> _openCreateStory() async {
+    final c = context.scColors;
     final created = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: c.isDark ? 0.64 : 0.46),
       builder: (_) => StoryCreatorSheet(state: widget.state),
     );
     if (created == true && mounted) {
@@ -210,11 +212,6 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   void _navigateToEditProfile() {
-    // Điều hướng chuẩn luồng: Trang cá nhân → Cài đặt → Thông tin cá nhân
-    Navigator.push(
-      context,
-      smartCookPageRoute(context, SettingsScreen(state: widget.state)),
-    ).then((_) => _loadOwnData());
     Navigator.push(
       context,
       smartCookPageRoute(context, PersonalInfoEditScreen(state: widget.state)),
@@ -222,8 +219,10 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Future<void> _editPost(CommunityPost post) async {
+    final c = context.scColors;
     final result = await showDialog<({String text, String privacy})>(
       context: context,
+      barrierColor: Colors.black.withValues(alpha: c.isDark ? 0.66 : 0.46),
       builder: (_) => _EditPostDialog(
         initialText: post.text,
         initialPrivacy: post.isPrivate ? 'Chỉ mình tôi' : 'Công khai',
@@ -253,19 +252,18 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Future<void> _deletePost(CommunityPost post) async {
-    final confirm = await showDialog<bool>(
+    final confirm = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Xóa bài viết?'),
-        content: const Text('Bài viết sẽ bị xóa vĩnh viễn khỏi trang cá nhân và cộng đồng.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Xóa', style: TextStyle(color: ctx.scColors.error)),
-          ),
-        ],
-      ),
+      icon: 'trash',
+      title: 'Xóa bài viết?',
+      content: const Text('Bài viết sẽ bị xóa vĩnh viễn khỏi trang cá nhân và cộng đồng.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Xóa', style: TextStyle(color: context.scColors.error)),
+        ),
+      ],
     );
     if (confirm == true && mounted) {
       try {
@@ -291,37 +289,60 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         : profile.id;
 
     return SafeArea(
+      bottom: false,
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 12, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Trang cá nhân',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t.h1.copyWith(fontSize: 22),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
+            child: LiquidGlassBox(
+              level: LiquidGlassLevel.standard,
+              borderRadius: BorderRadius.circular(20),
+              padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Trang cá nhân',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.h1.copyWith(fontSize: 21.5),
+                    ),
                   ),
-                ),
-                IconButton(
-                  tooltip: 'Khám phá mọi người',
-                  onPressed: () => Navigator.push(
-                    context,
-                    smartCookPageRoute(context, UserDiscoveryScreen(state: widget.state)),
+                  Tooltip(
+                    message: 'Khám phá mọi người',
+                    child: LiquidGlassBox(
+                      level: LiquidGlassLevel.floating,
+                      width: 40,
+                      height: 40,
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () => Navigator.push(
+                        context,
+                        smartCookPageRoute(context, UserDiscoveryScreen(state: widget.state)),
+                      ),
+                      child: Center(
+                        child: SmartCookSvgIcon('community', size: 20, color: c.textPrimary),
+                      ),
+                    ),
                   ),
-                  icon: SmartCookSvgIcon('community', size: 22, color: c.textPrimary),
-                ),
-                IconButton(
-                  tooltip: 'Cài đặt',
-                  onPressed: () => Navigator.push(
-                    context,
-                    smartCookPageRoute(context, SettingsScreen(state: widget.state)),
-                  ).then((_) => _loadOwnData()),
-                  icon: SmartCookSvgIcon('settings', size: 22, color: c.textPrimary),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: 'Cài đặt',
+                    child: LiquidGlassBox(
+                      level: LiquidGlassLevel.floating,
+                      width: 40,
+                      height: 40,
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () => Navigator.push(
+                        context,
+                        smartCookPageRoute(context, SettingsScreen(state: widget.state)),
+                      ).then((_) => _loadOwnData()),
+                      child: Center(
+                        child: SmartCookSvgIcon('settings', size: 20, color: c.textPrimary),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           Expanded(
@@ -408,52 +429,86 @@ class _EditPostDialogState extends State<_EditPostDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Chỉnh sửa bài viết'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SmartCookTextField(
-              controller: _ctrl,
-              label: 'Nội dung bài viết',
-              minLines: 2,
-              maxLines: 5,
-              autocorrect: false,
-              enableSuggestions: false,
-              textCapitalization: TextCapitalization.sentences,
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              initialValue: _privacy,
-              decoration: const InputDecoration(labelText: 'Quyền riêng tư'),
-              items: const [
-                DropdownMenuItem(value: 'Công khai', child: Text('Công khai')),
-                DropdownMenuItem(value: 'Chỉ mình tôi', child: Text('Chỉ mình tôi')),
+    final t = context.scText;
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Chỉnh sửa bài viết', style: t.h2),
+        const SizedBox(height: 12),
+        Flexible(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SmartCookTextField(
+                  controller: _ctrl,
+                  label: 'Nội dung bài viết',
+                  minLines: 2,
+                  maxLines: 5,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  textCapitalization: TextCapitalization.sentences,
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: _privacy,
+                  decoration: const InputDecoration(labelText: 'Quyền riêng tư'),
+                  items: const [
+                    DropdownMenuItem(value: 'Công khai', child: Text('Công khai')),
+                    DropdownMenuItem(value: 'Chỉ mình tôi', child: Text('Chỉ mình tôi')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null && mounted) {
+                      setState(() => _privacy = v);
+                    }
+                  },
+                ),
               ],
-              onChanged: (v) {
-                if (v != null && mounted) {
-                  setState(() => _privacy = v);
-                }
-              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Hủy'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(
+                context,
+                (text: _ctrl.text.trim(), privacy: _privacy),
+              ),
+              child: const Text('Lưu'),
             ),
           ],
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Hủy'),
-        ),
-        ElevatedButton(
-          onPressed: () => Navigator.pop(
-            context,
-            (text: _ctrl.text.trim(), privacy: _privacy),
-          ),
-          child: const Text('Lưu'),
-        ),
       ],
+    );
+
+    if (!context.scGlass.enabled) {
+      return AlertDialog(content: body);
+    }
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 440,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.80,
+        ),
+        child: LiquidGlassBox(
+          level: LiquidGlassLevel.modal,
+          borderRadius: BorderRadius.circular(26),
+          padding: const EdgeInsets.fromLTRB(22, 20, 22, 16),
+          child: body,
+        ),
+      ),
     );
   }
 }

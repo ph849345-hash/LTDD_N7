@@ -194,6 +194,17 @@ public final class NutritionWorkflowDtos {
             String note
     ) { }
 
+    public record DailyGoalUpdateRequest(
+            Boolean autoCalculated,
+            Integer dailyCalories,
+            Double proteinG,
+            Double carbG,
+            Double fatG,
+            Double fiberG,
+            Double maxSugarG,
+            Integer maxSodiumMg
+    ) { }
+
     public static double round1(double v) {
         return Math.round(v * 10.0) / 10.0;
     }

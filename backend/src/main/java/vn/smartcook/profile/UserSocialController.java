@@ -20,18 +20,20 @@ public class UserSocialController {
     @GetMapping("/new")
     public Map<String, Object> listNewUsers(
             @RequestParam(defaultValue = "20") int limit,
+            @RequestParam(defaultValue = "all") String role,
             HttpServletRequest request) {
         UUID viewerId = getOptionalAccountId(request);
-        List<Map<String, Object>> users = profileService.getNewestUsers(viewerId, limit);
+        List<Map<String, Object>> users = profileService.getNewestUsers(viewerId, limit, role);
         return Map.of("users", users);
     }
 
     @GetMapping("/suggestions")
     public Map<String, Object> listSuggestions(
             @RequestParam(defaultValue = "20") int limit,
+            @RequestParam(defaultValue = "all") String role,
             HttpServletRequest request) {
         UUID viewerId = getOptionalAccountId(request);
-        List<Map<String, Object>> users = profileService.getSuggestedUsers(viewerId, limit);
+        List<Map<String, Object>> users = profileService.getSuggestedUsers(viewerId, limit, role);
         return Map.of("users", users);
     }
 
@@ -39,9 +41,10 @@ public class UserSocialController {
     public Map<String, Object> searchUsers(
             @RequestParam(defaultValue = "") String q,
             @RequestParam(defaultValue = "25") int limit,
+            @RequestParam(defaultValue = "all") String role,
             HttpServletRequest request) {
         UUID viewerId = getOptionalAccountId(request);
-        List<Map<String, Object>> users = profileService.searchUsers(viewerId, q, limit);
+        List<Map<String, Object>> users = profileService.searchUsers(viewerId, q, limit, role);
         return Map.of("users", users);
     }
 

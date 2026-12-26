@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
@@ -72,12 +73,15 @@ public class CommunityController {
     }
 
     /**
-     * Bảng tin cộng đồng hỗ trợ phân trang, lọc loại bài, tìm kiếm, thịnh hành, đang theo dõi, ẩn bài & chặn người dùng.
+     * Bảng tin cộng đồng hỗ trợ cursor pagination (beforeCursor / afterCursor), phân trang theo ID ổn định,
+     * lọc loại bài, tìm kiếm, thịnh hành, đang theo dõi, ẩn bài & chặn người dùng.
      */
     @GetMapping("/posts")
     public Map<String, Object> listPosts(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
+            @RequestParam(required = false) String beforeCursor,
+            @RequestParam(required = false) String afterCursor,
             @RequestParam(defaultValue = "all") String postType,
             @RequestParam(defaultValue = "latest") String sort,
             @RequestParam(defaultValue = "") String q,
@@ -87,7 +91,9 @@ public class CommunityController {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(size, 30));
 
-        if (safePage == 0 && postRepo.count() == 0) {
+        if (safePage == 0 && (beforeCursor == null || beforeCursor.isBlank())
+                && (afterCursor == null || afterCursor.isBlank())
+                && postRepo.count() == 0) {
             initSamplePosts();
         }
 
@@ -106,23 +112,87 @@ public class CommunityController {
                 ? engagementService.hiddenPostIds(viewerId)
                 : Collections.emptySet();
 
+        CursorToken beforeTok = parseCursor(beforeCursor);
+        CursorToken afterTok = parseCursor(afterCursor);
+
+        // Fast-path DB cursor / keyset pagination cho bảng tin công khai mặc định
         if (!hasFilter && blockedIds.isEmpty() && hiddenPostIds.isEmpty()) {
-            Page<BaiVietCongDong> pageResult = postRepo.findByPrivacyOrderByCreatedAtDesc(
+            if (afterTok != null) {
+                List<BaiVietCongDong> newerRaw = postRepo.findPublicAfterCursor(
+                        "public", afterTok.createdAt(), afterTok.id(), PageRequest.of(0, safeSize + 1));
+                List<BaiVietCongDong> dedupNew = deduplicatePosts(
+                        newerRaw != null ? newerRaw : Collections.emptyList());
+                boolean hasMoreNewer = dedupNew.size() > safeSize;
+                List<BaiVietCongDong> sliced = hasMoreNewer ? dedupNew.subList(0, safeSize) : dedupNew;
+                List<Map<String, Object>> dtos = sliced.stream()
+                        .map(p -> toDto(p, viewerId, followingIds))
+                        .toList();
+                Map<String, Object> resp = new HashMap<>();
+                resp.put("posts", dtos);
+                resp.put("page", 0);
+                resp.put("size", safeSize);
+                resp.put("hasMore", hasMoreNewer);
+                resp.put("newCount", dtos.size());
+                resp.put("headCursor", !sliced.isEmpty() ? encodeCursor(sliced.get(0)) : afterCursor);
+                resp.put("nextCursor", null);
+                resp.put("serverTime", LocalDateTime.now().toString());
+                return resp;
+            }
+
+            if (beforeTok != null) {
+                List<BaiVietCongDong> olderRaw = postRepo.findPublicBeforeCursor(
+                        "public", beforeTok.createdAt(), beforeTok.id(), PageRequest.of(0, safeSize + 1));
+                List<BaiVietCongDong> dedupOld = deduplicatePosts(
+                        olderRaw != null ? olderRaw : Collections.emptyList());
+                boolean hasMore = dedupOld.size() > safeSize;
+                List<BaiVietCongDong> sliced = hasMore ? dedupOld.subList(0, safeSize) : dedupOld;
+                List<Map<String, Object>> dtos = sliced.stream()
+                        .map(p -> toDto(p, viewerId, followingIds))
+                        .toList();
+                Map<String, Object> resp = new HashMap<>();
+                resp.put("posts", dtos);
+                resp.put("page", safePage);
+                resp.put("size", safeSize);
+                resp.put("hasMore", hasMore);
+                resp.put("nextPage", hasMore ? safePage + 1 : null);
+                resp.put("nextCursor", (hasMore && !sliced.isEmpty()) ? encodeCursor(sliced.get(sliced.size() - 1)) : null);
+                resp.put("headCursor", !sliced.isEmpty() ? encodeCursor(sliced.get(0)) : null);
+                resp.put("serverTime", LocalDateTime.now().toString());
+                return resp;
+            }
+
+            Page<BaiVietCongDong> pageResult = postRepo.findByPrivacyOrderByCreatedAtDescIdDesc(
                     "public", PageRequest.of(safePage, safeSize));
-            List<Map<String, Object>> dtos = pageResult.getContent().stream()
+            if (pageResult == null) {
+                pageResult = postRepo.findByPrivacyOrderByCreatedAtDesc("public", PageRequest.of(safePage, safeSize));
+            }
+            List<BaiVietCongDong> pagePosts = deduplicatePosts(
+                    pageResult != null ? pageResult.getContent() : Collections.emptyList());
+            boolean hasNext = pageResult != null && pageResult.hasNext();
+            long totalElements = pageResult != null ? pageResult.getTotalElements() : pagePosts.size();
+            List<Map<String, Object>> dtos = pagePosts.stream()
                     .map(p -> toDto(p, viewerId, followingIds))
                     .toList();
             Map<String, Object> resp = new HashMap<>();
             resp.put("posts", dtos);
             resp.put("page", safePage);
             resp.put("size", safeSize);
-            resp.put("hasMore", pageResult.hasNext());
-            resp.put("nextPage", pageResult.hasNext() ? safePage + 1 : null);
-            resp.put("totalElements", pageResult.getTotalElements());
+            resp.put("hasMore", hasNext);
+            resp.put("nextPage", hasNext ? safePage + 1 : null);
+            resp.put("headCursor", !pagePosts.isEmpty() ? encodeCursor(pagePosts.get(0)) : null);
+            resp.put("nextCursor", (hasNext && !pagePosts.isEmpty())
+                    ? encodeCursor(pagePosts.get(pagePosts.size() - 1))
+                    : null);
+            resp.put("totalElements", totalElements);
+            resp.put("serverTime", LocalDateTime.now().toString());
             return resp;
         }
 
-        List<BaiVietCongDong> allPublic = postRepo.findAllByOrderByCreatedAtDesc().stream()
+        List<BaiVietCongDong> baseAll = postRepo.findAllByOrderByCreatedAtDescIdDesc();
+        if (baseAll == null || baseAll.isEmpty()) {
+            baseAll = postRepo.findAllByOrderByCreatedAtDesc();
+        }
+        List<BaiVietCongDong> allPublic = deduplicatePosts(baseAll).stream()
                 .filter(p -> !"private".equals(p.getPrivacy()))
                 .filter(p -> !hiddenPostIds.contains(p.getId()))
                 .filter(p -> p.getAuthor() == null || !blockedIds.contains(p.getAuthor().getId()))
@@ -136,9 +206,29 @@ public class CommunityController {
             ordered.sort((a, b) -> Integer.compare(trendingScore(b), trendingScore(a)));
         }
 
-        int from = Math.min(safePage * safeSize, ordered.size());
-        int to = Math.min(from + safeSize, ordered.size());
-        List<Map<String, Object>> dtos = ordered.subList(from, to).stream()
+        List<BaiVietCongDong> sliced;
+        boolean hasMore;
+        if (!"trending".equals(normSort) && afterTok != null) {
+            int idx = indexOfCursor(ordered, afterTok);
+            List<BaiVietCongDong> newer = idx >= 0
+                    ? ordered.subList(0, idx)
+                    : ordered.stream().filter(p -> p.getCreatedAt().isAfter(afterTok.createdAt())).toList();
+            hasMore = newer.size() > safeSize;
+            sliced = hasMore ? newer.subList(0, safeSize) : newer;
+        } else if (!"trending".equals(normSort) && beforeTok != null) {
+            int idx = indexOfCursor(ordered, beforeTok);
+            int startIdx = idx >= 0 ? idx + 1 : findFirstOlderIndex(ordered, beforeTok.createdAt());
+            int endIdx = Math.min(startIdx + safeSize, ordered.size());
+            sliced = startIdx < ordered.size() ? ordered.subList(startIdx, endIdx) : Collections.emptyList();
+            hasMore = endIdx < ordered.size();
+        } else {
+            int from = Math.min(safePage * safeSize, ordered.size());
+            int to = Math.min(from + safeSize, ordered.size());
+            sliced = ordered.subList(from, to);
+            hasMore = to < ordered.size();
+        }
+
+        List<Map<String, Object>> dtos = sliced.stream()
                 .map(p -> toDto(p, viewerId, followingIds))
                 .toList();
 
@@ -146,10 +236,62 @@ public class CommunityController {
         resp.put("posts", dtos);
         resp.put("page", safePage);
         resp.put("size", safeSize);
-        resp.put("hasMore", to < ordered.size());
-        resp.put("nextPage", to < ordered.size() ? safePage + 1 : null);
+        resp.put("hasMore", hasMore);
+        resp.put("nextPage", hasMore ? safePage + 1 : null);
+        resp.put("headCursor", !sliced.isEmpty() ? encodeCursor(sliced.get(0)) : afterCursor);
+        resp.put("nextCursor", (!"trending".equals(normSort) && hasMore && !sliced.isEmpty())
+                ? encodeCursor(sliced.get(sliced.size() - 1))
+                : null);
         resp.put("totalElements", ordered.size());
+        resp.put("serverTime", LocalDateTime.now().toString());
         return resp;
+    }
+
+    private record CursorToken(LocalDateTime createdAt, UUID id) { }
+
+    private static CursorToken parseCursor(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        int sep = raw.lastIndexOf('|');
+        if (sep <= 0 || sep >= raw.length() - 1) return null;
+        try {
+            LocalDateTime dt = LocalDateTime.parse(raw.substring(0, sep).trim());
+            UUID id = UUID.fromString(raw.substring(sep + 1).trim());
+            return new CursorToken(dt, id);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String encodeCursor(BaiVietCongDong p) {
+        if (p == null || p.getCreatedAt() == null || p.getId() == null) return null;
+        return p.getCreatedAt() + "|" + p.getId();
+    }
+
+    private static List<BaiVietCongDong> deduplicatePosts(List<BaiVietCongDong> source) {
+        if (source == null || source.isEmpty()) return Collections.emptyList();
+        Map<UUID, BaiVietCongDong> unique = new LinkedHashMap<>();
+        for (BaiVietCongDong p : source) {
+            if (p != null && p.getId() != null) {
+                unique.putIfAbsent(p.getId(), p);
+            }
+        }
+        return new ArrayList<>(unique.values());
+    }
+
+    private static int indexOfCursor(List<BaiVietCongDong> ordered, CursorToken tok) {
+        for (int i = 0; i < ordered.size(); i++) {
+            if (tok.id().equals(ordered.get(i).getId())) return i;
+        }
+        return -1;
+    }
+
+    private static int findFirstOlderIndex(List<BaiVietCongDong> ordered, LocalDateTime ts) {
+        for (int i = 0; i < ordered.size(); i++) {
+            if (ordered.get(i).getCreatedAt() != null && ordered.get(i).getCreatedAt().isBefore(ts)) {
+                return i;
+            }
+        }
+        return ordered.size();
     }
 
     @GetMapping("/posts/{id}")
@@ -157,6 +299,10 @@ public class CommunityController {
         UUID viewerId = getAccountId(request);
         BaiVietCongDong post = postRepo.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bài viết."));
+        if (engagementService != null && viewerId != null && post.getAuthor() != null
+                && engagementService.blockedWith(viewerId).contains(post.getAuthor().getId())) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bài viết.");
+        }
         if ("private".equals(post.getPrivacy())
                 && (viewerId == null || post.getAuthor() == null || !post.getAuthor().getId().equals(viewerId))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem bài viết riêng tư này.");
@@ -529,9 +675,12 @@ public class CommunityController {
         String requestedReaction = (rawReaction != null && !rawReaction.isEmpty())
                 ? normalizeReaction(rawReaction)
                 : null;
+        boolean setOnly = body != null && (Boolean.TRUE.equals(body.get("setOnly"))
+                || "true".equalsIgnoreCase(String.valueOf(body.get("setOnly"))));
 
         Optional<LuotThichBaiViet> existingOpt = likeRepo.findByIdPostIdAndIdAccountId(id, accountId);
         String myReaction;
+        boolean reactionChanged = true;
         if (existingOpt.isEmpty()) {
             String chosen = requestedReaction != null ? requestedReaction : "love";
             likeRepo.save(new LuotThichBaiViet(id, accountId, chosen));
@@ -540,7 +689,18 @@ public class CommunityController {
         } else {
             LuotThichBaiViet existing = existingOpt.get();
             String currentType = normalizeReaction(existing.getReactionType());
-            if (requestedReaction == null || requestedReaction.equals(currentType)) {
+            if (setOnly && requestedReaction != null) {
+                if (!requestedReaction.equals(currentType)) {
+                    existing.setReactionType(requestedReaction);
+                    likeRepo.save(existing);
+                } else {
+                    reactionChanged = false;
+                }
+                myReaction = requestedReaction;
+            } else if (setOnly) {
+                reactionChanged = false;
+                myReaction = currentType;
+            } else if (requestedReaction == null || requestedReaction.equals(currentType)) {
                 likeRepo.delete(existing);
                 post.setLikes(Math.max(0, post.getLikes() - 1));
                 myReaction = null;
@@ -552,7 +712,7 @@ public class CommunityController {
         }
         postRepo.save(post);
 
-        if (myReaction != null && engagementService != null && post.getAuthor() != null) {
+        if (myReaction != null && reactionChanged && engagementService != null && post.getAuthor() != null) {
             engagementService.notifyUser(
                     post.getAuthor().getId(),
                     accountId,
@@ -595,7 +755,7 @@ public class CommunityController {
 
     @PostMapping("/posts/{id}/comments")
     @Transactional
-    public Map<String, Object> addComment(@PathVariable UUID id, @RequestBody Map<String, String> body, HttpServletRequest request) {
+    public Map<String, Object> addComment(@PathVariable UUID id, @RequestBody(required = false) Map<String, Object> body, HttpServletRequest request) {
         UUID accountId = getAccountId(request);
         if (accountId == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập để bình luận.");
@@ -609,15 +769,19 @@ public class CommunityController {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền bình luận vào bài viết riêng tư này.");
         }
 
-        String text = body.get("content");
-        if (text == null || text.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nội dung bình luận không được để trống.");
+        Map<String, Object> safeBody = body != null ? body : Collections.emptyMap();
+        Object rawTextObj = safeBody.get("content");
+        String text = rawTextObj != null ? rawTextObj.toString().trim() : "";
+        List<String> commentImages = extractValidatedCommentImageUrls(safeBody);
+        if (text.isEmpty() && commentImages.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nội dung hoặc hình ảnh bình luận không được để trống.");
         }
 
         UUID rootParentId = null;
         String replyToAuthor = null;
         UUID targetCommentAuthorId = null;
-        String rawParentId = body.get("parentId");
+        Object rawParentObj = safeBody.get("parentId");
+        String rawParentId = rawParentObj != null ? rawParentObj.toString() : null;
         if (rawParentId != null && !rawParentId.isBlank()) {
             UUID targetParentUuid;
             try {
@@ -638,19 +802,23 @@ public class CommunityController {
         BinhLuanBaiViet comment = new BinhLuanBaiViet();
         comment.setPost(post);
         comment.setAuthor(author);
-        comment.setContent(text.trim());
+        comment.setContent(text);
+        comment.setImageUrl(joinImageUrlsWithinLimit(commentImages, 1000));
         comment.setParentId(rootParentId);
         comment.setReplyToAuthor(replyToAuthor);
         comment = commentRepo.save(comment);
 
         if (engagementService != null) {
+            String notifyPreview = !text.isEmpty()
+                    ? "\"" + text + "\""
+                    : "[đã gửi " + commentImages.size() + " hình ảnh]";
             if (targetCommentAuthorId != null) {
                 engagementService.notifyUser(
                         targetCommentAuthorId,
                         accountId,
                         "reply",
                         "Có người trả lời bình luận",
-                        author.getFullName() + " đã trả lời bạn: \"" + comment.getContent() + "\"",
+                        author.getFullName() + " đã trả lời bạn: " + notifyPreview,
                         post.getId()
                 );
             } else if (post.getAuthor() != null) {
@@ -659,7 +827,7 @@ public class CommunityController {
                         accountId,
                         "comment",
                         "Bình luận mới trên bài viết",
-                        author.getFullName() + " đã bình luận: \"" + comment.getContent() + "\"",
+                        author.getFullName() + " đã bình luận: " + notifyPreview,
                         post.getId()
                 );
             }
@@ -759,11 +927,14 @@ public class CommunityController {
         for (BinhLuanBaiViet c : commentRepo.findAll()) {
             if (c.getAuthor() != null && accountId.equals(c.getAuthor().getId())) {
                 BaiVietCongDong p = c.getPost();
+                List<String> commentImages = splitImageUrls(c.getImageUrl());
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("id", c.getId().toString());
                 m.put("postId", p != null ? p.getId().toString() : null);
                 m.put("postTitle", p != null ? p.getTitle() : "Bài viết");
                 m.put("content", c.getContent());
+                m.put("imageUrl", commentImages.isEmpty() ? null : commentImages.get(0));
+                m.put("imageUrls", commentImages);
                 m.put("pinned", c.isPinned());
                 m.put("createdAt", c.getCreatedAt().toString());
                 out.add(m);
@@ -776,12 +947,15 @@ public class CommunityController {
     private Map<String, Object> commentToDto(BinhLuanBaiViet c, UUID postAuthorId, UUID viewerId) {
         UUID commentAuthorId = c.getAuthor() != null ? c.getAuthor().getId() : null;
         boolean isPostAuthor = postAuthorId != null && postAuthorId.equals(commentAuthorId);
+        List<String> commentImages = splitImageUrls(c.getImageUrl());
         Map<String, Object> m = new HashMap<>();
         m.put("id", c.getId().toString());
         m.put("authorId", commentAuthorId != null ? commentAuthorId.toString() : null);
         m.put("author", c.getAuthor() != null ? c.getAuthor().getFullName() : "Đầu bếp SmartCook");
         m.put("authorAvatarUrl", c.getAuthor() != null ? c.getAuthor().getAvatarUrl() : null);
         m.put("content", c.getContent());
+        m.put("imageUrl", commentImages.isEmpty() ? null : commentImages.get(0));
+        m.put("imageUrls", commentImages);
         m.put("parentId", c.getParentId() != null ? c.getParentId().toString() : null);
         m.put("replyToAuthor", c.getReplyToAuthor());
         m.put("isPostAuthor", isPostAuthor);
@@ -793,8 +967,46 @@ public class CommunityController {
         return m;
     }
 
+    private List<String> extractValidatedCommentImageUrls(Map<String, Object> body) {
+        List<String> imageUrls = new ArrayList<>();
+        Object rawUrls = body.get("imageUrls");
+        if (rawUrls instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null && !item.toString().isBlank()) {
+                    addValidatedCommentImageUrl(imageUrls, item.toString().trim());
+                }
+            }
+        }
+        Object singleRaw = body.get("imageUrl");
+        if (imageUrls.isEmpty() && singleRaw != null && !singleRaw.toString().isBlank()) {
+            addValidatedCommentImageUrl(imageUrls, singleRaw.toString().trim());
+        }
+        return imageUrls;
+    }
+
+    private void addValidatedCommentImageUrl(List<String> dest, String candidate) {
+        String lower = candidate.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("data:") || candidate.contains("..")) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Đường dẫn ảnh bình luận không hợp lệ. Vui lòng tải ảnh qua máy chủ trước.");
+        }
+        boolean allowed = lower.startsWith("/api/community/media/")
+                || lower.startsWith("http://")
+                || lower.startsWith("https://")
+                || lower.startsWith("assets/");
+        if (!allowed) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "URL ảnh bình luận không được hỗ trợ.");
+        }
+        if (!dest.contains(candidate)) {
+            dest.add(candidate);
+        }
+    }
+
     private List<BaiVietCongDong> initSamplePosts() {
-        List<TaiKhoan> accounts = accountRepo.findAll();
+        List<TaiKhoan> accounts = accountRepo.findAll().stream()
+                .filter(a -> a.isActive() && a.isDiscoverable())
+                .toList();
         if (accounts.isEmpty()) return Collections.emptyList();
         TaiKhoan firstUser = accounts.get(0);
 
@@ -849,7 +1061,14 @@ public class CommunityController {
         map.put("id", p.getId().toString());
         map.put("authorId", authorId != null ? authorId.toString() : null);
         map.put("author", p.getAuthor() != null ? p.getAuthor().getFullName() : "Đầu bếp SmartCook");
+        map.put("authorUsername", p.getAuthor() != null ? p.getAuthor().getUsername() : null);
         map.put("authorAvatarUrl", p.getAuthor() != null ? p.getAuthor().getAvatarUrl() : null);
+        map.put("authorRole", p.getAuthor() != null ? p.getAuthor().getCommunityRole() : "MEMBER");
+        map.put("authorSpecialty", p.getAuthor() != null ? p.getAuthor().getSpecialty() : null);
+        map.put("authorRoleBadge", p.getAuthor() != null ? p.getAuthor().getRoleBadge() : null);
+        map.put("authorIsDemo", p.getAuthor() != null && p.getAuthor().isDemo());
+        map.put("isDemo", p.isDemo());
+        map.put("linkedRecipeId", p.getLinkedRecipeId() != null ? p.getLinkedRecipeId().toString() : null);
         map.put("title", p.getTitle());
         map.put("text", p.getContent());
         map.put("dishName", p.getDishName());

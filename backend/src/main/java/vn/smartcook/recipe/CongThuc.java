@@ -1,7 +1,6 @@
 package vn.smartcook.recipe;
 
 import jakarta.persistence.*;
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,11 +44,47 @@ public class CongThuc {
     @Column(name = "anh_url", length = 500)
     private String imageUrl;
 
+    @Column(name = "anh_thumbnail_url", length = 500)
+    private String thumbnailUrl;
+
+    @Column(name = "loai_anh", length = 30)
+    private String imageType;
+
+    @Column(name = "trang_thai_anh", nullable = false, length = 20)
+    private String verificationStatus = "PENDING";
+
+    @Column(name = "nguon_anh", length = 100)
+    private String imageSource;
+
+    @Column(name = "ghi_chu_ban_quyen", length = 300)
+    private String licenseInformation;
+
     /**
      * 'public' = Công khai, 'private' = Chỉ mình tôi.
      */
     @Column(name = "quyen_rieng_tu", nullable = false, length = 30)
     private String privacy = "public";
+
+    @Column(name = "nguon_cong_thuc", nullable = false, length = 30)
+    private String recipeSource = "VERIFIED_LIBRARY";
+
+    @Column(name = "trang_thai_noi_dung", nullable = false, length = 30)
+    private String contentVerificationStatus = "VERIFIED";
+
+    @Column(name = "dung_cu_json", length = 2000)
+    private String toolsJson;
+
+    @Column(name = "meo_che_bien", length = 2000)
+    private String tips;
+
+    @Column(name = "luu_y_an_toan", length = 1000)
+    private String safetyNotes;
+
+    @Column(name = "dinh_duong_uoc_tinh_json", length = 2000)
+    private String nutritionEstimateJson;
+
+    @Column(name = "ghi_chu_bien_the", length = 1000)
+    private String regionVariantsNote;
 
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
@@ -105,8 +140,32 @@ public class CongThuc {
     public void setDescription(String description) { this.description = description; }
     public String getImageUrl() { return imageUrl; }
     public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+    public String getThumbnailUrl() { return thumbnailUrl; }
+    public void setThumbnailUrl(String thumbnailUrl) { this.thumbnailUrl = thumbnailUrl; }
+    public String getImageType() { return imageType; }
+    public void setImageType(String imageType) { this.imageType = imageType; }
+    public String getVerificationStatus() { return verificationStatus; }
+    public void setVerificationStatus(String verificationStatus) { this.verificationStatus = verificationStatus; }
+    public String getImageSource() { return imageSource; }
+    public void setImageSource(String imageSource) { this.imageSource = imageSource; }
+    public String getLicenseInformation() { return licenseInformation; }
+    public void setLicenseInformation(String licenseInformation) { this.licenseInformation = licenseInformation; }
     public String getPrivacy() { return privacy; }
     public void setPrivacy(String privacy) { this.privacy = privacy; }
+    public String getRecipeSource() { return recipeSource; }
+    public void setRecipeSource(String recipeSource) { this.recipeSource = recipeSource; }
+    public String getContentVerificationStatus() { return contentVerificationStatus; }
+    public void setContentVerificationStatus(String contentVerificationStatus) { this.contentVerificationStatus = contentVerificationStatus; }
+    public String getToolsJson() { return toolsJson; }
+    public void setToolsJson(String toolsJson) { this.toolsJson = toolsJson; }
+    public String getTips() { return tips; }
+    public void setTips(String tips) { this.tips = tips; }
+    public String getSafetyNotes() { return safetyNotes; }
+    public void setSafetyNotes(String safetyNotes) { this.safetyNotes = safetyNotes; }
+    public String getNutritionEstimateJson() { return nutritionEstimateJson; }
+    public void setNutritionEstimateJson(String nutritionEstimateJson) { this.nutritionEstimateJson = nutritionEstimateJson; }
+    public String getRegionVariantsNote() { return regionVariantsNote; }
+    public void setRegionVariantsNote(String regionVariantsNote) { this.regionVariantsNote = regionVariantsNote; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public List<NguyenLieuCongThuc> getIngredients() { return ingredients; }
     public void setIngredients(List<NguyenLieuCongThuc> ingredients) { this.ingredients = ingredients; }

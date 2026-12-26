@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../core/app_theme.dart';
 import '../models/nutrition_models.dart';
+import '../services/image_capture.dart';
 import '../services/nutrition_api.dart';
 import '../state/app_state.dart';
+import '../widgets/ai_cards.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
 
 /// Màn hình Nhật ký dinh dưỡng theo ngày: tổng calo/macro so với mục tiêu cá nhân,
@@ -28,10 +32,13 @@ class FoodDiaryScreen extends StatefulWidget {
 
 class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
   late final NutritionApi _api;
+  final ImagePicker _picker = ImagePicker();
   late DateTime _selectedDate;
   bool _loading = true;
+  bool _showWeekly = false;
   String? _error;
   DailyFoodDiary? _diary;
+  Map<String, dynamic>? _weeklySummary;
 
   @override
   void initState() {
@@ -49,9 +56,14 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
     });
     try {
       final data = await _api.getDailyDiary(date: _selectedDate);
+      Map<String, dynamic>? weekly;
+      try {
+        weekly = await _api.getWeeklyDiarySummary(endDate: _selectedDate);
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _diary = data;
+        _weeklySummary = weekly;
         _loading = false;
       });
     } catch (e) {
@@ -102,27 +114,13 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
             final grams = double.tryParse(gramsCtrl.text.replaceAll(',', '.')) ?? 100;
             final safeGrams = grams > 0 ? grams : 100.0;
             final preview = selectedFood?.per100g.scale(safeGrams / 100.0);
-            return Padding(
-              padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-              child: Container(
-                height: MediaQuery.sizeOf(ctx).height * 0.80,
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-                decoration: BoxDecoration(
-                  color: c.surface,
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 42,
-                        height: 4,
-                        decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(4)),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text('Thêm thực phẩm vào Nhật ký', style: t.h3),
+            return SmartCookGlassSheetContainer(
+              maxHeightFactor: 0.82,
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Thêm thực phẩm vào Nhật ký', style: t.h3),
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 6,
@@ -273,8 +271,7 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
                               }
                             },
                     ),
-                  ],
-                ),
+                ],
               ),
             );
           },
@@ -306,6 +303,21 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
         elevation: 0,
         title: Text('Nhật ký dinh dưỡng', style: t.h3),
         actions: [
+          IconButton(
+            tooltip: 'Quét ảnh món ăn bằng AI',
+            onPressed: _scanMealPhotoAi,
+            icon: SmartCookSvgIcon('camera', size: 19, color: c.primary),
+          ),
+          IconButton(
+            tooltip: 'Thống kê 7 ngày',
+            onPressed: () => setState(() => _showWeekly = !_showWeekly),
+            icon: SmartCookSvgIcon('chart', size: 19, color: _showWeekly ? c.primary : c.textSecondary),
+          ),
+          IconButton(
+            tooltip: 'Chỉnh mục tiêu calo ngày',
+            onPressed: _openCustomizeGoalDialog,
+            icon: SmartCookSvgIcon('settings', size: 19, color: c.textSecondary),
+          ),
           IconButton(
             tooltip: 'Thêm thực phẩm thủ công',
             onPressed: _openAddManualFoodSheet,
@@ -459,6 +471,11 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
           ),
           const SizedBox(height: 16),
 
+          if (_showWeekly && _weeklySummary != null) ...[
+            _buildWeeklySummaryCard(context, _weeklySummary!),
+            const SizedBox(height: 16),
+          ],
+
           // Danh sách món ăn theo 4 bữa
           ...const [
             ('sang', 'Bữa sáng'),
@@ -509,6 +526,11 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
                                 ),
                               ),
                               IconButton(
+                                tooltip: 'Chỉnh khẩu phần hoặc bữa ăn',
+                                onPressed: () => _openEditEntryDialog(entry),
+                                icon: SmartCookSvgIcon('edit', size: 16, color: c.primary),
+                              ),
+                              IconButton(
                                 tooltip: 'Xóa khỏi nhật ký',
                                 onPressed: () => _deleteEntry(entry),
                                 icon: SmartCookSvgIcon('trash', size: 16, color: c.error),
@@ -533,6 +555,294 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
         ],
       ),
     );
+  }
+
+  Widget _buildWeeklySummaryCard(BuildContext context, Map<String, dynamic> wk) {
+    final c = context.scColors;
+    final t = context.scText;
+    final avg = (wk['averageCalories'] as num?)?.toDouble() ?? 0;
+    final days = (wk['days'] as List<dynamic>? ?? []).whereType<Map>().toList();
+    final goalCal = ((_diary?.goal.dailyCalories ?? 2000)).clamp(500, 6000);
+
+    return LiquidGlassBox(
+      level: LiquidGlassLevel.standard,
+      borderRadius: BorderRadius.circular(16),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              SmartCookSvgIcon('chart', size: 17, color: c.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Thống kê 7 ngày gần nhất',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.label,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  'TB ${avg.round()} kcal/ngày',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (days.isNotEmpty)
+            SizedBox(
+              height: 88,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: days.map((d) {
+                  final cal = (d['calories'] as num?)?.toDouble() ?? 0;
+                  final ratio = (cal / goalCal).clamp(0.06, 1.0);
+                  final rawDate = d['date']?.toString() ?? '';
+                  final shortDay = rawDate.length >= 10 ? rawDate.substring(8, 10) : rawDate;
+                  return Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          Text(
+                            '${cal.round()}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t.caption.copyWith(fontSize: 9.5),
+                          ),
+                          const SizedBox(height: 2),
+                          Container(
+                            height: 44 * ratio,
+                            decoration: BoxDecoration(
+                              color: cal > goalCal ? c.warning : c.primary,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            shortDay,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t.caption.copyWith(fontSize: 10),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _scanMealPhotoAi() async {
+    final c = context.scColors;
+    final t = context.scText;
+    final source = await SmartCookBottomSheet.show<ImageSource>(
+      context: context,
+      wrapWithGlassFrame: true,
+      padding: const EdgeInsets.fromLTRB(10, 12, 10, 14),
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: SmartCookSvgIcon('camera', color: c.primary),
+            title: Text('Chụp ảnh món ăn bằng Camera', style: t.label),
+            onTap: () => Navigator.pop(ctx, ImageSource.camera),
+          ),
+          ListTile(
+            leading: SmartCookSvgIcon('image', color: c.primary),
+            title: Text('Chọn ảnh món ăn từ thư viện', style: t.label),
+            onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+          ),
+        ],
+      ),
+    );
+    if (source == null || !mounted) return;
+    final picked = await pickSmartCookImage(context, _picker, source: source, imageQuality: 88, maxWidth: 1600);
+    if (picked == null || !mounted) return;
+
+    if (!widget.state.api.isConfigured || !widget.state.isLoggedIn) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cần kết nối SmartCook Backend để dùng Vision AI nhận diện ảnh món ăn.')),
+      );
+      return;
+    }
+
+    try {
+      final res = await widget.state.api.recognizeMealNutrition(picked, mealType: _defaultMealForNow());
+      final preview = res['actionPreview'] is Map ? Map<String, dynamic>.from(res['actionPreview'] as Map) : null;
+      if (!mounted || preview == null) return;
+      await SmartCookBottomSheet.show<void>(
+        context: context,
+        builder: (sCtx) => LiquidGlassBox(
+          level: LiquidGlassLevel.modal,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Phân tích dinh dưỡng từ ảnh (AI)', style: t.h3),
+                if (res['disclaimer'] != null) ...[
+                  const SizedBox(height: 4),
+                  Text('⚠️ ${res['disclaimer']}', style: t.caption.copyWith(color: c.warning)),
+                ],
+                AiActionPreviewCard(
+                  state: widget.state,
+                  actionPreview: preview,
+                  onActionUpdated: (updated) {
+                    if (updated['status'] == 'CONFIRMED' && mounted) {
+                      Navigator.pop(sCtx);
+                      _load();
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+    }
+  }
+
+  Future<void> _openEditEntryDialog(FoodDiaryEntry entry) async {
+    String meal = entry.mealType;
+    final multCtrl = TextEditingController(text: entry.servingMultiplier.toString());
+    final saved = await SmartCookDialog.show<bool>(
+      context: context,
+      icon: 'edit',
+      title: 'Sửa: ${entry.dishName}',
+      content: StatefulBuilder(
+        builder: (ctx, setDlg) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: {'sang', 'trua', 'toi', 'phu'}.contains(meal) ? meal : 'trua',
+              decoration: const InputDecoration(labelText: 'Bữa ăn'),
+              items: const [
+                DropdownMenuItem(value: 'sang', child: Text('Bữa sáng')),
+                DropdownMenuItem(value: 'trua', child: Text('Bữa trưa')),
+                DropdownMenuItem(value: 'toi', child: Text('Bữa tối')),
+                DropdownMenuItem(value: 'phu', child: Text('Bữa phụ')),
+              ],
+              onChanged: (v) => setDlg(() => meal = v ?? 'trua'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: multCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Số khẩu phần (x)'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Lưu')),
+      ],
+    );
+    final parsedMult = double.tryParse(multCtrl.text.trim()) ?? entry.servingMultiplier;
+    multCtrl.dispose();
+    if (saved == true && mounted) {
+      try {
+        await _api.updateDiaryEntry(
+          entryId: entry.id,
+          mealType: meal,
+          servingMultiplier: parsedMult.clamp(0.25, 10.0),
+        );
+        _load();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+          );
+        }
+      }
+    }
+  }
+
+  Future<void> _openCustomizeGoalDialog() async {
+    final g = _diary?.goal;
+    final calCtrl = TextEditingController(text: (g?.dailyCalories ?? 2000).toString());
+    final proCtrl = TextEditingController(text: (g?.proteinG ?? 75).round().toString());
+    final carbCtrl = TextEditingController(text: (g?.carbG ?? 250).round().toString());
+    final fatCtrl = TextEditingController(text: (g?.fatG ?? 65).round().toString());
+    bool autoCalc = g?.autoCalculated ?? true;
+
+    final saved = await SmartCookDialog.show<bool>(
+      context: context,
+      icon: 'target',
+      title: 'Mục tiêu dinh dưỡng ngày',
+      content: StatefulBuilder(
+        builder: (ctx, setDlg) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Tự động tính theo BMI & Hồ sơ sức khỏe'),
+              value: autoCalc,
+              onChanged: (v) => setDlg(() => autoCalc = v),
+            ),
+            if (!autoCalc) ...[
+              TextField(controller: calCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Calo mục tiêu (kcal)')),
+              const SizedBox(height: 8),
+              TextField(controller: proCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Protein (g)')),
+              const SizedBox(height: 8),
+              TextField(controller: carbCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Carb (g)')),
+              const SizedBox(height: 8),
+              TextField(controller: fatCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Chất béo (g)')),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Cập nhật')),
+      ],
+    );
+    final cal = int.tryParse(calCtrl.text.trim());
+    final pro = double.tryParse(proCtrl.text.trim());
+    final carb = double.tryParse(carbCtrl.text.trim());
+    final fat = double.tryParse(fatCtrl.text.trim());
+    calCtrl.dispose();
+    proCtrl.dispose();
+    carbCtrl.dispose();
+    fatCtrl.dispose();
+    if (saved == true && mounted) {
+      try {
+        await _api.updateDailyGoal(
+          autoCalculated: autoCalc,
+          dailyCalories: cal,
+          proteinG: pro,
+          carbG: carb,
+          fatG: fat,
+        );
+        _load();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+          );
+        }
+      }
+    }
   }
 }
 

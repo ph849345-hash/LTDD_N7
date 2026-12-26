@@ -236,4 +236,77 @@ class RecipeImageServiceTest {
         assertFalse(RecipeImageService.isSafePublicHttpUri(URI.create("http://10.0.0.1/a.jpg")));
         assertFalse(RecipeImageService.isSafePublicHttpUri(URI.create("file:///C:/Windows/win.ini")));
     }
+
+    @Test
+    void ingredientPhotoResolutionFiltersWatermarksResolvesSeededAndFetchesMissing() throws Exception {
+        Path ingDir = tempDir.resolve("ingredients");
+        Files.createDirectories(ingDir);
+        Files.write(ingDir.resolve("ing-bong-cai-xanh.jpg"), fakeJpeg(2600));
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        String base = "http://127.0.0.1:" + port;
+
+        server.createContext("/serper/images", ex -> {
+            String json = mapper.writeValueAsString(java.util.Map.of(
+                    "images", List.of(
+                            java.util.Map.of(
+                                    "imageUrl", "https://plus.unsplash.com/premium_photo.jpg",
+                                    "domain", "plus.unsplash.com",
+                                    "title", "Watermarked dragonfruit",
+                                    "imageWidth", 800,
+                                    "imageHeight", 600
+                            ),
+                            java.util.Map.of(
+                                    "imageUrl", "https://cdn.example.com/sticker.png",
+                                    "domain", "cdn.example.com",
+                                    "title", "Dragon fruit transparent checkerboard",
+                                    "imageWidth", 800,
+                                    "imageHeight", 600
+                            ),
+                            java.util.Map.of(
+                                    "imageUrl", base + "/img/thanhlong.jpg",
+                                    "domain", "127.0.0.1",
+                                    "title", "Quả thanh long ruột đỏ tươi ngon",
+                                    "imageWidth", 800,
+                                    "imageHeight", 600
+                            )
+                    )
+            ));
+            byte[] out = json.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+            ex.sendResponseHeaders(200, out.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(out); }
+        });
+        server.createContext("/img/thanhlong.jpg", ex -> {
+            byte[] out = fakeJpeg(4500);
+            ex.getResponseHeaders().set("Content-Type", "image/jpeg");
+            ex.sendResponseHeaders(200, out.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(out); }
+        });
+        server.start();
+        try {
+            HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+            RecipeImageService svc = new RecipeImageService(
+                    tempDir.resolve("recipes"), mapper, client, "test-key", base + "/serper/images",
+                    Duration.ofSeconds(3), base + "/wiki/", uri -> true
+            );
+
+            // Seeded canonical match works offline with 0 HTTP
+            String broccoli = svc.resolveOrFetchIngredientPhoto("Bông cải xanh hữu cơ", "Rau củ", false);
+            assertEquals("/api/fridge/images/ing-bong-cai-xanh.jpg", broccoli);
+
+            // Leftover dish does not falsely map to raw broccoli/pork seed photo
+            assertNull(svc.resolveOrFetchIngredientPhoto("Bông cải xanh xào còn dư", "Thức ăn thừa", false));
+
+            // Unknown item fetches clean candidate from Serper and skips watermarked/transparent results
+            String dragonFruit = svc.resolveOrFetchIngredientPhoto("Thanh long", "Trái cây", true);
+            assertNotNull(dragonFruit);
+            assertTrue(dragonFruit.startsWith("/api/fridge/images/"));
+            String filename = dragonFruit.substring("/api/fridge/images/".length());
+            assertTrue(svc.resolveIngredientImage(filename).isPresent());
+        } finally {
+            server.stop(0);
+        }
+    }
 }

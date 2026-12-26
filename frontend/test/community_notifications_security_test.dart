@@ -162,23 +162,83 @@ void main() {
       expect(find.text('Có người thả cảm xúc bài viết'), findsOneWidget);
       expect(find.text('Nhắc lịch thực đơn & nấu ăn'), findsOneWidget);
 
-      // 3. SettingsScreen exposes security/moderation rows
+      // 3. SettingsScreen uses Facebook-style grouped list + Liquid Glass without "Phần 1/2" or "Hiện thêm"
       await tester.pumpWidget(_wrapWithTheme(SettingsScreen(state: state)));
       await tester.pump();
+      expect(find.text('Tài khoản'), findsOneWidget);
+      expect(find.text('Trải nghiệm nấu ăn'), findsOneWidget);
+      expect(find.text('Phần 1'), findsNothing);
+      expect(find.text('Hiện thêm'), findsNothing);
+
+      await tester.scrollUntilVisible(
+        find.text('Thiết lập số lượng người ăn'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Thiết lập số lượng người ăn'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Thanh điều hướng thông minh'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Thanh điều hướng thông minh'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Hiệu ứng Liquid Glass'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Hiệu ứng Liquid Glass'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Chế độ hiệu năng'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Chế độ hiệu năng'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Đổi mật khẩu'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Đổi mật khẩu'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Quản lý bài viết, bình luận & bài ẩn'),
         200,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.pump();
       expect(find.text('Quản lý bài viết, bình luận & bài ẩn'), findsOneWidget);
       await tester.scrollUntilVisible(
+        find.text('Người dùng đã chặn'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Người dùng đã chặn'), findsOneWidget);
+      await tester.scrollUntilVisible(
         find.text('Quản lý loại thông báo'),
-        -200,
+        150,
         scrollable: find.byType(Scrollable).first,
       );
       expect(find.text('Quản lý loại thông báo'), findsOneWidget);
-      expect(find.text('Người dùng đã chặn'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Phiên bản ứng dụng'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Phiên bản ứng dụng'), findsOneWidget);
+
+      // Live search filter works without diacritics and restores groups when cleared
+      await tester.scrollUntilVisible(
+        find.byType(TextField).first,
+        -250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(find.byType(TextField).first, 'mat khau');
+      await tester.pump();
+      expect(find.text('Đổi mật khẩu'), findsOneWidget);
+      expect(find.text('Tài khoản'), findsNothing);
+      await tester.enterText(find.byType(TextField).first, '');
+      await tester.pump();
+      expect(find.text('Tài khoản'), findsOneWidget);
 
       expect(tester.takeException(), isNull);
     });
@@ -344,6 +404,109 @@ void main() {
       expect(meta.shares, equals(2));
       expect(meta.voteCount, equals(5));
       expect(meta.voted, isTrue);
+    });
+
+    testWidgets('Redesigned SettingsScreen updates servings, theme modes, glass, performance & sheets across viewports', (tester) async {
+      final state = AppState(apiService: ApiService(baseUrl: ''));
+      addTearDown(state.dispose);
+
+      Widget buildApp() => AnimatedBuilder(
+            animation: state,
+            builder: (_, __) => SmartCookGlassScope(
+              data: SmartCookGlassData(
+                enabled: state.liquidGlassEnabled,
+                performanceMode: state.performanceMode,
+              ),
+              child: SmartCookMotionScope(
+                data: SmartCookMotionData(
+                  userEnabled: state.motionEnabled,
+                  systemDisableAnimations: false,
+                ),
+                child: MaterialApp(
+                  theme: AppTheme.light,
+                  darkTheme: AppTheme.dark,
+                  themeMode: state.themePreference.flutterThemeMode,
+                  home: SettingsScreen(state: state),
+                ),
+              ),
+            ),
+          );
+
+      for (final size in [const Size(360, 780), const Size(840, 900)]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(buildApp());
+        await tester.pump();
+        expect(find.text('Tài khoản'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+
+      await tester.binding.setSurfaceSize(const Size(393, 852));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(buildApp());
+      await tester.pump();
+
+      // Open Servings bottom sheet, bump from 2 to 3, save and verify AppState persists
+      await tester.scrollUntilVisible(
+        find.text('Thiết lập số lượng người ăn'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Thiết lập số lượng người ăn'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Số lượng người ăn mặc định'), findsOneWidget);
+      await tester.tap(find.byTooltip('Tăng số người'));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(find.text('Lưu số người ăn (3 người)'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(state.servings, 3);
+      expect(state.familyServingCount, 3);
+      expect(find.text('3 người'), findsOneWidget);
+
+      // Switch to Dark Mode, toggle Liquid Glass off, and switch Performance Mode to Power Saver
+      await tester.scrollUntilVisible(
+        find.text('Chế độ sáng / tối'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Tối').first);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(state.themePreference, SmartCookThemePreference.dark);
+
+      await tester.scrollUntilVisible(
+        find.text('Hiệu ứng Liquid Glass'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Hiệu ứng Liquid Glass'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(state.liquidGlassEnabled, isFalse);
+
+      await tester.scrollUntilVisible(
+        find.text('Chế độ hiệu năng'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Chế độ hiệu năng'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(state.performanceMode, SmartCookPerformanceMode.powerSaver);
+
+      // Open Help sheet cleanly without overflow
+      await tester.scrollUntilVisible(
+        find.text('Hướng dẫn sử dụng SmartCook'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Hướng dẫn sử dụng SmartCook'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Quét tủ lạnh thông minh bằng AI'), findsOneWidget);
+      await tester.tap(find.text('Đóng'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(tester.takeException(), isNull);
     });
   });
 }

@@ -35,6 +35,7 @@ public class YeuThichCongThuc {
     public LocalDateTime getCreatedAt() { return createdAt; }
 
     public static class YeuThichId implements Serializable {
+        private static final long serialVersionUID = 1L;
         private UUID accountId;
         private UUID recipeId;
         public YeuThichId() {}

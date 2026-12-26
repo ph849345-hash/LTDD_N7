@@ -2,6 +2,7 @@ package vn.smartcook.nutrition;
 
 import jakarta.persistence.*;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -54,6 +55,12 @@ public class HoSoSucKhoe {
     @Column(name = "phan_loai_bmi", length = 60)
     private String bmiCategory;
 
+    @Column(name = "can_nang_ban_dau_kg", precision = 5, scale = 2)
+    private BigDecimal startWeightKg;
+
+    @Column(name = "ngay_bat_dau_muc_tieu")
+    private LocalDate goalStartDate;
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
@@ -102,6 +109,10 @@ public class HoSoSucKhoe {
     public void setBmi(BigDecimal bmi) { this.bmi = bmi; }
     public String getBmiCategory() { return bmiCategory; }
     public void setBmiCategory(String bmiCategory) { this.bmiCategory = bmiCategory; }
+    public BigDecimal getStartWeightKg() { return startWeightKg; }
+    public void setStartWeightKg(BigDecimal startWeightKg) { this.startWeightKg = startWeightKg; }
+    public LocalDate getGoalStartDate() { return goalStartDate; }
+    public void setGoalStartDate(LocalDate goalStartDate) { this.goalStartDate = goalStartDate; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

@@ -22,6 +22,9 @@ public class TuyChonGiaoDien {
     @Column(name = "che_do_hien_thi", nullable = false, length = 20)
     private String themeMode = "system";
 
+    @Column(name = "hieu_ung_kinh_long", nullable = false)
+    private boolean liquidGlassEnabled = true;
+
     @Column(name = "ngay_cap_nhat", nullable = false)
     private LocalDateTime updatedAt;
 
@@ -37,5 +40,7 @@ public class TuyChonGiaoDien {
     public void setSeasonalTheme(String seasonalTheme) { this.seasonalTheme = seasonalTheme; }
     public String getThemeMode() { return themeMode; }
     public void setThemeMode(String themeMode) { this.themeMode = themeMode; }
+    public boolean isLiquidGlassEnabled() { return liquidGlassEnabled; }
+    public void setLiquidGlassEnabled(boolean liquidGlassEnabled) { this.liquidGlassEnabled = liquidGlassEnabled; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
 }

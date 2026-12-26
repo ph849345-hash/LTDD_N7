@@ -143,6 +143,9 @@ public class AuthService {
 
         TaiKhoan account = found.orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Tài khoản hoặc mật khẩu chưa chính xác."));
+        if (!account.isActive()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Tài khoản này đã bị tạm khóa. Vui lòng liên hệ hỗ trợ.");
+        }
         if (!passwordEncoder.matches(password, account.getPasswordHash())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Tài khoản hoặc mật khẩu chưa chính xác.");
         }

@@ -16,6 +16,7 @@ import 'package:smartcook/screens/personal_data_screen.dart';
 import 'package:smartcook/screens/profile_screen.dart';
 import 'package:smartcook/screens/recipe_screen.dart';
 import 'package:smartcook/screens/settings_screen.dart';
+import 'package:smartcook/widgets/smartcook_bottom_nav.dart';
 import 'package:smartcook/screens/shopping_screen.dart';
 import 'package:smartcook/screens/step_cooking_screen.dart';
 import 'package:smartcook/screens/user_profile_screen.dart';
@@ -589,8 +590,11 @@ void main() {
       expect(state.publicFeedPosts, isEmpty);
       expect(find.text('Chưa có bài viết cộng đồng'), findsOneWidget);
 
-      // Profile: edit post privacy back to Công khai via _EditPostDialog
-      await tester.tap(find.text('Cá nhân'));
+      // Profile: mở thanh điều hướng thông minh -> chọn Cá nhân -> edit post privacy back to Công khai
+      final navFinder = find.byType(SmartCookBottomNavigation);
+      await tester.tap(find.descendant(of: navFinder, matching: find.text('Thực đơn')));
+      await pumpFrames();
+      await tester.tap(find.descendant(of: navFinder, matching: find.text('Cá nhân')));
       await pumpFrames();
       await tester.drag(find.byType(ProfileScreen), const Offset(0, -320));
       await pumpFrames();
@@ -616,6 +620,12 @@ void main() {
 
       // PrivacySettingsScreen renders cleanly inside Material without ListTile or Row assertions
       await tester.tap(find.byWidgetPredicate((w) => w is SmartCookSvgIcon && w.name == 'settings').first);
+      await pumpFrames();
+      await tester.scrollUntilVisible(
+        find.text('Quyền riêng tư').first,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
       await pumpFrames();
       await tester.tap(find.text('Quyền riêng tư').first);
       await pumpFrames();
@@ -750,6 +760,58 @@ void main() {
       expect(
         SmartCookAssetResolver.ingredientImage('Món ăn tự thêm', 'http://localhost:8081/api/uploads/my.jpg'),
         'http://localhost:8081/api/uploads/my.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Bông cải xanh', null, category: 'Rau củ'),
+        'assets/images/ingredients/bong_cai_xanh.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Xà lách', null, category: 'Rau củ'),
+        'assets/images/ingredients/xa_lach.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Cà chua bi', null, category: 'Rau củ'),
+        'assets/images/ingredients/ca_chua_bi.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Rau xanh và củ cải đỏ', null, category: 'Rau củ'),
+        'assets/images/ingredients/cu_cai_do.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Dâu tây', null, category: 'Trái cây'),
+        'assets/images/ingredients/dau_tay.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Việt quất', null, category: 'Trái cây'),
+        'assets/images/ingredients/viet_quat.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Nho xanh', null, category: 'Trái cây'),
+        'assets/images/ingredients/nho_xanh.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Ớt chuông', null, category: 'Rau củ'),
+        'assets/images/ingredients/ot_chuong.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Cam', null, category: 'Trái cây'),
+        'assets/images/ingredients/cam.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Nước ép cam', null, category: 'Đồ uống'),
+        'assets/images/ingredients/nuoc_cam.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Hạt khô', null, category: 'Đồ khô'),
+        'assets/images/ingredients/hat_kho.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Mứt hoặc sốt đỏ', null, category: 'Gia vị'),
+        'assets/images/ingredients/mut_sot_do.jpg',
+      );
+      expect(
+        SmartCookAssetResolver.ingredientImage('Xốt hoặc gia vị', null, category: 'Gia vị'),
+        'assets/images/ingredients/xot_gia_vi.jpg',
       );
 
       await tester.binding.setSurfaceSize(const Size(393, 852));
@@ -1188,6 +1250,11 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         expect(find.text('Món: Canh cần ô chả cá (3 người)'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('Chả cá thác lác'),
+          140,
+          scrollable: find.byType(Scrollable).first,
+        );
         expect(find.text('Chả cá thác lác'), findsOneWidget);
 
         await state.clearShoppingItems(boughtOnly: false);

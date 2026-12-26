@@ -58,8 +58,8 @@ class _WebCameraDialogState extends State<_WebCameraDialog> {
       final constraints = web.MediaStreamConstraints(
         video: {
           'facingMode': {'ideal': 'environment'},
-          'width': {'ideal': 1280},
-          'height': {'ideal': 720},
+          'width': {'ideal': 1920},
+          'height': {'ideal': 1080},
         }.jsify()!,
       );
       final stream = await web.window.navigator.mediaDevices.getUserMedia(constraints).toDart;
@@ -150,10 +150,15 @@ class _WebCameraDialogState extends State<_WebCameraDialog> {
                 children: [
                   SmartCookSvgIcon('camera', size: 20, color: c.primary),
                   const SizedBox(width: 8),
-                  Expanded(child: Text('Chụp ảnh bằng camera', style: t.h3)),
+                  Expanded(child: Text('Chụp ảnh tủ lạnh bằng camera', style: t.h3)),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 6),
+              Text(
+                'Bật sáng đèn tủ, chụp rõ từng ngăn hoặc mở túi/hộp để AI nhận biết đủ cả đồ tươi lẫn đồ sắp hỏng.',
+                style: t.caption,
+              ),
+              const SizedBox(height: 10),
               ClipRRect(
                 borderRadius: BorderRadius.circular(16),
                 child: AspectRatio(

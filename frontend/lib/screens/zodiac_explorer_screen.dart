@@ -3,6 +3,7 @@ import '../core/app_theme.dart';
 import '../core/zodiac_data.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
+import '../widgets/horizontal_bar.dart';
 import '../widgets/sc_icon.dart';
 
 /// Trang Khám phá tính cách theo 12 Cung Hoàng Đạo.
@@ -53,13 +54,13 @@ class _ZodiacExplorerScreenState extends State<ZodiacExplorerScreen> {
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
           // Thanh chọn nhanh 12 cung
-          SizedBox(
+          SmartCookHorizontalStrip(
+            key: const ValueKey('zodiac-selector-chips'),
             height: 44,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: ZodiacCatalog.all.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, idx) {
+            spacing: 8,
+            selectedIndex: ZodiacCatalog.all.indexWhere((z) => z.key == _selected.key),
+            itemCount: ZodiacCatalog.all.length,
+            itemBuilder: (_, idx) {
                 final z = ZodiacCatalog.all[idx];
                 final active = z.key == _selected.key;
                 return InkWell(
@@ -95,7 +96,6 @@ class _ZodiacExplorerScreenState extends State<ZodiacExplorerScreen> {
                   ),
                 );
               },
-            ),
           ),
           const SizedBox(height: 18),
 

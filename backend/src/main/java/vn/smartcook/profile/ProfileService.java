@@ -269,12 +269,24 @@ public class ProfileService {
     }
 
     public List<Map<String, Object>> getNewestUsers(UUID viewerId, int limit) {
+        return getNewestUsers(viewerId, limit, "all");
+    }
+
+    public List<Map<String, Object>> getNewestUsers(UUID viewerId, int limit, String roleFilter) {
         int safeLimit = Math.max(1, Math.min(limit, 50));
-        List<TaiKhoan> list = accountRepo.findNewestDiscoverable(viewerId, PageRequest.of(0, safeLimit));
-        return list.stream().map(u -> toUserCardDto(u, viewerId)).toList();
+        List<TaiKhoan> list = accountRepo.findNewestDiscoverable(viewerId, PageRequest.of(0, 60));
+        return list.stream()
+                .filter(u -> matchesRoleOrSpecialtyFilter(u, roleFilter))
+                .limit(safeLimit)
+                .map(u -> toUserCardDto(u, viewerId))
+                .toList();
     }
 
     public List<Map<String, Object>> getSuggestedUsers(UUID viewerId, int limit) {
+        return getSuggestedUsers(viewerId, limit, "all");
+    }
+
+    public List<Map<String, Object>> getSuggestedUsers(UUID viewerId, int limit, String roleFilter) {
         int safeLimit = Math.max(1, Math.min(limit, 50));
         Set<UUID> alreadyFollowing = viewerId == null
                 ? Collections.emptySet()
@@ -285,6 +297,7 @@ public class ProfileService {
         for (TaiKhoan u : candidates) {
             if (viewerId != null && u.getId().equals(viewerId)) continue;
             if (alreadyFollowing.contains(u.getId())) continue;
+            if (!matchesRoleOrSpecialtyFilter(u, roleFilter)) continue;
             result.add(toUserCardDto(u, viewerId));
             if (result.size() >= safeLimit) break;
         }
@@ -292,12 +305,38 @@ public class ProfileService {
     }
 
     public List<Map<String, Object>> searchUsers(UUID viewerId, String query, int limit) {
+        return searchUsers(viewerId, query, limit, "all");
+    }
+
+    public List<Map<String, Object>> searchUsers(UUID viewerId, String query, int limit, String roleFilter) {
         if (query == null || query.trim().isEmpty()) {
             return Collections.emptyList();
         }
         int safeLimit = Math.max(1, Math.min(limit, 50));
-        List<TaiKhoan> list = accountRepo.searchDiscoverable(query.trim(), viewerId, PageRequest.of(0, safeLimit));
-        return list.stream().map(u -> toUserCardDto(u, viewerId)).toList();
+        List<TaiKhoan> list = accountRepo.searchDiscoverable(query.trim(), viewerId, PageRequest.of(0, 60));
+        return list.stream()
+                .filter(u -> matchesRoleOrSpecialtyFilter(u, roleFilter))
+                .limit(safeLimit)
+                .map(u -> toUserCardDto(u, viewerId))
+                .toList();
+    }
+
+    private static boolean matchesRoleOrSpecialtyFilter(TaiKhoan u, String roleFilter) {
+        String rf = roleFilter == null ? "all" : roleFilter.trim().toLowerCase(Locale.ROOT);
+        if (rf.isEmpty() || "all".equals(rf) || "tat_ca".equals(rf)) return true;
+        String role = u.getCommunityRole() != null ? u.getCommunityRole().toLowerCase(Locale.ROOT) : "member";
+        String grp = u.getSpecialtyGroup() != null ? u.getSpecialtyGroup().toLowerCase(Locale.ROOT) : "";
+        String spec = u.getSpecialty() != null ? u.getSpecialty().toLowerCase(Locale.ROOT) : "";
+        return switch (rf) {
+            case "chef", "dau_bep" -> "chef".equals(role);
+            case "member", "home_cook", "yeu_nau_an" -> !"chef".equals(role);
+            case "beginner", "nguoi_moi" -> "beginner".equals(role) || "beginner".equals(grp) || spec.contains("mới học");
+            case "vegetarian", "mon_chay" -> "vegetarian".equals(grp) || spec.contains("chay");
+            case "bakery", "lam_banh" -> "bakery".equals(grp) || spec.contains("bánh");
+            case "family", "gia_dinh" -> "family".equals(grp) || spec.contains("gia đình") || spec.contains("cơm nhà");
+            case "healthy" -> spec.contains("healthy") || spec.contains("lành mạnh");
+            default -> true;
+        };
     }
 
     public List<Map<String, Object>> getFollowers(UUID targetUserId, UUID viewerId) {
@@ -330,14 +369,24 @@ public class ProfileService {
         boolean isFollowedBy = viewerId != null && !viewerId.equals(u.getId())
                 && followRepo.existsByIdFollowerIdAndIdFollowingId(u.getId(), viewerId);
         long followersCount = followRepo.countByIdFollowingId(u.getId());
+        long postsCount = postRepo.countByAuthorIdAndPrivacy(u.getId(), "public");
+        long recipesCount = recipeRepo != null ? recipeRepo.countByAuthorIdAndPrivacy(u.getId(), "public") : 0L;
 
         Map<String, Object> m = new HashMap<>();
         m.put("id", u.getId().toString());
         m.put("fullName", u.getFullName());
         m.put("username", u.getUsername());
         m.put("avatarUrl", u.getAvatarUrl());
+        m.put("coverUrl", u.getCoverUrl());
         m.put("bio", u.getBio());
+        m.put("communityRole", u.getCommunityRole() != null ? u.getCommunityRole() : "MEMBER");
+        m.put("specialty", u.getSpecialty());
+        m.put("roleBadge", u.getRoleBadge());
+        m.put("specialtyGroup", u.getSpecialtyGroup());
+        m.put("isDemo", u.isDemo());
         m.put("followersCount", followersCount);
+        m.put("postsCount", postsCount);
+        m.put("recipesCount", recipesCount);
         m.put("isFollowing", isFollowing);
         m.put("isFollowedBy", isFollowedBy);
         m.put("isMutualFollow", isFollowing && isFollowedBy);
@@ -369,6 +418,11 @@ public class ProfileService {
         m.put("avatarUrl", u.getAvatarUrl());
         m.put("coverUrl", u.getCoverUrl());
         m.put("bio", u.getBio());
+        m.put("communityRole", u.getCommunityRole() != null ? u.getCommunityRole() : "MEMBER");
+        m.put("specialty", u.getSpecialty());
+        m.put("roleBadge", u.getRoleBadge());
+        m.put("specialtyGroup", u.getSpecialtyGroup());
+        m.put("isDemo", u.isDemo());
         m.put("postsCount", postsCount);
         m.put("recipesCount", recipesCount);
         m.put("followersCount", followersCount);

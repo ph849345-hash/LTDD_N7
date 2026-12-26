@@ -35,6 +35,12 @@ public class DanhSachDiCho {
     @Column(name = "ghi_chu", length = 200)
     private String sourceNote;
 
+    @Column(name = "nguon_tao", nullable = false, length = 30)
+    private String sourceType = "manual";
+
+    @Column(name = "phan_loai", nullable = false, length = 60)
+    private String category = "Thực phẩm khác";
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
@@ -62,5 +68,9 @@ public class DanhSachDiCho {
     public void setBought(boolean bought) { this.bought = bought; }
     public String getSourceNote() { return sourceNote; }
     public void setSourceNote(String sourceNote) { this.sourceNote = sourceNote; }
+    public String getSourceType() { return sourceType; }
+    public void setSourceType(String sourceType) { this.sourceType = sourceType; }
+    public String getCategory() { return category; }
+    public void setCategory(String category) { this.category = category; }
     public LocalDateTime getCreatedAt() { return createdAt; }
 }

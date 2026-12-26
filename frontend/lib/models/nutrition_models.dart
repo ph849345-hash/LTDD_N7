@@ -127,6 +127,7 @@ class BmiEvaluation {
     required double weightKg,
     required double heightCm,
     required int age,
+    bool pregnantOrMedicalCondition = false,
   }) {
     if (age <= 0 || age > 120) {
       throw ArgumentError('Tuổi phải nằm trong khoảng từ 1 đến 120.');
@@ -157,6 +158,20 @@ class BmiEvaluation {
         standardName: 'Lưu ý nhi khoa (dưới 18 tuổi)',
         guidance:
             'Trẻ em và thanh thiếu niên dưới 18 tuổi cần đánh giá BMI theo biểu đồ bách phân vị (BMI-for-age) của WHO theo tuổi và giới tính, không dùng ngưỡng người trưởng thành.',
+        medicalDisclaimer: defaultDisclaimer,
+      );
+    }
+
+    if (pregnantOrMedicalCondition) {
+      return BmiEvaluation(
+        bmi: bmi,
+        isAdult: true,
+        adultClassificationApplicable: false,
+        categoryCode: 'special_condition',
+        categoryLabel: 'Theo dõi riêng (Thai kỳ / Bệnh lý)',
+        standardName: 'Lưu ý cho phụ nữ mang thai & bệnh lý đặc biệt',
+        guidance:
+            'Chỉ số BMI hiện tại là ${bmi.toStringAsFixed(1)}, nhưng phân loại và mục tiêu cân nặng thông thường không tự áp dụng khi đang mang thai hoặc có bệnh lý đặc biệt. Hãy tham khảo bác sĩ.',
         medicalDisclaimer: defaultDisclaimer,
       );
     }
@@ -271,6 +286,26 @@ class HealthProfileData {
         healthNote: j['healthNote']?.toString(),
         updatedAt: j['updatedAt'] != null ? DateTime.tryParse(j['updatedAt'].toString()) : null,
       );
+
+  Map<String, dynamic> toJson() => {
+        'accountId': accountId,
+        'age': age,
+        'gender': gender,
+        'genderLabel': genderLabel,
+        'heightCm': heightCm,
+        'weightKg': weightKg,
+        'activityLevel': activityLevel,
+        'activityLevelLabel': activityLevelLabel,
+        'weightGoal': weightGoal,
+        'weightGoalLabel': weightGoalLabel,
+        'targetWeightKg': targetWeightKg,
+        'dietModes': dietModes,
+        'allergies': allergies,
+        'dislikes': dislikes,
+        'pregnantOrMedicalCondition': pregnantOrMedicalCondition,
+        'healthNote': healthNote,
+        'updatedAt': updatedAt?.toIso8601String(),
+      };
 }
 
 class WeightHistoryEntry {
@@ -304,6 +339,17 @@ class WeightHistoryEntry {
         note: j['note']?.toString(),
         createdAt: j['createdAt'] != null ? DateTime.tryParse(j['createdAt'].toString()) : null,
       );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'recordedDate': recordedDate.toIso8601String(),
+        'weightKg': weightKg,
+        'heightCm': heightCm,
+        'bmi': bmi,
+        'deltaFromPreviousKg': deltaFromPreviousKg,
+        'note': note,
+        'createdAt': createdAt?.toIso8601String(),
+      };
 }
 
 class WeightSummary {
@@ -700,7 +746,8 @@ class FoodDiaryEntry {
   final MacroValues nutrition;
   final String? note;
 
-  factory FoodDiaryEntry.fromJson(Map<String, dynamic> j) => FoodDiaryEntry(
+  factory FoodDiaryEntry.fromJson(Map<String, dynamic> j, {String? baseUrl}) =>
+      FoodDiaryEntry(
         id: j['id']?.toString() ?? '',
         mealDate: DateTime.tryParse(j['mealDate']?.toString() ?? '') ?? DateTime.now(),
         mealType: j['mealType']?.toString() ?? 'trua',
@@ -709,7 +756,7 @@ class FoodDiaryEntry {
         source: j['source']?.toString() ?? 'manual',
         recipeId: j['recipeId']?.toString(),
         cookingSessionId: j['cookingSessionId']?.toString(),
-        imageUrl: j['imageUrl']?.toString(),
+        imageUrl: _resolveNutritionMediaUrl(j['imageUrl'], baseUrl),
         servingMultiplier: (j['servingMultiplier'] as num?)?.toDouble() ?? 1.0,
         weightGrams: (j['weightGrams'] as num?)?.toDouble(),
         nutrition: MacroValues.fromJson(j['nutrition'] as Map<String, dynamic>?),
@@ -730,13 +777,14 @@ class DailyFoodDiary {
   final DailyNutritionGoal goal;
   final List<FoodDiaryEntry> entries;
 
-  factory DailyFoodDiary.fromJson(Map<String, dynamic> j) => DailyFoodDiary(
+  factory DailyFoodDiary.fromJson(Map<String, dynamic> j, {String? baseUrl}) =>
+      DailyFoodDiary(
         date: DateTime.tryParse(j['date']?.toString() ?? '') ?? DateTime.now(),
         totals: MacroValues.fromJson(j['totals'] as Map<String, dynamic>?),
         goal: DailyNutritionGoal.fromJson(j['goal'] as Map<String, dynamic>?),
         entries: ((j['entries'] as List<dynamic>?) ?? const [])
             .whereType<Map<String, dynamic>>()
-            .map(FoodDiaryEntry.fromJson)
+            .map((e) => FoodDiaryEntry.fromJson(e, baseUrl: baseUrl))
             .toList(),
       );
 }
@@ -768,7 +816,8 @@ class CompleteCookingResult {
   final FoodDiaryEntry? diaryEntry;
   final String message;
 
-  factory CompleteCookingResult.fromJson(Map<String, dynamic> j) => CompleteCookingResult(
+  factory CompleteCookingResult.fromJson(Map<String, dynamic> j, {String? baseUrl}) =>
+      CompleteCookingResult(
         cookingSessionId: j['cookingSessionId']?.toString() ?? '',
         recipeNutrition: RecipeNutritionSummary.fromJson(
           (j['recipeNutrition'] as Map<String, dynamic>?) ?? const {},
@@ -781,7 +830,7 @@ class CompleteCookingResult {
         diarySaved: j['diarySaved'] == true,
         alreadySavedToDiary: j['alreadySavedToDiary'] == true,
         diaryEntry: j['diaryEntry'] is Map<String, dynamic>
-            ? FoodDiaryEntry.fromJson(j['diaryEntry'] as Map<String, dynamic>)
+            ? FoodDiaryEntry.fromJson(j['diaryEntry'] as Map<String, dynamic>, baseUrl: baseUrl)
             : null,
         message: j['message']?.toString() ?? 'Đã hoàn thành món ăn.',
       );
@@ -851,6 +900,16 @@ class LocalUsdaNutritionHelper {
     const NutritionFoodItem(id: 'u-fishsauce', nameVi: 'Nước mắm', foodGroup: 'Gia vị', cookingState: 'chin', cookingStateLabel: 'Đã chế biến', defaultUnit: 'ml', servingWeightGrams: 15, per100g: MacroValues(calories: 35, protein: 5.1, carb: 3.6, sugar: 3.6, sodiumMg: 7851)),
     const NutritionFoodItem(id: 'u-honey', nameVi: 'Mật ong', foodGroup: 'Gia vị', cookingState: 'song', cookingStateLabel: 'Nguyên liệu sống', defaultUnit: 'ml', servingWeightGrams: 20, per100g: MacroValues(calories: 304, protein: 0.3, carb: 82.4, fiber: 0.2, sugar: 82.1, sodiumMg: 4)),
     const NutritionFoodItem(id: 'u-coco', nameVi: 'Nước cốt dừa', foodGroup: 'Sữa & Đồ uống', cookingState: 'chin', cookingStateLabel: 'Đã chế biến', defaultUnit: 'ml', servingWeightGrams: 100, per100g: MacroValues(calories: 197, protein: 2.0, carb: 2.8, fat: 21.3, sugar: 2.0, sodiumMg: 13)),
+    const NutritionFoodItem(id: 'u-yogurt', nameVi: 'Sữa chua', foodGroup: 'Sữa & Đồ uống', cookingState: 'chin', cookingStateLabel: 'Đã chế biến', defaultUnit: 'hộp', servingWeightGrams: 100, per100g: MacroValues(calories: 61, protein: 3.5, carb: 4.7, fat: 3.3, sugar: 4.7, sodiumMg: 46)),
+    const NutritionFoodItem(id: 'u-cheese', nameVi: 'Phô mai', foodGroup: 'Sữa & Đồ uống', cookingState: 'chin', cookingStateLabel: 'Đã chế biến', defaultUnit: 'miếng', servingWeightGrams: 20, per100g: MacroValues(calories: 403, protein: 24.9, carb: 1.3, fat: 33.1, sodiumMg: 621)),
+    const NutritionFoodItem(id: 'u-sausage', nameVi: 'Xúc xích', foodGroup: 'Thịt & Hải sản', cookingState: 'chin', cookingStateLabel: 'Đã chế biến', defaultUnit: 'cây', servingWeightGrams: 50, per100g: MacroValues(calories: 290, protein: 12.0, carb: 3.5, fat: 25.5, sodiumMg: 920)),
+    const NutritionFoodItem(id: 'u-giolua', nameVi: 'Giò lụa / Chả lụa', foodGroup: 'Thịt & Hải sản', cookingState: 'chin', cookingStateLabel: 'Đã chế biến', defaultUnit: 'g', servingWeightGrams: 100, per100g: MacroValues(calories: 180, protein: 17.5, carb: 2.0, fat: 11.5, sodiumMg: 780)),
+    const NutritionFoodItem(id: 'u-chaca', nameVi: 'Chả cá thác lác', foodGroup: 'Thịt & Hải sản', cookingState: 'chin', cookingStateLabel: 'Đã chế biến', defaultUnit: 'g', servingWeightGrams: 100, per100g: MacroValues(calories: 142, protein: 16.2, carb: 4.5, fat: 6.4, sodiumMg: 560)),
+    const NutritionFoodItem(id: 'u-cucumber', nameVi: 'Dưa leo', foodGroup: 'Rau củ', cookingState: 'song', cookingStateLabel: 'Nguyên liệu sống', defaultUnit: 'quả', servingWeightGrams: 150, per100g: MacroValues(calories: 15, protein: 0.7, carb: 3.6, fat: 0.1, fiber: 0.5, sugar: 1.7)),
+    const NutritionFoodItem(id: 'u-mushroom', nameVi: 'Nấm tươi', foodGroup: 'Rau củ', cookingState: 'song', cookingStateLabel: 'Nguyên liệu sống', defaultUnit: 'g', servingWeightGrams: 100, per100g: MacroValues(calories: 22, protein: 3.1, carb: 3.3, fat: 0.3, fiber: 1.0, sugar: 2.0)),
+    const NutritionFoodItem(id: 'u-apple', nameVi: 'Táo', foodGroup: 'Trái cây', cookingState: 'song', cookingStateLabel: 'Nguyên liệu sống', defaultUnit: 'quả', servingWeightGrams: 180, per100g: MacroValues(calories: 52, protein: 0.3, carb: 13.8, fat: 0.2, fiber: 2.4, sugar: 10.4)),
+    const NutritionFoodItem(id: 'u-orange', nameVi: 'Cam', foodGroup: 'Trái cây', cookingState: 'song', cookingStateLabel: 'Nguyên liệu sống', defaultUnit: 'quả', servingWeightGrams: 150, per100g: MacroValues(calories: 47, protein: 0.9, carb: 11.8, fat: 0.1, fiber: 2.4, sugar: 9.4)),
+    const NutritionFoodItem(id: 'u-water-spinach', nameVi: 'Rau muống', foodGroup: 'Rau củ', cookingState: 'song', cookingStateLabel: 'Nguyên liệu sống', defaultUnit: 'bó', servingWeightGrams: 250, per100g: MacroValues(calories: 19, protein: 2.6, carb: 3.1, fat: 0.2, fiber: 2.1, sodiumMg: 113)),
   ];
 
   static NutritionFoodItem? match(String name, {String? preferredState}) {
@@ -899,8 +958,28 @@ class LocalUsdaNutritionHelper {
         score = 88;
       } else if (q.contains('cà rốt') && f.id == 'u-carrot') {
         score = 88;
+      } else if (q.contains('sữa chua') && f.id == 'u-yogurt') {
+        score = 92;
+      } else if (q.contains('phô mai') && f.id == 'u-cheese') {
+        score = 92;
       } else if (q.contains('sữa') && f.id == 'u-milk') {
         score = 82;
+      } else if ((q.contains('giò lụa') || q.contains('chả lụa')) && f.id == 'u-giolua') {
+        score = 92;
+      } else if (q.contains('chả cá') && f.id == 'u-chaca') {
+        score = 92;
+      } else if (q.contains('xúc xích') && f.id == 'u-sausage') {
+        score = 92;
+      } else if ((q.contains('dưa leo') || q.contains('dưa chuột')) && f.id == 'u-cucumber') {
+        score = 90;
+      } else if (q.contains('nấm') && f.id == 'u-mushroom') {
+        score = 86;
+      } else if (q.contains('rau muống') && f.id == 'u-water-spinach') {
+        score = 92;
+      } else if (q.contains('táo') && f.id == 'u-apple') {
+        score = 88;
+      } else if ((q.contains('cam') || q.contains('quýt')) && f.id == 'u-orange') {
+        score = 86;
       } else if (q.contains('nước cốt dừa') && f.id == 'u-coco') {
         score = 90;
       } else if (q.contains('mật ong') && f.id == 'u-honey') {
@@ -928,14 +1007,410 @@ class LocalUsdaNutritionHelper {
   }
 
   static double estimateGrams(double amount, String unit, NutritionFoodItem? food) {
+    final safeAmt = amount > 0 ? amount : 1.0;
     final u = unit.toLowerCase().trim();
-    if (u == 'g' || u == 'gr' || u == 'gram' || u == 'ml') return amount;
-    if (u == 'kg' || u == 'lít' || u == 'l') return amount * 1000;
-    if (u.contains('muỗng canh')) return amount * 15;
-    if (u.contains('muỗng cà phê')) return amount * 5;
-    if (food != null && food.defaultUnit != 'g' && food.defaultUnit != 'ml') {
-      return amount * food.servingWeightGrams;
+    if (u == 'g' || u == 'gr' || u == 'gram' || u == 'gam' || u == 'ml') return safeAmt;
+    if (u == 'kg' || u == 'kilogram' || u == 'lít' || u == 'lit' || u == 'l') return safeAmt * 1000;
+    if (u.contains('muỗng cà phê') || u.contains('muỗng cafe') || u.contains('thìa cà phê') || u == 'tsp') {
+      return safeAmt * 5;
     }
-    return amount * (u == 'bó' ? 200 : (u == 'quả' || u == 'trái' ? 100 : 100));
+    if (u.contains('muỗng canh') || u.contains('thìa canh') || u == 'muỗng' || u == 'thìa' || u == 'tbsp') {
+      return safeAmt * 15;
+    }
+    if (food != null && food.defaultUnit != 'g' && food.defaultUnit != 'ml') {
+      final defU = food.defaultUnit.toLowerCase().trim();
+      final pieceUnits = {'quả', 'trái', 'củ', 'miếng', 'ổ'};
+      if (u == defU || (pieceUnits.contains(u) && pieceUnits.contains(defU))) {
+        return safeAmt * food.servingWeightGrams;
+      }
+    }
+    switch (u) {
+      case 'quả':
+      case 'trái':
+        final fn = food?.nameVi.toLowerCase() ?? '';
+        return safeAmt * (fn.contains('trứng') ? 55 : 100);
+      case 'củ':
+        return safeAmt * 110;
+      case 'bó':
+      case 'mớ':
+        return safeAmt * 200;
+      case 'lát':
+        return safeAmt * 3;
+      case 'tép':
+        return safeAmt * 4;
+      case 'nhánh':
+        return safeAmt * 12;
+      case 'cây':
+        final fn = food?.nameVi.toLowerCase() ?? '';
+        return safeAmt * (fn.contains('xúc xích') ? 50 : 15);
+      case 'gói':
+      case 'hộp':
+      case 'lon':
+      case 'miếng':
+        return safeAmt * 120;
+      default:
+        return safeAmt * (food?.servingWeightGrams ?? 100);
+    }
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// MÔ HÌNH NHẬT KÝ VẬN ĐỘNG, TIẾN TRÌNH MỤC TIÊU & BÁO CÁO SỨC KHỎE
+// ═══════════════════════════════════════════════════════════════════
+
+const List<HealthOptionItem> kActivityLogTypes = [
+  HealthOptionItem(key: 'di_bo', label: 'Đi bộ', subtitle: 'Nhẹ nhàng, thư giãn'),
+  HealthOptionItem(key: 'chay_bo', label: 'Chạy bộ', subtitle: 'Tim mạch & đốt calo'),
+  HealthOptionItem(key: 'dap_xe', label: 'Đạp xe', subtitle: 'Sức bền thân dưới'),
+  HealthOptionItem(key: 'tap_gym', label: 'Tập gym', subtitle: 'Kháng lực & săn chắc'),
+  HealthOptionItem(key: 'yoga', label: 'Yoga', subtitle: 'Dẻo dai & thăng bằng'),
+  HealthOptionItem(key: 'khac', label: 'Khác', subtitle: 'Hoạt động vận động khác'),
+];
+
+const List<HealthOptionItem> kActivityIntensities = [
+  HealthOptionItem(key: 'nhe', label: 'Nhẹ'),
+  HealthOptionItem(key: 'trung_binh', label: 'Trung bình'),
+  HealthOptionItem(key: 'cao', label: 'Cao'),
+];
+
+const List<HealthOptionItem> kChartPeriodOptions = [
+  HealthOptionItem(key: '7d', label: '7 ngày'),
+  HealthOptionItem(key: '30d', label: '30 ngày'),
+  HealthOptionItem(key: '3m', label: '3 tháng'),
+  HealthOptionItem(key: '6m', label: '6 tháng'),
+  HealthOptionItem(key: '1y', label: '1 năm'),
+];
+
+String healthDietDescription(String key) => switch (key) {
+      'can_bang' => 'Đủ 4 nhóm chất (đạm, tinh bột tốt, chất béo lành mạnh, rau xanh).',
+      'an_chay' => 'Ưu tiên đạm thực vật (đậu hũ, nấm, đậu hạt), không thịt hay hải sản.',
+      'it_duong' => 'Hạn chế đường tinh luyện, món ngọt và nước sốt nhiều đường.',
+      'it_chat_beo' => 'Ưu tiên hấp, luộc, canh thanh đạm; giảm chiên ngập dầu.',
+      'giau_protein' => 'Tăng cường ức gà, cá, trứng, đậu nành hỗ trợ cơ bắp và no lâu.',
+      'han_che_muoi' => 'Giảm nước mắm, kho mặn và gia vị nhiều natri trong bữa ăn.',
+      _ => '',
+    };
+
+String? detectGoalAndDietConflict({
+  required String weightGoal,
+  required List<String> dietModes,
+  required double? weightKg,
+  required double? targetWeightKg,
+  required int? age,
+  required bool pregnantOrMedical,
+}) {
+  if ((age != null && age < 18) || pregnantOrMedical) {
+    if (weightGoal == 'giam_can') {
+      return 'Không tự động áp dụng mục tiêu giảm cân khi dưới 18 tuổi, đang mang thai hoặc có bệnh lý đặc biệt.';
+    }
+  }
+  if (weightKg != null && targetWeightKg != null) {
+    if (weightGoal == 'giam_can' && targetWeightKg > weightKg + 0.5) {
+      return 'Bạn đang chọn "Giảm cân" nhưng cân nặng mục tiêu (${targetWeightKg.toStringAsFixed(1)} kg) lại cao hơn cân nặng hiện tại (${weightKg.toStringAsFixed(1)} kg).';
+    }
+    if (weightGoal == 'tang_can' && targetWeightKg < weightKg - 0.5) {
+      return 'Bạn đang chọn "Tăng cân" nhưng cân nặng mục tiêu (${targetWeightKg.toStringAsFixed(1)} kg) lại thấp hơn cân nặng hiện tại (${weightKg.toStringAsFixed(1)} kg).';
+    }
+  }
+  if (weightGoal == 'tang_can' &&
+      dietModes.contains('it_duong') &&
+      dietModes.contains('it_chat_beo')) {
+    return 'Bạn đang chọn "Tăng cân" cùng lúc với cả "Ít đường" và "Ít chất béo" — hãy ưu tiên đạm lành mạnh và tinh bột tốt để đảm bảo đủ năng lượng.';
+  }
+  return null;
+}
+
+String? _resolveNutritionMediaUrl(dynamic raw, String? baseUrl) {
+  final s = raw?.toString().trim() ?? '';
+  if (s.isEmpty) return null;
+  if (s.startsWith('/api/') && baseUrl != null && baseUrl.trim().isNotEmpty) {
+    final cleanBase = baseUrl.trim();
+    final trimmed = cleanBase.endsWith('/')
+        ? cleanBase.substring(0, cleanBase.length - 1)
+        : cleanBase;
+    return '$trimmed$s';
+  }
+  return s;
+}
+
+class ActivityLogEntry {
+  const ActivityLogEntry({
+    required this.id,
+    required this.activityType,
+    required this.activityLabel,
+    required this.activityDate,
+    required this.durationMinutes,
+    required this.intensity,
+    required this.intensityLabel,
+    required this.estimatedCaloriesKcal,
+    this.isEstimate = true,
+    this.note,
+    this.createdAt,
+  });
+
+  final String id;
+  final String activityType;
+  final String activityLabel;
+  final DateTime activityDate;
+  final int durationMinutes;
+  final String intensity;
+  final String intensityLabel;
+  final double estimatedCaloriesKcal;
+  final bool isEstimate;
+  final String? note;
+  final DateTime? createdAt;
+
+  factory ActivityLogEntry.fromJson(Map<String, dynamic> j) => ActivityLogEntry(
+        id: j['id']?.toString() ?? '',
+        activityType: j['activityType']?.toString() ?? 'di_bo',
+        activityLabel: j['activityLabel']?.toString() ?? 'Đi bộ',
+        activityDate: DateTime.tryParse(j['activityDate']?.toString() ?? '') ?? DateTime.now(),
+        durationMinutes: (j['durationMinutes'] as num?)?.toInt() ?? 30,
+        intensity: j['intensity']?.toString() ?? 'trung_binh',
+        intensityLabel: j['intensityLabel']?.toString() ?? 'Trung bình',
+        estimatedCaloriesKcal: (j['estimatedCaloriesKcal'] as num?)?.toDouble() ?? 0,
+        isEstimate: j['isEstimate'] != false,
+        note: j['note']?.toString(),
+        createdAt: j['createdAt'] != null ? DateTime.tryParse(j['createdAt'].toString()) : null,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'activityType': activityType,
+        'activityLabel': activityLabel,
+        'activityDate': activityDate.toIso8601String(),
+        'durationMinutes': durationMinutes,
+        'intensity': intensity,
+        'intensityLabel': intensityLabel,
+        'estimatedCaloriesKcal': estimatedCaloriesKcal,
+        'isEstimate': isEstimate,
+        'note': note,
+        'createdAt': createdAt?.toIso8601String(),
+      };
+}
+
+class ActivityLogSummary {
+  const ActivityLogSummary({
+    required this.totalSessions,
+    required this.totalMinutes,
+    required this.totalEstimatedCaloriesKcal,
+    required this.estimateDisclaimer,
+  });
+
+  static const empty = ActivityLogSummary(
+    totalSessions: 0,
+    totalMinutes: 0,
+    totalEstimatedCaloriesKcal: 0,
+    estimateDisclaimer:
+        'Lượng calo tiêu hao chỉ là ước tính tham khảo theo cân nặng và cường độ tự nhập, chưa kết nối đo bước chân tự động.',
+  );
+
+  final int totalSessions;
+  final int totalMinutes;
+  final double totalEstimatedCaloriesKcal;
+  final String estimateDisclaimer;
+
+  factory ActivityLogSummary.fromJson(Map<String, dynamic>? j) {
+    if (j == null) return empty;
+    return ActivityLogSummary(
+      totalSessions: (j['totalSessions'] as num?)?.toInt() ?? 0,
+      totalMinutes: (j['totalMinutes'] as num?)?.toInt() ?? 0,
+      totalEstimatedCaloriesKcal:
+          (j['totalEstimatedCaloriesKcal'] as num?)?.toDouble() ?? 0,
+      estimateDisclaimer:
+          j['estimateDisclaimer']?.toString() ?? empty.estimateDisclaimer,
+    );
+  }
+}
+
+class WeightGoalProgress {
+  const WeightGoalProgress({
+    required this.weightGoal,
+    required this.weightGoalLabel,
+    this.startWeightKg,
+    required this.currentWeightKg,
+    this.targetWeightKg,
+    this.remainingDeltaKg,
+    this.progressPercent = 0,
+    this.targetReached = false,
+    required this.guidance,
+  });
+
+  final String weightGoal;
+  final String weightGoalLabel;
+  final double? startWeightKg;
+  final double currentWeightKg;
+  final double? targetWeightKg;
+  final double? remainingDeltaKg;
+  final double progressPercent;
+  final bool targetReached;
+  final String guidance;
+
+  factory WeightGoalProgress.fromJson(Map<String, dynamic> j) => WeightGoalProgress(
+        weightGoal: j['weightGoal']?.toString() ?? 'duy_tri',
+        weightGoalLabel: j['weightGoalLabel']?.toString() ?? 'Duy trì cân nặng',
+        startWeightKg: (j['startWeightKg'] as num?)?.toDouble(),
+        currentWeightKg: (j['currentWeightKg'] as num?)?.toDouble() ?? 0,
+        targetWeightKg: (j['targetWeightKg'] as num?)?.toDouble(),
+        remainingDeltaKg: (j['remainingDeltaKg'] as num?)?.toDouble(),
+        progressPercent: (j['progressPercent'] as num?)?.toDouble() ?? 0,
+        targetReached: j['targetReached'] == true,
+        guidance: j['guidance']?.toString() ?? '',
+      );
+}
+
+class PersonalizedMealSuggestion {
+  const PersonalizedMealSuggestion({
+    required this.recipeId,
+    required this.mealType,
+    required this.mealLabel,
+    required this.dishName,
+    required this.category,
+    required this.minutes,
+    this.imageUrl,
+    required this.verificationStatus,
+    this.estimatedCalories,
+    this.estimatedProtein,
+    this.estimatedCarb,
+    this.estimatedFat,
+    this.ingredientsPreview = const [],
+    this.hasVerifiedImage = false,
+    required this.reason,
+  });
+
+  final String recipeId;
+  final String mealType;
+  final String mealLabel;
+  final String dishName;
+  final String category;
+  final int minutes;
+  final String? imageUrl;
+  final String verificationStatus;
+  final double? estimatedCalories;
+  final double? estimatedProtein;
+  final double? estimatedCarb;
+  final double? estimatedFat;
+  final List<String> ingredientsPreview;
+  final bool hasVerifiedImage;
+  final String reason;
+
+  factory PersonalizedMealSuggestion.fromJson(
+    Map<String, dynamic> j, {
+    String? baseUrl,
+  }) =>
+      PersonalizedMealSuggestion(
+        recipeId: j['recipeId']?.toString() ?? '',
+        mealType: j['mealType']?.toString() ?? 'trua',
+        mealLabel: j['mealLabel']?.toString() ?? 'Bữa ăn',
+        dishName: j['dishName']?.toString() ?? '',
+        category: j['category']?.toString() ?? '',
+        minutes: (j['minutes'] as num?)?.toInt() ?? 20,
+        imageUrl: _resolveNutritionMediaUrl(j['imageUrl'], baseUrl),
+        verificationStatus: j['verificationStatus']?.toString() ?? 'PENDING',
+        estimatedCalories: (j['estimatedCalories'] as num?)?.toDouble(),
+        estimatedProtein: (j['estimatedProtein'] as num?)?.toDouble(),
+        estimatedCarb: (j['estimatedCarb'] as num?)?.toDouble(),
+        estimatedFat: (j['estimatedFat'] as num?)?.toDouble(),
+        ingredientsPreview: ((j['ingredientsPreview'] as List<dynamic>?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        hasVerifiedImage: j['hasVerifiedImage'] == true,
+        reason: j['reason']?.toString() ?? '',
+      );
+}
+
+class HealthReportData {
+  const HealthReportData({
+    required this.configured,
+    required this.period,
+    required this.periodLabel,
+    this.fromDate,
+    this.toDate,
+    this.bmi,
+    this.profile,
+    this.filteredWeightSummary = WeightSummary.empty,
+    this.filteredWeightHistory = const [],
+    this.goalProgress,
+    this.bmrKcal = 0,
+    this.tdeeKcal = 0,
+    this.recommendedDailyCalories = 2000,
+    this.recommendedProteinG = 75,
+    this.recommendedCarbG = 250,
+    this.recommendedFatG = 65,
+    this.calorieNote = '',
+    this.activities = const [],
+    this.activitySummary = ActivityLogSummary.empty,
+    this.dailyMenu = const [],
+    this.safetyRestrictionActive = false,
+    this.safetyNotice,
+  });
+
+  final bool configured;
+  final String period;
+  final String periodLabel;
+  final DateTime? fromDate;
+  final DateTime? toDate;
+  final BmiEvaluation? bmi;
+  final HealthProfileData? profile;
+  final WeightSummary filteredWeightSummary;
+  final List<WeightHistoryEntry> filteredWeightHistory;
+  final WeightGoalProgress? goalProgress;
+  final double bmrKcal;
+  final double tdeeKcal;
+  final int recommendedDailyCalories;
+  final double recommendedProteinG;
+  final double recommendedCarbG;
+  final double recommendedFatG;
+  final String calorieNote;
+  final List<ActivityLogEntry> activities;
+  final ActivityLogSummary activitySummary;
+  final List<PersonalizedMealSuggestion> dailyMenu;
+  final bool safetyRestrictionActive;
+  final String? safetyNotice;
+
+  factory HealthReportData.fromJson(Map<String, dynamic> j, {String? baseUrl}) =>
+      HealthReportData(
+        configured: j['configured'] == true,
+        period: j['period']?.toString() ?? '30d',
+        periodLabel: j['periodLabel']?.toString() ?? '30 ngày',
+        fromDate: j['fromDate'] != null ? DateTime.tryParse(j['fromDate'].toString()) : null,
+        toDate: j['toDate'] != null ? DateTime.tryParse(j['toDate'].toString()) : null,
+        bmi: j['bmi'] is Map<String, dynamic>
+            ? BmiEvaluation.fromJson(j['bmi'] as Map<String, dynamic>)
+            : null,
+        profile: j['profile'] is Map<String, dynamic>
+            ? HealthProfileData.fromJson(j['profile'] as Map<String, dynamic>)
+            : null,
+        filteredWeightSummary: j['filteredWeightSummary'] is Map<String, dynamic>
+            ? WeightSummary.fromJson(j['filteredWeightSummary'] as Map<String, dynamic>)
+            : WeightSummary.empty,
+        filteredWeightHistory:
+            ((j['filteredWeightHistory'] as List<dynamic>?) ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .map(WeightHistoryEntry.fromJson)
+                .toList(),
+        goalProgress: j['goalProgress'] is Map<String, dynamic>
+            ? WeightGoalProgress.fromJson(j['goalProgress'] as Map<String, dynamic>)
+            : null,
+        bmrKcal: (j['bmrKcal'] as num?)?.toDouble() ?? 0,
+        tdeeKcal: (j['tdeeKcal'] as num?)?.toDouble() ?? 0,
+        recommendedDailyCalories:
+            (j['recommendedDailyCalories'] as num?)?.toInt() ?? 2000,
+        recommendedProteinG: (j['recommendedProteinG'] as num?)?.toDouble() ?? 75,
+        recommendedCarbG: (j['recommendedCarbG'] as num?)?.toDouble() ?? 250,
+        recommendedFatG: (j['recommendedFatG'] as num?)?.toDouble() ?? 65,
+        calorieNote: j['calorieNote']?.toString() ?? '',
+        activities: ((j['activities'] as List<dynamic>?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ActivityLogEntry.fromJson)
+            .toList(),
+        activitySummary: ActivityLogSummary.fromJson(
+            j['activitySummary'] as Map<String, dynamic>?),
+        dailyMenu: ((j['dailyMenu'] as List<dynamic>?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map((e) => PersonalizedMealSuggestion.fromJson(e, baseUrl: baseUrl))
+            .toList(),
+        safetyRestrictionActive: j['safetyRestrictionActive'] == true,
+        safetyNotice: j['safetyNotice']?.toString(),
+      );
 }

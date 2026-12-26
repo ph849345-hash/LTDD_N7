@@ -1,36 +1,89 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
 import '../services/engagement_api.dart';
 import '../services/image_capture.dart';
+import '../services/voice_service.dart';
 import '../models/app_models.dart';
 import '../state/app_state.dart';
+import '../widgets/ai_cards.dart';
 import '../widgets/common.dart';
+import '../widgets/double_tap_heart_image.dart';
+import '../widgets/horizontal_bar.dart';
+import '../widgets/liquid_glass.dart';
+import '../widgets/post_author_header.dart';
 import '../widgets/post_comments_sheet.dart';
 import '../widgets/reaction_bar.dart';
 import '../widgets/sc_icon.dart';
 import '../widgets/smartcook_media_cache.dart';
 import 'community_hub_sheets.dart';
+import 'recipe_screen.dart';
 import 'story_screens.dart';
 import 'user_discovery_screen.dart';
 import 'user_profile_screen.dart';
 
-/// Bảng màu chuẩn cho cửa sổ Tạo bài viết phong cách Facebook Mobile.
-class _FbPalette {
-  static const bg = Color(0xFFFFFFFF);
-  static const surfaceSubtle = Color(0xFFF0F2F5);
-  static const pillBg = Color(0xFFE4E6EB);
-  static const primaryBlue = Color(0xFF0866FF);
-  static const primaryBlueSoft = Color(0xFFE7F3FF);
-  static const textPrimary = Color(0xFF050505);
-  static const textSecondary = Color(0xFF65676B);
-  static const divider = Color(0xFFCED0D4);
-  static const disabledText = Color(0xFFBCC0C4);
-  static const photoGreen = Color(0xFF45BD62);
-  static const dishAmber = Color(0xFFF7B928);
-  static const tipCoral = Color(0xFFF5533D);
-  static const errorRed = Color(0xFFE41E3F);
+/// Bảng màu thích ứng Theme & Liquid Glass cho trình tạo bài viết cộng đồng.
+class _PostPalette {
+  const _PostPalette({
+    required this.bg,
+    required this.surfaceSubtle,
+    required this.pillBg,
+    required this.primaryAccent,
+    required this.primarySoft,
+    required this.primaryFg,
+    required this.textPrimary,
+    required this.textSecondary,
+    required this.divider,
+    required this.disabledText,
+    required this.photoGreen,
+    required this.dishAmber,
+    required this.tipCoral,
+    required this.errorRed,
+  });
+
+  factory _PostPalette.of(BuildContext context) {
+    final c = context.scColors;
+    final glass = context.scGlass.enabled;
+    return _PostPalette(
+      bg: c.surface,
+      surfaceSubtle: glass
+          ? c.surfaceSecondary.withValues(alpha: c.isDark ? 0.45 : 0.62)
+          : c.surfaceSecondary,
+      pillBg: glass
+          ? c.surfaceSecondary.withValues(alpha: c.isDark ? 0.62 : 0.78)
+          : c.surfaceSecondary,
+      primaryAccent: c.primary,
+      primarySoft: glass
+          ? c.primarySoft.withValues(alpha: c.isDark ? 0.55 : 0.75)
+          : c.primarySoft,
+      primaryFg: c.buttonPrimaryFg,
+      textPrimary: c.textPrimary,
+      textSecondary: c.textSecondary,
+      divider: c.divider,
+      disabledText: c.textSecondary.withValues(alpha: 0.48),
+      photoGreen: c.success,
+      dishAmber: c.honey,
+      tipCoral: c.peach,
+      errorRed: c.error,
+    );
+  }
+
+  final Color bg;
+  final Color surfaceSubtle;
+  final Color pillBg;
+  final Color primaryAccent;
+  final Color primarySoft;
+  final Color primaryFg;
+  final Color textPrimary;
+  final Color textSecondary;
+  final Color divider;
+  final Color disabledText;
+  final Color photoGreen;
+  final Color dishAmber;
+  final Color tipCoral;
+  final Color errorRed;
 }
 
 class CommunityScreen extends StatefulWidget {
@@ -51,6 +104,16 @@ class _CommunityScreenState extends State<CommunityScreen> {
   bool _followingOnly = false;
   List<CommunityPost>? _filteredFeed;
   bool _filterLoading = false;
+  bool _filterLoadingMore = false;
+  bool _filterHasMore = false;
+  int _filterPage = 0;
+  String? _filterNextCursor;
+  String? _filterError;
+
+  FeedRefreshStatus _refreshStatus = FeedRefreshStatus.idle;
+  String? _refreshStatusMessage;
+  Timer? _refreshStatusTimer;
+  double _lastScrollPixels = 0;
 
   @override
   void initState() {
@@ -79,35 +142,175 @@ class _CommunityScreenState extends State<CommunityScreen> {
 
   Future<void> _applyFilter() async {
     if (!_hasActiveQueryOrFilter) {
-      setState(() => _filteredFeed = null);
+      setState(() {
+        _filteredFeed = null;
+        _filterHasMore = false;
+        _filterNextCursor = null;
+        _filterError = null;
+        _filterPage = 0;
+      });
       return;
     }
-    setState(() => _filterLoading = true);
+    setState(() {
+      _filterLoading = true;
+      _filterError = null;
+    });
     try {
-      final list = await _engagement.fetchFilteredPosts(
+      final res = await _engagement.fetchFilteredPostsPage(
         postType: _postTypeFilter,
         sort: _sort,
         query: _searchCtrl.text,
         followingOnly: _followingOnly,
+        page: 0,
+        size: 10,
         fallbackPosts: widget.state.publicFeedPosts,
       );
-      if (mounted) setState(() => _filteredFeed = list);
-    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _filteredFeed = res.posts;
+          _filterHasMore = res.hasMore;
+          _filterPage = res.page;
+          _filterNextCursor = res.nextCursor;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _filterError = e.toString().replaceFirst('Exception: ', ''));
+      }
     } finally {
       if (mounted) setState(() => _filterLoading = false);
+    }
+  }
+
+  Future<void> _loadMoreFiltered() async {
+    if (_filterLoadingMore || _filterLoading || !_filterHasMore || _filterError != null) return;
+    setState(() {
+      _filterLoadingMore = true;
+      _filterError = null;
+    });
+    try {
+      final res = await _engagement.fetchFilteredPostsPage(
+        postType: _postTypeFilter,
+        sort: _sort,
+        query: _searchCtrl.text,
+        followingOnly: _followingOnly,
+        page: _filterPage + 1,
+        size: 10,
+        beforeCursor: _filterNextCursor,
+        fallbackPosts: widget.state.publicFeedPosts,
+      );
+      if (!mounted) return;
+      final existing = (_filteredFeed ?? []).map((p) => p.id).toSet();
+      final merged = List<CommunityPost>.from(_filteredFeed ?? []);
+      for (final p in res.posts) {
+        if (existing.add(p.id)) merged.add(p);
+      }
+      setState(() {
+        _filteredFeed = merged;
+        _filterPage = res.page;
+        _filterHasMore = res.hasMore;
+        _filterNextCursor = res.nextCursor;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _filterError = e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _filterLoadingMore = false);
+    }
+  }
+
+  Future<void> _handlePullToRefresh() async {
+    _refreshStatusTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _refreshStatus = FeedRefreshStatus.refreshing;
+        _refreshStatusMessage = 'Đang cập nhật bài viết...';
+      });
+    }
+
+    if (_hasActiveQueryOrFilter) {
+      try {
+        final prevIds = (_filteredFeed ?? []).map((p) => p.id).toSet();
+        final res = await _engagement.fetchFilteredPostsPage(
+          postType: _postTypeFilter,
+          sort: _sort,
+          query: _searchCtrl.text,
+          followingOnly: _followingOnly,
+          page: 0,
+          size: 10,
+          fallbackPosts: widget.state.publicFeedPosts,
+        );
+        await widget.state.refreshStories();
+        if (!mounted) return;
+        final added = res.posts.where((p) => !prevIds.contains(p.id)).length;
+        setState(() {
+          _filteredFeed = res.posts;
+          _filterPage = res.page;
+          _filterHasMore = res.hasMore;
+          _filterNextCursor = res.nextCursor;
+          _filterError = null;
+          _refreshStatus = added > 0 ? FeedRefreshStatus.updated : FeedRefreshStatus.upToDate;
+          _refreshStatusMessage =
+              added > 0 ? 'Đã cập nhật • +$added bài viết mới' : 'Không có bài viết mới';
+        });
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _refreshStatus = FeedRefreshStatus.error;
+          _refreshStatusMessage = 'Không thể kết nối, vui lòng thử lại.';
+        });
+      }
+    } else {
+      final feedFuture = widget.state.refreshFeed();
+      final storiesFuture = widget.state.refreshStories();
+      final res = await feedFuture;
+      await storiesFuture;
+      if (!mounted) return;
+      setState(() {
+        _refreshStatus = res.status;
+        _refreshStatusMessage = res.message;
+      });
+    }
+
+    if (_refreshStatus == FeedRefreshStatus.updated || _refreshStatus == FeedRefreshStatus.upToDate) {
+      _refreshStatusTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) {
+          setState(() {
+            _refreshStatus = FeedRefreshStatus.idle;
+            _refreshStatusMessage = null;
+          });
+        }
+      });
     }
   }
 
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
-    if (pos.pixels >= pos.maxScrollExtent - 260) {
-      widget.state.loadMoreFeed();
+    final scrollingDown = pos.pixels > _lastScrollPixels;
+    _lastScrollPixels = pos.pixels;
+    if (!scrollingDown || pos.maxScrollExtent <= 0) return;
+
+    if (pos.pixels >= pos.maxScrollExtent - 280) {
+      if (_hasActiveQueryOrFilter) {
+        if (!_filterLoadingMore && !_filterLoading && _filterHasMore && _filterError == null) {
+          _loadMoreFiltered();
+        }
+      } else {
+        if (!widget.state.feedLoadingMore &&
+            !widget.state.feedLoading &&
+            widget.state.feedHasMore &&
+            widget.state.feedError == null) {
+          widget.state.loadMoreFeed();
+        }
+      }
     }
   }
 
   @override
   void dispose() {
+    _refreshStatusTimer?.cancel();
     widget.state.removeListener(_onStateChanged);
     _scrollController.dispose();
     _searchCtrl.dispose();
@@ -115,12 +318,14 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   Future<void> _createPost({String? preselectedDish, bool openPickerOnStart = false}) async {
+    final c = context.scColors;
     final result = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       enableDrag: true,
       backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: c.isDark ? 0.64 : 0.46),
       builder: (ctx) => CreateCommunityPostSheet(
         state: widget.state,
         preselectedDish: preselectedDish,
@@ -143,11 +348,13 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   Future<void> _openCreateStory() async {
+    final c = context.scColors;
     final created = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: c.isDark ? 0.64 : 0.46),
       builder: (_) => StoryCreatorSheet(state: widget.state),
     );
     if (created == true && mounted) {
@@ -207,19 +414,18 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   Future<void> _deleteOwnPost(CommunityPost post) async {
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Xóa bài viết?'),
-        content: const Text('Bài viết sẽ bị xóa vĩnh viễn khỏi bảng tin và trang cá nhân.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Xóa', style: TextStyle(color: ctx.scColors.error)),
-          ),
-        ],
-      ),
+      icon: 'trash',
+      title: 'Xóa bài viết?',
+      content: const Text('Bài viết sẽ bị xóa vĩnh viễn khỏi bảng tin và trang cá nhân.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Xóa', style: TextStyle(color: context.scColors.error)),
+        ),
+      ],
     );
     if (ok == true && mounted) {
       try {
@@ -277,25 +483,22 @@ class _CommunityScreenState extends State<CommunityScreen> {
   Future<void> _editOwnPost(CommunityPost post) async {
     final textCtrl = TextEditingController(text: post.text);
     final dishCtrl = TextEditingController(text: post.dishName ?? '');
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Chỉnh sửa bài viết'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SmartCookTextField(controller: textCtrl, label: 'Nội dung bài viết', maxLines: 4),
-              const SizedBox(height: 10),
-              SmartCookTextField(controller: dishCtrl, label: 'Tên món ăn (không bắt buộc)'),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Lưu')),
+      icon: 'edit',
+      title: 'Chỉnh sửa bài viết',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SmartCookTextField(controller: textCtrl, label: 'Nội dung bài viết', maxLines: 4),
+          const SizedBox(height: 10),
+          SmartCookTextField(controller: dishCtrl, label: 'Tên món ăn (không bắt buộc)'),
         ],
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Lưu')),
+      ],
     );
     final nextText = textCtrl.text.trim();
     final nextDish = dishCtrl.text.trim();
@@ -321,19 +524,18 @@ class _CommunityScreenState extends State<CommunityScreen> {
 
   Future<void> _blockAuthor(CommunityPost post) async {
     if (post.authorId == null || post.authorId!.isEmpty) return;
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Chặn ${post.author}?'),
-        content: const Text('Bạn sẽ không còn thấy bài viết của người này trên bảng tin cộng đồng.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Chặn', style: TextStyle(color: ctx.scColors.error)),
-          ),
-        ],
-      ),
+      icon: 'lock',
+      title: 'Chặn ${post.author}?',
+      content: const Text('Bạn sẽ không còn thấy bài viết của người này trên bảng tin cộng đồng.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Chặn', style: TextStyle(color: context.scColors.error)),
+        ),
+      ],
     );
     if (ok != true || !mounted) return;
     final msg = await _engagement.blockUser(post.authorId!, fullName: post.author);
@@ -358,14 +560,11 @@ class _CommunityScreenState extends State<CommunityScreen> {
     final stories = widget.state.activeStories;
 
     return SafeArea(
+      bottom: false,
       child: RefreshIndicator(
         color: c.primary,
-        onRefresh: () async {
-          await Future.wait([
-            widget.state.refreshFeed(),
-            widget.state.refreshStories(),
-          ]);
-        },
+        backgroundColor: c.surface,
+        onRefresh: _handlePullToRefresh,
         child: CustomScrollView(
           controller: _scrollController,
           physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
@@ -378,32 +577,27 @@ class _CommunityScreenState extends State<CommunityScreen> {
                     Expanded(
                       child: Text('Cộng đồng SmartCook', style: t.h1.copyWith(fontSize: 22)),
                     ),
-                    InkWell(
+                    LiquidGlassBox(
+                      level: LiquidGlassLevel.floating,
+                      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                       onTap: () => Navigator.push(
                         context,
                         smartCookPageRoute(context, UserDiscoveryScreen(state: widget.state)),
                       ),
-                      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                        decoration: BoxDecoration(
-                          color: c.primarySoft,
-                          borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SmartCookSvgIcon('community', size: 15, color: c.primaryDeep),
-                            const SizedBox(width: 5),
-                            Text(
-                              'Khám phá',
-                              style: t.caption.copyWith(
-                                color: c.primaryDeep,
-                                fontWeight: FontWeight.w700,
-                              ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SmartCookSvgIcon('community', size: 15, color: c.primaryDeep),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Khám phá',
+                            style: t.caption.copyWith(
+                              color: c.primaryDeep,
+                              fontWeight: FontWeight.w700,
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -422,49 +616,44 @@ class _CommunityScreenState extends State<CommunityScreen> {
             const SliverToBoxAdapter(child: SizedBox(height: 12)),
             // Dải hoạt động Cộng đồng: Thử thách, Nấu cùng, Nhật ký, Bộ sưu tập công khai
             SliverToBoxAdapter(
-              child: SizedBox(
+              child: SmartCookHorizontalStrip.children(
                 height: 40,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 22),
-                  children: [
-                    _HubShortcutChip(
-                      icon: 'flame',
-                      label: 'Thử thách',
-                      onTap: () => Navigator.push(
-                        context,
-                        smartCookPageRoute(context, ChallengesAndBadgesScreen(state: widget.state)),
-                      ),
+                padding: const EdgeInsets.symmetric(horizontal: 22),
+                spacing: 8,
+                children: [
+                  _HubShortcutChip(
+                    icon: 'flame',
+                    label: 'Thử thách',
+                    onTap: () => Navigator.push(
+                      context,
+                      smartCookPageRoute(context, ChallengesAndBadgesScreen(state: widget.state)),
                     ),
-                    const SizedBox(width: 8),
-                    _HubShortcutChip(
-                      icon: 'cooking-pot',
-                      label: 'Nấu cùng nhau',
-                      onTap: () => Navigator.push(
-                        context,
-                        smartCookPageRoute(context, CookTogetherScreen(state: widget.state)),
-                      ),
+                  ),
+                  _HubShortcutChip(
+                    icon: 'cooking-pot',
+                    label: 'Nấu cùng nhau',
+                    onTap: () => Navigator.push(
+                      context,
+                      smartCookPageRoute(context, CookTogetherScreen(state: widget.state)),
                     ),
-                    const SizedBox(width: 8),
-                    _HubShortcutChip(
-                      icon: 'recipe',
-                      label: 'Nhật ký bếp',
-                      onTap: () => Navigator.push(
-                        context,
-                        smartCookPageRoute(context, KitchenDiaryScreen(state: widget.state)),
-                      ),
+                  ),
+                  _HubShortcutChip(
+                    icon: 'recipe',
+                    label: 'Nhật ký bếp',
+                    onTap: () => Navigator.push(
+                      context,
+                      smartCookPageRoute(context, KitchenDiaryScreen(state: widget.state)),
                     ),
-                    const SizedBox(width: 8),
-                    _HubShortcutChip(
-                      icon: 'globe',
-                      label: 'Bộ sưu tập',
-                      onTap: () => Navigator.push(
-                        context,
-                        smartCookPageRoute(context, PublicCollectionsScreen(state: widget.state)),
-                      ),
+                  ),
+                  _HubShortcutChip(
+                    icon: 'globe',
+                    label: 'Bộ sưu tập',
+                    onTap: () => Navigator.push(
+                      context,
+                      smartCookPageRoute(context, PublicCollectionsScreen(state: widget.state)),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
             const SliverToBoxAdapter(child: SizedBox(height: 12)),
@@ -504,12 +693,12 @@ class _CommunityScreenState extends State<CommunityScreen> {
                       InkWell(
                         onTap: () => _createPost(openPickerOnStart: true),
                         borderRadius: BorderRadius.circular(12),
-                        child: const Padding(
-                          padding: EdgeInsets.all(6),
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
                           child: SmartCookSvgIcon(
                             'image',
                             size: 24,
-                            color: _FbPalette.photoGreen,
+                            color: context.scColors.success,
                           ),
                         ),
                       ),
@@ -551,80 +740,117 @@ class _CommunityScreenState extends State<CommunityScreen> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    SizedBox(
-                      height: 36,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
-                          _FeedFilterChip(
-                            label: 'Tất cả',
-                            selected: !_hasActiveQueryOrFilter,
-                            onTap: () {
-                              _postTypeFilter = 'all';
-                              _sort = 'latest';
-                              _followingOnly = false;
-                              _searchCtrl.clear();
-                              _applyFilter();
-                            },
-                          ),
-                          _FeedFilterChip(
-                            label: 'Thịnh hành',
-                            selected: _sort == 'trending',
-                            onTap: () {
-                              _sort = _sort == 'trending' ? 'latest' : 'trending';
-                              _applyFilter();
-                            },
-                          ),
-                          _FeedFilterChip(
-                            label: 'Đang theo dõi',
-                            selected: _followingOnly,
-                            onTap: () {
-                              _followingOnly = !_followingOnly;
-                              _applyFilter();
-                            },
-                          ),
-                          _FeedFilterChip(
-                            label: 'Hỏi đáp & Giải cứu',
-                            selected: _postTypeFilter == 'question',
-                            onTap: () {
-                              _postTypeFilter = _postTypeFilter == 'question' ? 'all' : 'question';
-                              _applyFilter();
-                            },
-                          ),
-                          _FeedFilterChip(
-                            label: 'Công thức',
-                            selected: _postTypeFilter == 'recipe',
-                            onTap: () {
-                              _postTypeFilter = _postTypeFilter == 'recipe' ? 'all' : 'recipe';
-                              _applyFilter();
-                            },
-                          ),
-                          _FeedFilterChip(
-                            label: 'Thực đơn',
-                            selected: _postTypeFilter == 'menu',
-                            onTap: () {
-                              _postTypeFilter = _postTypeFilter == 'menu' ? 'all' : 'menu';
-                              _applyFilter();
-                            },
-                          ),
-                          _FeedFilterChip(
-                            label: 'Video',
-                            selected: _postTypeFilter == 'video',
-                            onTap: () {
-                              _postTypeFilter = _postTypeFilter == 'video' ? 'all' : 'video';
-                              _applyFilter();
-                            },
-                          ),
-                        ],
-                      ),
+                    SmartCookHorizontalStrip.children(
+                      key: const ValueKey('community-feed-filters'),
+                      height: 40,
+                      spacing: 8,
+                      selectedIndex: !_hasActiveQueryOrFilter
+                          ? 0
+                          : _sort == 'trending'
+                              ? 1
+                              : _followingOnly
+                                  ? 2
+                                  : switch (_postTypeFilter) {
+                                      'question' => 3,
+                                      'recipe' => 4,
+                                      'menu' => 5,
+                                      'video' => 6,
+                                      _ => 0,
+                                    },
+                      children: [
+                        _FeedFilterChip(
+                          label: 'Tất cả',
+                          selected: !_hasActiveQueryOrFilter,
+                          onTap: () {
+                            _postTypeFilter = 'all';
+                            _sort = 'latest';
+                            _followingOnly = false;
+                            _searchCtrl.clear();
+                            _applyFilter();
+                          },
+                        ),
+                        _FeedFilterChip(
+                          label: 'Thịnh hành',
+                          selected: _sort == 'trending',
+                          onTap: () {
+                            _sort = _sort == 'trending' ? 'latest' : 'trending';
+                            _applyFilter();
+                          },
+                        ),
+                        _FeedFilterChip(
+                          label: 'Đang theo dõi',
+                          selected: _followingOnly,
+                          onTap: () {
+                            _followingOnly = !_followingOnly;
+                            _applyFilter();
+                          },
+                        ),
+                        _FeedFilterChip(
+                          label: 'Hỏi đáp & Giải cứu',
+                          selected: _postTypeFilter == 'question',
+                          onTap: () {
+                            _postTypeFilter = _postTypeFilter == 'question' ? 'all' : 'question';
+                            _applyFilter();
+                          },
+                        ),
+                        _FeedFilterChip(
+                          label: 'Công thức',
+                          selected: _postTypeFilter == 'recipe',
+                          onTap: () {
+                            _postTypeFilter = _postTypeFilter == 'recipe' ? 'all' : 'recipe';
+                            _applyFilter();
+                          },
+                        ),
+                        _FeedFilterChip(
+                          label: 'Thực đơn',
+                          selected: _postTypeFilter == 'menu',
+                          onTap: () {
+                            _postTypeFilter = _postTypeFilter == 'menu' ? 'all' : 'menu';
+                            _applyFilter();
+                          },
+                        ),
+                        _FeedFilterChip(
+                          label: 'Video',
+                          selected: _postTypeFilter == 'video',
+                          onTap: () {
+                            _postTypeFilter = _postTypeFilter == 'video' ? 'all' : 'video';
+                            _applyFilter();
+                          },
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
             ),
-            const SliverPadding(
-              padding: EdgeInsets.fromLTRB(22, 12, 22, 10),
-              sliver: SliverToBoxAdapter(child: SectionTitle('Bảng tin gần đây')),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(22, 12, 22, 10),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(child: SectionTitle('Bảng tin gần đây')),
+                        if (_refreshStatus == FeedRefreshStatus.idle)
+                          Text(
+                            'Kéo xuống để làm mới',
+                            style: t.caption.copyWith(fontSize: 11, color: c.textSecondary),
+                          ),
+                      ],
+                    ),
+                    if (_refreshStatus != FeedRefreshStatus.idle &&
+                        _refreshStatusMessage != null) ...[
+                      const SizedBox(height: 8),
+                      _FeedRefreshStatusBanner(
+                        status: _refreshStatus,
+                        message: _refreshStatusMessage!,
+                        onRetry: _handlePullToRefresh,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
             if ((widget.state.feedLoading || _filterLoading) && feedPosts.isEmpty)
               const SliverFillRemaining(
@@ -661,9 +887,23 @@ class _CommunityScreenState extends State<CommunityScreen> {
                   separatorBuilder: (_, __) => const SizedBox(height: 14),
                   itemBuilder: (context, i) {
                     final post = feedPosts[i];
+                    final linkedRecipe = widget.state.findLinkedRecipe(post);
                     return _PostCard(
                       key: ValueKey('community-post-${post.id}'),
                       post: post,
+                      linkedRecipe: linkedRecipe,
+                      onOpenRecipe: linkedRecipe == null
+                          ? null
+                          : () => Navigator.push(
+                                context,
+                                smartCookPageRoute(
+                                  context,
+                                  RecipeDetailScreen(
+                                    state: widget.state,
+                                    recipe: linkedRecipe,
+                                  ),
+                                ),
+                              ),
                       onAuthorTap: () => _openAuthorProfile(post),
                       onImageTap: (idx) => _openImageViewer(
                         post.imageUrls,
@@ -671,8 +911,30 @@ class _CommunityScreenState extends State<CommunityScreen> {
                         title: post.dishName ?? post.author,
                       ),
                       onReact: (reaction) async {
-                        await widget.state.reactToPost(post, reaction: reaction);
-                        if (mounted) setState(() {});
+                        final messenger = ScaffoldMessenger.maybeOf(context);
+                        final ok = await widget.state.reactToPost(
+                          post,
+                          reaction: reaction,
+                          requireAuth: true,
+                        );
+                        if (!mounted) return;
+                        if (!ok && widget.state.errorMessage != null) {
+                          messenger?.showSnackBar(
+                            SnackBar(content: Text(widget.state.errorMessage!)),
+                          );
+                        }
+                        setState(() {});
+                      },
+                      onDoubleTapHeart: () async {
+                        final messenger = ScaffoldMessenger.maybeOf(context);
+                        final ok = await widget.state.lovePostFromDoubleTap(post);
+                        if (!mounted) return;
+                        if (!ok && widget.state.errorMessage != null) {
+                          messenger?.showSnackBar(
+                            SnackBar(content: Text(widget.state.errorMessage!)),
+                          );
+                        }
+                        setState(() {});
                       },
                       onComment: () => _showCommentsBottomSheet(post),
                       onBookmark: () {
@@ -713,13 +975,27 @@ class _CommunityScreenState extends State<CommunityScreen> {
                 ),
               ),
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(22, 0, 22, 28),
+                padding: const EdgeInsets.fromLTRB(22, 0, 22, 96),
                 sliver: SliverToBoxAdapter(
                   child: _FeedFooter(
-                    loadingMore: widget.state.feedLoadingMore,
-                    hasMore: widget.state.feedHasMore,
-                    error: widget.state.feedError,
-                    onRetry: () => widget.state.loadMoreFeed(),
+                    loadingMore: _hasActiveQueryOrFilter
+                        ? _filterLoadingMore
+                        : widget.state.feedLoadingMore,
+                    hasMore: _hasActiveQueryOrFilter
+                        ? _filterHasMore
+                        : widget.state.feedHasMore,
+                    error: _hasActiveQueryOrFilter
+                        ? _filterError
+                        : widget.state.feedError,
+                    onRetry: () {
+                      if (_hasActiveQueryOrFilter) {
+                        _filterError = null;
+                        _loadMoreFiltered();
+                      } else {
+                        widget.state.feedError = null;
+                        widget.state.loadMoreFeed();
+                      }
+                    },
                     onDiscoverTap: () => Navigator.push(
                       context,
                       smartCookPageRoute(context, UserDiscoveryScreen(state: widget.state)),
@@ -765,6 +1041,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
   final ImagePicker _picker = ImagePicker();
 
   final List<XFile> _selectedImages = [];
+  XFile? _selectedVideo;
   String? _selectedDish;
   String _postType = 'post';
   bool _showVideoField = false;
@@ -901,77 +1178,49 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
       ('Chỉ mình tôi', 'Chỉ bạn mới có thể xem bài viết này.', 'lock'),
     ];
 
-    final chosen = await showModalBottomSheet<String>(
+    final chosen = await SmartCookBottomSheet.show<String>(
       context: context,
-      backgroundColor: _FbPalette.bg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: _FbPalette.divider,
-                  borderRadius: BorderRadius.circular(2),
+      wrapWithGlassFrame: true,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      builder: (ctx) {
+        final c = ctx.scColors;
+        final t = ctx.scText;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _shareAsStory ? 'Ai có thể xem Tin này?' : 'Ai có thể xem bài viết này?',
+              style: t.h3.copyWith(fontSize: 17),
+            ),
+            const SizedBox(height: 10),
+            ...options.map((opt) {
+              final selected = _privacy == opt.$1;
+              return ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                leading: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: selected ? c.primarySoft : c.surfaceSecondary,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Center(
+                    child: SmartCookSvgIcon(
+                      opt.$3,
+                      size: 20,
+                      color: selected ? c.primary : c.textPrimary,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                _shareAsStory ? 'Ai có thể xem Tin này?' : 'Ai có thể xem bài viết này?',
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                  color: _FbPalette.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 10),
-              ...options.map((opt) {
-                final selected = _privacy == opt.$1;
-                return ListTile(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  leading: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: selected ? _FbPalette.primaryBlueSoft : _FbPalette.surfaceSubtle,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Center(
-                      child: SmartCookSvgIcon(
-                        opt.$3,
-                        size: 20,
-                        color: selected ? _FbPalette.primaryBlue : _FbPalette.textPrimary,
-                      ),
-                    ),
-                  ),
-                  title: Text(
-                    opt.$1,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: _FbPalette.textPrimary,
-                    ),
-                  ),
-                  subtitle: Text(
-                    opt.$2,
-                    style: const TextStyle(fontSize: 12.5, color: _FbPalette.textSecondary),
-                  ),
-                  trailing: selected
-                      ? const SmartCookSvgIcon('check', size: 18, color: _FbPalette.primaryBlue)
-                      : null,
-                  onTap: () => Navigator.pop(ctx, opt.$1),
-                );
-              }),
-            ],
-          ),
-        ),
-      ),
+                title: Text(opt.$1, style: t.label.copyWith(fontSize: 15)),
+                subtitle: Text(opt.$2, style: t.caption),
+                trailing: selected ? SmartCookSvgIcon('check', size: 18, color: c.primary) : null,
+                onTap: () => Navigator.pop(ctx, opt.$1),
+              );
+            }),
+          ],
+        );
+      },
     );
 
     if (chosen != null && mounted) {
@@ -993,151 +1242,159 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
       'Món ăn tự sáng tạo',
     }.toList();
 
-    final result = await showModalBottomSheet<String?>(
+    final result = await SmartCookBottomSheet.show<String?>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: _FbPalette.bg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-        child: SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+      wrapWithGlassFrame: true,
+      maxHeightFactor: 0.78,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+      builder: (ctx) {
+        final c = ctx.scColors;
+        final t = ctx.scText;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text('Gắn tên món ăn', style: t.h3.copyWith(fontSize: 17)),
+                const Spacer(),
+                if (_selectedDish != null)
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, ''),
+                    child: Text(
+                      'Bỏ gắn',
+                      style: TextStyle(color: c.error, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+              ],
             ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: _FbPalette.divider,
-                      borderRadius: BorderRadius.circular(2),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _customDishController,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: t.bodyMedium,
+                    decoration: const InputDecoration(
+                      hintText: 'Nhập hoặc chỉnh sửa tên món ăn...',
+                      contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Text(
-                      'Gắn tên món ăn',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: _FbPalette.textPrimary,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (_selectedDish != null)
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx, ''),
-                        child: const Text(
-                          'Bỏ gắn',
-                          style: TextStyle(color: _FbPalette.errorRed, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _customDishController,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        textCapitalization: TextCapitalization.sentences,
-                        style: const TextStyle(fontSize: 15, color: _FbPalette.textPrimary),
-                        decoration: InputDecoration(
-                          hintText: 'Nhập hoặc chỉnh sửa tên món ăn...',
-                          hintStyle: const TextStyle(color: _FbPalette.textSecondary, fontSize: 14.5),
-                          filled: true,
-                          fillColor: _FbPalette.surfaceSubtle,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _FbPalette.primaryBlue,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: () {
-                        Navigator.pop(ctx, _customDishController.text.trim());
-                      },
-                      child: const Text('Xong', style: TextStyle(fontWeight: FontWeight.w600)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Gợi ý từ SmartCook',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: _FbPalette.textSecondary,
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: c.primary,
+                    foregroundColor: c.buttonPrimaryFg,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: suggestions.map((name) {
-                        final active = _selectedDish == name;
-                        return InkWell(
-                          onTap: () => Navigator.pop(ctx, name),
-                          borderRadius: BorderRadius.circular(18),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                            decoration: BoxDecoration(
-                              color: active ? _FbPalette.primaryBlueSoft : _FbPalette.surfaceSubtle,
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: active ? _FbPalette.primaryBlue : Colors.transparent,
-                              ),
-                            ),
-                            child: Text(
-                              name,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: active ? _FbPalette.primaryBlue : _FbPalette.textPrimary,
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ),
+                  onPressed: () => Navigator.pop(ctx, _customDishController.text.trim()),
+                  child: const Text('Xong', style: TextStyle(fontWeight: FontWeight.w600)),
                 ),
               ],
             ),
-          ),
-        ),
-      ),
-    ),
+            const SizedBox(height: 12),
+            Text('Gợi ý từ SmartCook', style: t.caption.copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: suggestions.map((name) {
+                    final active = _selectedDish == name;
+                    return SmartCookGlassChip(
+                      label: name,
+                      selected: active,
+                      onTap: () => Navigator.pop(ctx, name),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
 
     if (result != null && mounted) {
       setState(() {
         _selectedDish = result.trim().isEmpty ? null : result.trim();
+      });
+    }
+  }
+
+  Future<void> _draftPostWithAi() async {
+    final desc = _contentController.text.trim();
+    final dish = _selectedDish?.trim() ?? '';
+    if (widget.state.api.isConfigured && widget.state.isLoggedIn) {
+      try {
+        final res = await widget.state.api.draftCommunityPostAi(
+          description: desc.isEmpty ? 'Chia sẻ món ăn ngon tự nấu tại nhà' : desc,
+          dishName: dish.isEmpty ? null : dish,
+          privacy: _privacy == 'Chỉ mình tôi' ? 'private' : 'public',
+        );
+        final preview = res['actionPreview'] as Map<String, dynamic>?;
+        final payload = preview?['payload'] is Map
+            ? Map<String, dynamic>.from(preview!['payload'] as Map)
+            : null;
+        if (!mounted) return;
+        await SmartCookDialog.show<void>(
+          context: context,
+          icon: 'ai',
+          title: 'Bản nháp bài viết AI',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FormattedAiMessage(text: (res['richReply'] ?? res['reply'] ?? '').toString()),
+              if (preview != null)
+                AiActionPreviewCard(
+                  state: widget.state,
+                  actionPreview: preview,
+                  onActionUpdated: (updated) {
+                    if (updated['status'] == 'CONFIRMED' && mounted) {
+                      Navigator.pop(context);
+                      Navigator.pop(context, 'post');
+                    }
+                  },
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                if (payload != null) {
+                  _contentController.text =
+                      '${payload['title'] ?? ''}\n\n${payload['content'] ?? ''}\n\n${payload['hashtags'] ?? ''}'.trim();
+                }
+                Navigator.pop(context);
+              },
+              child: const Text('Chép vào khung soạn'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Đóng'),
+            ),
+          ],
+        );
+        return;
+      } catch (_) {}
+    }
+
+    final dishLabel = dish.isEmpty ? 'cơm nhà SmartCook' : dish;
+    final spoken = await smartCookVoiceService.listenVietnamese();
+    final draft = (spoken != null && spoken.isNotEmpty)
+        ? spoken
+        : 'Hôm nay mình vào bếp chuẩn bị món $dishLabel. Vị hài hòa, dễ làm mà cực đưa cơm!\n\nMọi người cùng thử và chia sẻ bí quyết thêm nhé.\n#SmartCook #ComNhaViet';
+    if (mounted) {
+      setState(() {
+        _contentController.text = draft;
       });
     }
   }
@@ -1180,7 +1437,15 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
           Navigator.pop(context, 'story');
         }
       } else {
-        final rawVideo = _videoUrlController.text.trim();
+        String rawVideo = _videoUrlController.text.trim();
+        if (_selectedVideo != null && widget.state.api.isConfigured) {
+          final uploadedVideos = await widget.state.api.uploadCommunityImages([_selectedVideo!]);
+          if (uploadedVideos.isNotEmpty) {
+            rawVideo = uploadedVideos.first;
+          }
+        } else if (_selectedVideo != null && rawVideo == _selectedVideo!.name) {
+          rawVideo = _selectedVideo!.path;
+        }
         if (_postType != 'post' || rawVideo.isNotEmpty) {
           final created = await EngagementApi(widget.state.api).createTypedPost(
             text: finalContent,
@@ -1232,19 +1497,10 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final privacyIcon = _privacy == 'Chỉ mình tôi' ? 'lock' : 'globe';
 
-    return AnimatedPadding(
-      duration: context.scMotion.ms(120),
-      padding: EdgeInsets.only(bottom: bottomInset),
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: screenHeight * 0.92,
-          minHeight: screenHeight * 0.56,
-        ),
-        decoration: const BoxDecoration(
-          color: _FbPalette.bg,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-        ),
-        child: SafeArea(
+    final p = _PostPalette.of(context);
+    final glassActive = context.scGlass.enabled;
+
+    final sheetContent = SafeArea(
           top: false,
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1256,7 +1512,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                   width: 36,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: _FbPalette.divider,
+                    color: p.divider,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
@@ -1268,13 +1524,13 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
-                      const Center(
+                      Center(
                         child: Text(
                           'Tạo bài viết',
                           style: TextStyle(
                             fontSize: 19,
                             fontWeight: FontWeight.w700,
-                            color: _FbPalette.textPrimary,
+                            color: p.textPrimary,
                           ),
                         ),
                       ),
@@ -1286,15 +1542,15 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                           child: Container(
                             width: 34,
                             height: 34,
-                            decoration: const BoxDecoration(
-                              color: _FbPalette.pillBg,
+                            decoration: BoxDecoration(
+                              color: p.pillBg,
                               shape: BoxShape.circle,
                             ),
-                            child: const Center(
+                            child: Center(
                               child: SmartCookSvgIcon(
                                 'close',
                                 size: 18,
-                                color: _FbPalette.textPrimary,
+                                color: p.textPrimary,
                               ),
                             ),
                           ),
@@ -1304,7 +1560,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                   ),
                 ),
               ),
-              const Divider(height: 1, thickness: 1, color: _FbPalette.divider),
+              Divider(height: 1, thickness: 1, color: p.divider),
 
               // Phần nội dung có thể cuộn
               Expanded(
@@ -1332,10 +1588,10 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                   widget.state.displayName,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 15.5,
                                     fontWeight: FontWeight.w600,
-                                    color: _FbPalette.textPrimary,
+                                    color: p.textPrimary,
                                   ),
                                 ),
                                 const SizedBox(height: 4),
@@ -1353,7 +1609,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                           vertical: 4,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: _FbPalette.pillBg,
+                                          color: p.pillBg,
                                           borderRadius: BorderRadius.circular(6),
                                         ),
                                         child: Row(
@@ -1362,22 +1618,22 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                             SmartCookSvgIcon(
                                               privacyIcon,
                                               size: 13,
-                                              color: _FbPalette.textPrimary,
+                                              color: p.textPrimary,
                                             ),
                                             const SizedBox(width: 5),
                                             Text(
                                               _privacy,
-                                              style: const TextStyle(
+                                              style: TextStyle(
                                                 fontSize: 12.5,
                                                 fontWeight: FontWeight.w600,
-                                                color: _FbPalette.textPrimary,
+                                                color: p.textPrimary,
                                               ),
                                             ),
                                             const SizedBox(width: 3),
-                                            const SmartCookSvgIcon(
+                                            SmartCookSvgIcon(
                                               'chevron-down',
                                               size: 13,
-                                              color: _FbPalette.textPrimary,
+                                              color: p.textPrimary,
                                             ),
                                           ],
                                         ),
@@ -1393,16 +1649,16 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                             vertical: 4,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: _FbPalette.primaryBlueSoft,
+                                            color: p.primarySoft,
                                             borderRadius: BorderRadius.circular(6),
                                           ),
                                           child: Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              const SmartCookSvgIcon(
+                                              SmartCookSvgIcon(
                                                 'chef-hat',
                                                 size: 13,
-                                                color: _FbPalette.primaryBlue,
+                                                color: p.primaryAccent,
                                               ),
                                               const SizedBox(width: 4),
                                               ConstrainedBox(
@@ -1411,18 +1667,18 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                                   _selectedDish!,
                                                   maxLines: 1,
                                                   overflow: TextOverflow.ellipsis,
-                                                  style: const TextStyle(
+                                                  style: TextStyle(
                                                     fontSize: 12.5,
                                                     fontWeight: FontWeight.w600,
-                                                    color: _FbPalette.primaryBlue,
+                                                    color: p.primaryAccent,
                                                   ),
                                                 ),
                                               ),
                                               const SizedBox(width: 4),
-                                              const SmartCookSvgIcon(
+                                              SmartCookSvgIcon(
                                                 'edit',
                                                 size: 12,
-                                                color: _FbPalette.primaryBlue,
+                                                color: p.primaryAccent,
                                               ),
                                             ],
                                           ),
@@ -1441,7 +1697,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                       Container(
                         padding: const EdgeInsets.all(4),
                         decoration: BoxDecoration(
-                          color: _FbPalette.surfaceSubtle,
+                          color: p.surfaceSubtle,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Row(
@@ -1452,7 +1708,9 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
                                   decoration: BoxDecoration(
-                                    color: !_shareAsStory ? _FbPalette.bg : Colors.transparent,
+                                    color: !_shareAsStory
+                                        ? (glassActive ? p.bg.withValues(alpha: 0.72) : p.bg)
+                                        : Colors.transparent,
                                     borderRadius: BorderRadius.circular(9),
                                   ),
                                   child: Text(
@@ -1461,7 +1719,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: !_shareAsStory ? FontWeight.w700 : FontWeight.w500,
-                                      color: !_shareAsStory ? _FbPalette.primaryBlue : _FbPalette.textSecondary,
+                                      color: !_shareAsStory ? p.primaryAccent : p.textSecondary,
                                     ),
                                   ),
                                 ),
@@ -1473,7 +1731,9 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
                                   decoration: BoxDecoration(
-                                    color: _shareAsStory ? _FbPalette.bg : Colors.transparent,
+                                    color: _shareAsStory
+                                        ? (glassActive ? p.bg.withValues(alpha: 0.72) : p.bg)
+                                        : Colors.transparent,
                                     borderRadius: BorderRadius.circular(9),
                                   ),
                                   child: Text(
@@ -1482,7 +1742,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: _shareAsStory ? FontWeight.w700 : FontWeight.w500,
-                                      color: _shareAsStory ? _FbPalette.primaryBlue : _FbPalette.textSecondary,
+                                      color: _shareAsStory ? p.primaryAccent : p.textSecondary,
                                     ),
                                   ),
                                 ),
@@ -1493,33 +1753,29 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                       ),
                       if (!_shareAsStory) ...[
                         const SizedBox(height: 10),
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: _postTypeOptions.map((opt) {
-                              final active = _postType == opt.$1;
-                              return Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: ChoiceChip(
-                                  label: Text(opt.$2),
-                                  selected: active,
-                                  onSelected: _submitting
-                                      ? null
-                                      : (_) => setState(() {
-                                            _postType = opt.$1;
-                                            if (opt.$1 == 'video') _showVideoField = true;
-                                          }),
-                                  selectedColor: _FbPalette.primaryBlueSoft,
-                                  backgroundColor: _FbPalette.surfaceSubtle,
-                                  labelStyle: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: active ? _FbPalette.primaryBlue : _FbPalette.textPrimary,
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
+                        SmartCookHorizontalStrip.children(
+                          spacing: 6,
+                          selectedIndex: _postTypeOptions.indexWhere((o) => o.$1 == _postType),
+                          children: _postTypeOptions.map((opt) {
+                            final active = _postType == opt.$1;
+                            return ChoiceChip(
+                              label: Text(opt.$2),
+                              selected: active,
+                              onSelected: _submitting
+                                  ? null
+                                  : (_) => setState(() {
+                                        _postType = opt.$1;
+                                        if (opt.$1 == 'video') _showVideoField = true;
+                                      }),
+                              selectedColor: p.primarySoft,
+                              backgroundColor: p.surfaceSubtle,
+                              labelStyle: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: active ? p.primaryAccent : p.textPrimary,
+                              ),
+                            );
+                          }).toList(),
                         ),
                       ],
                       if (!_shareAsStory && (_showVideoField || _postType == 'video')) ...[
@@ -1527,18 +1783,18 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           decoration: BoxDecoration(
-                            color: _FbPalette.surfaceSubtle,
+                            color: p.surfaceSubtle,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Row(
                             children: [
-                              const SmartCookSvgIcon('play', size: 16, color: _FbPalette.primaryBlue),
+                              SmartCookSvgIcon('play', size: 16, color: p.primaryAccent),
                               const SizedBox(width: 8),
                               Expanded(
                                 child: TextField(
                                   controller: _videoUrlController,
                                   autocorrect: false,
-                                  style: const TextStyle(fontSize: 13.5, color: _FbPalette.textPrimary),
+                                  style: TextStyle(fontSize: 13.5, color: p.textPrimary),
                                   decoration: const InputDecoration(
                                     hintText: 'Dán liên kết video hoặc chọn video nấu ăn...',
                                     border: InputBorder.none,
@@ -1555,6 +1811,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                         final v = await _picker.pickVideo(source: ImageSource.gallery);
                                         if (v != null && mounted) {
                                           setState(() {
+                                            _selectedVideo = v;
                                             _videoUrlController.text = v.name;
                                             _postType = 'video';
                                           });
@@ -1570,11 +1827,11 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                         const SizedBox(height: 10),
                         Row(
                           children: [
-                            const Text(
+                            Text(
                               'Màu nền Tin:',
                               style: TextStyle(
                                 fontSize: 12.5,
-                                color: _FbPalette.textSecondary,
+                                color: p.textSecondary,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -1591,7 +1848,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                     color: opt.$2,
                                     shape: BoxShape.circle,
                                     border: Border.all(
-                                      color: active ? _FbPalette.primaryBlue : Colors.white,
+                                      color: active ? p.primaryAccent : Colors.white,
                                       width: active ? 2.5 : 1,
                                     ),
                                   ),
@@ -1603,7 +1860,7 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                       ],
                       const SizedBox(height: 14),
 
-                      // Ô nhập nội dung kiểu Facebook (trực tiếp trên nền trắng, không khung viền)
+                      // Ô nhập nội dung kiểu mạng xã hội (nền sạch đồng bộ Theme)
                       TextField(
                         controller: _contentController,
                         focusNode: _contentFocus,
@@ -1613,17 +1870,17 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                         keyboardType: TextInputType.multiline,
                         enableSuggestions: false,
                         textCapitalization: TextCapitalization.sentences,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 17,
                           height: 1.4,
-                          color: _FbPalette.textPrimary,
+                          color: p.textPrimary,
                           fontWeight: FontWeight.w400,
                         ),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           hintText: 'Bạn đang nghĩ gì về món ăn hôm nay?',
                           hintStyle: TextStyle(
                             fontSize: 17,
-                            color: _FbPalette.textSecondary,
+                            color: p.textSecondary,
                             fontWeight: FontWeight.w400,
                           ),
                           border: InputBorder.none,
@@ -1635,16 +1892,16 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                         ),
                       ),
 
-                      // Phần bí quyết nấu ăn tinh gọn (hòa vào giao diện)
+                      // Phần bí quyết nấu ăn tinh gọn
                       if (_showTipField) ...[
                         const SizedBox(height: 12),
                         Container(
                           padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
                           decoration: BoxDecoration(
-                            color: _FbPalette.surfaceSubtle,
+                            color: p.surfaceSubtle,
                             borderRadius: BorderRadius.circular(10),
-                            border: const Border(
-                              left: BorderSide(color: _FbPalette.primaryBlue, width: 3),
+                            border: Border(
+                              left: BorderSide(color: p.primaryAccent, width: 3),
                             ),
                           ),
                           child: Row(
@@ -1658,22 +1915,22 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                   maxLines: 3,
                                   enableSuggestions: false,
                                   textCapitalization: TextCapitalization.sentences,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 14.5,
-                                    color: _FbPalette.textPrimary,
+                                    color: p.textPrimary,
                                   ),
-                                  decoration: const InputDecoration(
+                                  decoration: InputDecoration(
                                     hintText: 'Bí quyết nấu ăn hoặc mẹo nêm nếm...',
                                     hintStyle: TextStyle(
                                       fontSize: 14,
-                                      color: _FbPalette.textSecondary,
+                                      color: p.textSecondary,
                                     ),
                                     border: InputBorder.none,
                                     enabledBorder: InputBorder.none,
                                     focusedBorder: InputBorder.none,
                                     filled: false,
                                     isDense: true,
-                                    contentPadding: EdgeInsets.symmetric(vertical: 4),
+                                    contentPadding: const EdgeInsets.symmetric(vertical: 4),
                                   ),
                                 ),
                               ),
@@ -1682,12 +1939,12 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                                   _tipController.clear();
                                   setState(() => _showTipField = false);
                                 },
-                                child: const Padding(
-                                  padding: EdgeInsets.all(4),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
                                   child: SmartCookSvgIcon(
                                     'close',
                                     size: 16,
-                                    color: _FbPalette.textSecondary,
+                                    color: p.textSecondary,
                                   ),
                                 ),
                               ),
@@ -1715,9 +1972,9 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
               // Thanh công cụ & Nút Đăng bài (luôn nổi phía trên bàn phím)
               Container(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-                decoration: const BoxDecoration(
-                  color: _FbPalette.bg,
-                  border: Border(top: BorderSide(color: _FbPalette.surfaceSubtle, width: 1)),
+                decoration: BoxDecoration(
+                  color: glassActive ? Colors.transparent : p.bg,
+                  border: Border(top: BorderSide(color: p.divider.withValues(alpha: 0.65), width: 1)),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1728,14 +1985,14 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                         margin: const EdgeInsets.only(bottom: 10),
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: _FbPalette.errorRed.withValues(alpha: 0.08),
+                          color: p.errorRed.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
                           _errorMessage!,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 13,
-                            color: _FbPalette.errorRed,
+                            color: p.errorRed,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -1746,57 +2003,64 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       decoration: BoxDecoration(
-                        color: _FbPalette.bg,
+                        color: glassActive ? p.surfaceSubtle : p.bg,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: _FbPalette.divider, width: 1),
+                        border: Border.all(color: p.divider, width: 1),
                       ),
                       child: Row(
                         children: [
-                          const Expanded(
+                          Expanded(
                             child: Text(
                               'Thêm vào bài viết',
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w600,
-                                color: _FbPalette.textPrimary,
+                                color: p.textPrimary,
                               ),
                             ),
                           ),
                           _ToolbarActionButton(
                             icon: 'image',
-                            color: _FbPalette.photoGreen,
+                            color: p.photoGreen,
                             tooltip: 'Ảnh từ thư viện (chất lượng gốc)',
                             onTap: _submitting ? null : _pickFromGallery,
                           ),
                           const SizedBox(width: 4),
                           _ToolbarActionButton(
                             icon: 'camera',
-                            color: _FbPalette.primaryBlue,
+                            color: p.primaryAccent,
                             tooltip: 'Chụp ảnh món ăn',
                             onTap: _submitting ? null : _pickFromCamera,
                           ),
                           const SizedBox(width: 4),
                           _ToolbarActionButton(
                             icon: 'chef-hat',
-                            color: _FbPalette.dishAmber,
+                            color: p.dishAmber,
                             tooltip: 'Gắn tên món ăn',
                             onTap: _submitting ? null : _selectOrEditDish,
                           ),
                           const SizedBox(width: 4),
                           _ToolbarActionButton(
                             icon: 'lightbulb',
-                            color: _FbPalette.tipCoral,
+                            color: p.tipCoral,
                             tooltip: 'Thêm bí quyết nấu ăn',
                             onTap: _submitting
                                 ? null
                                 : () => setState(() => _showTipField = !_showTipField),
+                          ),
+                          const SizedBox(width: 4),
+                          _ToolbarActionButton(
+                            icon: 'spark',
+                            color: p.primaryAccent,
+                            tooltip: 'AI gợi ý viết bài chia sẻ',
+                            onTap: _submitting ? null : _draftPostWithAi,
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(height: 10),
 
-                    // Nút Đăng bài chuẩn Facebook (chỉ rebuild nút khi gõ, giữ nguyên IME composing)
+                    // Nút Đăng bài (chỉ rebuild nút khi gõ, giữ nguyên IME composing)
                     ListenableBuilder(
                       listenable: Listenable.merge([_contentController, _tipController]),
                       builder: (_, __) => SizedBox(
@@ -1805,25 +2069,25 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
                         child: ElevatedButton(
                           onPressed: _canSubmit ? _submit : null,
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: _FbPalette.primaryBlue,
-                            disabledBackgroundColor: _FbPalette.pillBg,
-                            foregroundColor: Colors.white,
-                            disabledForegroundColor: _FbPalette.disabledText,
+                            backgroundColor: p.primaryAccent,
+                            disabledBackgroundColor: p.pillBg,
+                            foregroundColor: p.primaryFg,
+                            disabledForegroundColor: p.disabledText,
                             elevation: 0,
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: BorderRadius.circular(10),
                             ),
                           ),
                           child: _submitting
                               ? Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    const SizedBox(
+                                    SizedBox(
                                       width: 18,
                                       height: 18,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2.2,
-                                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                        valueColor: AlwaysStoppedAnimation<Color>(p.primaryFg),
                                       ),
                                     ),
                                     const SizedBox(width: 10),
@@ -1845,7 +2109,29 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
               ),
             ],
           ),
+        );
+
+    return AnimatedPadding(
+      duration: context.scMotion.ms(120),
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: screenHeight * 0.92,
+          minHeight: screenHeight * 0.56,
         ),
+        child: glassActive
+            ? LiquidGlassBox(
+                level: LiquidGlassLevel.modal,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                child: sheetContent,
+              )
+            : Container(
+                decoration: BoxDecoration(
+                  color: p.bg,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: sheetContent,
+              ),
       ),
     );
   }
@@ -1888,6 +2174,7 @@ class _FbMediaGrid extends StatelessWidget {
     this.editable = false,
     this.onRemoveImage,
     this.onAddMore,
+    this.onDoubleTapHeart,
     this.fallbackTitle = 'Thành phẩm từ căn bếp',
   });
 
@@ -1896,26 +2183,37 @@ class _FbMediaGrid extends StatelessWidget {
   final bool editable;
   final void Function(int index)? onRemoveImage;
   final VoidCallback? onAddMore;
+  final VoidCallback? onDoubleTapHeart;
   final String fallbackTitle;
 
-  Widget _buildTile(int index, {double? height}) {
+  Widget _buildTile(int index, {double? height, Widget? overlay}) {
     final path = imagePaths[index];
+    final imageWidget = Stack(
+      fit: height == null ? StackFit.expand : StackFit.loose,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: SmartCookFoodImage(
+            imagePath: path,
+            title: fallbackTitle,
+            width: double.infinity,
+            height: height ?? double.infinity,
+            borderRadius: 8,
+            fit: BoxFit.cover,
+          ),
+        ),
+        if (overlay != null) overlay,
+      ],
+    );
     return Stack(
       fit: height == null ? StackFit.expand : StackFit.loose,
       children: [
-        GestureDetector(
+        DoubleTapHeartImage(
           onTap: () => onTapImage(index),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: SmartCookFoodImage(
-              imagePath: path,
-              title: fallbackTitle,
-              width: double.infinity,
-              height: height ?? double.infinity,
-              borderRadius: 8,
-              fit: BoxFit.cover,
-            ),
-          ),
+          onDoubleTapHeart: onDoubleTapHeart ?? () {},
+          enabled: !editable && onDoubleTapHeart != null,
+          borderRadius: BorderRadius.circular(8),
+          child: imageWidget,
         ),
         if (editable && onRemoveImage != null)
           Positioned(
@@ -1953,8 +2251,11 @@ class _FbMediaGrid extends StatelessWidget {
         constraints: const BoxConstraints(maxHeight: 340, minHeight: 180),
         child: Stack(
           children: [
-            GestureDetector(
+            DoubleTapHeartImage(
               onTap: () => onTapImage(0),
+              onDoubleTapHeart: onDoubleTapHeart ?? () {},
+              enabled: !editable && onDoubleTapHeart != null,
+              borderRadius: BorderRadius.circular(10),
               child: SmartCookFoodImage(
                 imagePath: imagePaths[0],
                 title: fallbackTitle,
@@ -2040,14 +2341,10 @@ class _FbMediaGrid extends StatelessWidget {
                 Expanded(child: _buildTile(2)),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      _buildTile(3),
-                      if (extra > 0)
-                        GestureDetector(
-                          onTap: () => onTapImage(3),
-                          child: Container(
+                  child: _buildTile(
+                    3,
+                    overlay: extra > 0
+                        ? Container(
                             decoration: BoxDecoration(
                               color: Colors.black.withValues(alpha: 0.52),
                               borderRadius: BorderRadius.circular(8),
@@ -2062,9 +2359,8 @@ class _FbMediaGrid extends StatelessWidget {
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                    ],
+                          )
+                        : null,
                   ),
                 ),
               ],
@@ -2084,28 +2380,32 @@ class _FbMediaGrid extends StatelessWidget {
         InkWell(
           onTap: onAddMore,
           borderRadius: BorderRadius.circular(8),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: _FbPalette.surfaceSubtle,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SmartCookSvgIcon('plus', size: 16, color: _FbPalette.primaryBlue),
-                SizedBox(width: 6),
-                Text(
-                  'Thêm ảnh',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: _FbPalette.primaryBlue,
+          child: Builder(builder: (context) {
+            final c = context.scColors;
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: c.surfaceSecondary.withValues(alpha: context.scGlass.enabled ? 0.65 : 1.0),
+                borderRadius: BorderRadius.circular(8),
+                border: context.scGlass.enabled ? Border.all(color: c.divider.withValues(alpha: 0.6)) : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SmartCookSvgIcon('plus', size: 16, color: c.primary),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Thêm ảnh',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: c.primary,
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
+                ],
+              ),
+            );
+          }),
         ),
       ],
     );
@@ -2242,6 +2542,7 @@ class _PostCard extends StatelessWidget {
     required this.onAuthorTap,
     required this.onImageTap,
     required this.onReact,
+    this.onDoubleTapHeart,
     required this.onComment,
     required this.onBookmark,
     required this.onFollow,
@@ -2254,12 +2555,17 @@ class _PostCard extends StatelessWidget {
     this.onVote,
     required this.onCookedThis,
     required this.onCopyShare,
+    this.linkedRecipe,
+    this.onOpenRecipe,
   });
 
   final CommunityPost post;
+  final Recipe? linkedRecipe;
+  final VoidCallback? onOpenRecipe;
   final VoidCallback onAuthorTap;
   final void Function(int index) onImageTap;
   final ValueChanged<String?> onReact;
+  final VoidCallback? onDoubleTapHeart;
   final VoidCallback onComment;
   final VoidCallback onBookmark;
   final VoidCallback onFollow;
@@ -2293,102 +2599,36 @@ class _PostCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              GestureDetector(
-                onTap: onAuthorTap,
-                child: SmartCookAvatar(
-                  name: post.author,
-                  imagePath: post.authorAvatarUrl,
-                  size: 40,
-                  radius: 20,
+          PostAuthorHeader(
+            post: post,
+            onAuthorTap: onAuthorTap,
+            onFollow: onFollow,
+            onBookmark: onBookmark,
+            timeFormatter: _formatPostTime,
+            onMenuSelected: (v) {
+              if (v == 'edit') onEdit?.call();
+              if (v == 'privacy') onTogglePrivacy?.call();
+              if (v == 'delete') onDelete?.call();
+              if (v == 'hide') onHide?.call();
+              if (v == 'report') onReport?.call();
+              if (v == 'block') onBlockAuthor?.call();
+            },
+            menuItems: (_) => [
+              if (post.isOwner && onEdit != null)
+                const PopupMenuItem(value: 'edit', child: Text('Chỉnh sửa bài viết')),
+              if (post.isOwner && onTogglePrivacy != null)
+                PopupMenuItem(
+                  value: 'privacy',
+                  child: Text(post.isPrivate ? 'Chuyển sang Công khai' : 'Chuyển sang Chỉ mình tôi'),
                 ),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: GestureDetector(
-                  onTap: onAuthorTap,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        post.author,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: t.label.copyWith(fontSize: 14),
-                      ),
-                      const SizedBox(height: 2),
-                      Wrap(
-                        spacing: 5,
-                        runSpacing: 2,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(_formatPostTime(post.createdAt), style: t.caption),
-                          SmartCookSvgIcon(
-                            post.isPrivate ? 'lock' : 'globe',
-                            size: 12,
-                            color: c.textSecondary,
-                          ),
-                          Text(post.privacy, style: t.caption),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (!post.isOwner) ...[
-                InkWell(
-                  onTap: onFollow,
-                  borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                  child: ScTag(
-                    post.followingAuthor ? 'Đang theo dõi' : 'Theo dõi',
-                    color: post.followingAuthor ? c.primary : c.primarySoft,
-                    textColor: post.followingAuthor ? c.buttonPrimaryFg : c.primaryDeep,
-                  ),
-                ),
-                const SizedBox(width: 6),
-              ],
-              IconButton(
-                onPressed: onBookmark,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                padding: EdgeInsets.zero,
-                icon: SmartCookSvgIcon(
-                  'bookmark',
-                  selected: post.bookmarked,
-                  size: 19,
-                  color: c.textSecondary,
-                  selectedColor: c.primary,
-                ),
-              ),
-              PopupMenuButton<String>(
-                tooltip: 'Tùy chọn bài viết',
-                icon: SmartCookSvgIcon('more', size: 18, color: c.textSecondary),
-                onSelected: (v) {
-                  if (v == 'edit') onEdit?.call();
-                  if (v == 'privacy') onTogglePrivacy?.call();
-                  if (v == 'delete') onDelete?.call();
-                  if (v == 'hide') onHide?.call();
-                  if (v == 'report') onReport?.call();
-                  if (v == 'block') onBlockAuthor?.call();
-                },
-                itemBuilder: (_) => [
-                  if (post.isOwner && onEdit != null)
-                    const PopupMenuItem(value: 'edit', child: Text('Chỉnh sửa bài viết')),
-                  if (post.isOwner && onTogglePrivacy != null)
-                    PopupMenuItem(
-                      value: 'privacy',
-                      child: Text(post.isPrivate ? 'Chuyển sang Công khai' : 'Chuyển sang Chỉ mình tôi'),
-                    ),
-                  if (onHide != null)
-                    const PopupMenuItem(value: 'hide', child: Text('Ẩn bài viết này')),
-                  if (!post.isOwner && onReport != null)
-                    const PopupMenuItem(value: 'report', child: Text('Báo cáo bài viết')),
-                  if (!post.isOwner && onBlockAuthor != null)
-                    const PopupMenuItem(value: 'block', child: Text('Chặn người dùng này')),
-                  if (post.isOwner && onDelete != null)
-                    const PopupMenuItem(value: 'delete', child: Text('Xóa bài viết')),
-                ],
-              ),
+              if (onHide != null)
+                const PopupMenuItem(value: 'hide', child: Text('Ẩn bài viết này')),
+              if (!post.isOwner && onReport != null)
+                const PopupMenuItem(value: 'report', child: Text('Báo cáo bài viết')),
+              if (!post.isOwner && onBlockAuthor != null)
+                const PopupMenuItem(value: 'block', child: Text('Chặn người dùng này')),
+              if (post.isOwner && onDelete != null)
+                const PopupMenuItem(value: 'delete', child: Text('Xóa bài viết')),
             ],
           ),
           if (EngagementApi.metaForPost(post.id).postType != 'post') ...[
@@ -2427,29 +2667,50 @@ class _PostCard extends StatelessWidget {
           ],
           if (post.dishName != null && post.dishName!.trim().isNotEmpty) ...[
             const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: c.primarySoft,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SmartCookSvgIcon('chef-hat', size: 13, color: c.primaryDeep),
-                  const SizedBox(width: 5),
-                  Text(
-                    post.dishName!,
-                    style: t.caption.copyWith(
-                      color: c.primaryDeep,
-                      fontWeight: FontWeight.w700,
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: c.primarySoft,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SmartCookSvgIcon('chef-hat', size: 13, color: c.primaryDeep),
+                      const SizedBox(width: 5),
+                      Text(
+                        post.dishName!,
+                        style: t.caption.copyWith(
+                          color: c.primaryDeep,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (linkedRecipe != null && onOpenRecipe != null)
+                  OutlinedButton.icon(
+                    onPressed: onOpenRecipe,
+                    icon: const SmartCookSvgIcon('recipe', size: 13),
+                    label: const Text('Xem công thức'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
           ],
-          const SizedBox(height: 10),
+          if (post.title != null && post.title!.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(post.title!, style: t.h3.copyWith(fontSize: 15.5)),
+          ],
+          const SizedBox(height: 8),
           Text(post.text, style: t.bodyMedium),
           if (post.hasImages) ...[
             const SizedBox(height: 12),
@@ -2457,13 +2718,14 @@ class _PostCard extends StatelessWidget {
               imagePaths: post.imageUrls,
               fallbackTitle: post.dishName ?? 'Thành phẩm từ căn bếp',
               onTapImage: onImageTap,
+              onDoubleTapHeart: onDoubleTapHeart,
             ),
           ],
           const SizedBox(height: 10),
           Row(
             children: [
-              ReactionSummaryRow(post: post),
-              const Spacer(),
+              Expanded(child: ReactionSummaryRow(post: post)),
+              const SizedBox(width: 8),
               Text(
                 '${post.comments} bình luận${EngagementApi.metaForPost(post.id).shares > 0 ? ' • ${EngagementApi.metaForPost(post.id).shares} chia sẻ' : ''}',
                 style: t.caption,
@@ -2597,14 +2859,12 @@ class _StoryStrip extends StatelessWidget {
     final c = context.scColors;
     final t = context.scText;
 
-    return SizedBox(
+    return SmartCookHorizontalStrip(
       height: 106,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 22),
-        itemCount: stories.length + 1,
-        separatorBuilder: (_, __) => const SizedBox(width: 12),
-        itemBuilder: (_, idx) {
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      spacing: 12,
+      itemCount: stories.length + 1,
+      itemBuilder: (_, idx) {
           if (idx == 0) {
             return GestureDetector(
               onTap: onCreateStory,
@@ -2686,7 +2946,6 @@ class _StoryStrip extends StatelessWidget {
             ),
           );
         },
-      ),
     );
   }
 }
@@ -2713,9 +2972,20 @@ class _FeedFooter extends StatelessWidget {
     final t = context.scText;
 
     if (loadingMore) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 16),
-        child: Center(child: CircularProgressIndicator()),
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2.2, color: c.primary),
+            ),
+            const SizedBox(width: 10),
+            Text('Đang tải thêm bài viết...', style: t.caption),
+          ],
+        ),
       );
     }
 
@@ -2727,7 +2997,7 @@ class _FeedFooter extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                'Không tải thêm được bài viết: $error',
+                'Không thể kết nối, vui lòng thử lại.',
                 style: t.bodySmall.copyWith(color: c.error),
               ),
             ),
@@ -2763,6 +3033,74 @@ class _FeedFooter extends StatelessWidget {
   }
 }
 
+class _FeedRefreshStatusBanner extends StatelessWidget {
+  const _FeedRefreshStatusBanner({
+    required this.status,
+    required this.message,
+    required this.onRetry,
+  });
+
+  final FeedRefreshStatus status;
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    final t = context.scText;
+    final isError = status == FeedRefreshStatus.error;
+    final isRefreshing = status == FeedRefreshStatus.refreshing;
+    final isUpdated = status == FeedRefreshStatus.updated;
+    final bgColor = isError
+        ? c.error.withValues(alpha: c.isDark ? 0.18 : 0.10)
+        : (isUpdated ? c.primarySoft : c.surfaceSecondary);
+    final fgColor = isError ? c.error : (isUpdated ? c.primaryDeep : c.textSecondary);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: fgColor.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        children: [
+          if (isRefreshing)
+            SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2, color: fgColor),
+            )
+          else
+            SmartCookSvgIcon(
+              isError ? 'info' : (isUpdated ? 'spark' : 'check'),
+              size: 15,
+              color: fgColor,
+            ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: t.caption.copyWith(color: fgColor, fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (isError)
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: const Text('Thử lại'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _HubShortcutChip extends StatelessWidget {
   const _HubShortcutChip({required this.icon, required this.label, required this.onTap});
   final String icon;
@@ -2771,27 +3109,11 @@ class _HubShortcutChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.scColors;
-    final t = context.scText;
-    return InkWell(
+    return SmartCookGlassChip(
+      label: label,
+      selected: false,
+      icon: icon,
       onTap: onTap,
-      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-          border: Border.all(color: c.divider),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SmartCookSvgIcon(icon, size: 15, color: c.primary),
-            const SizedBox(width: 6),
-            Text(label, style: t.caption.copyWith(color: c.textPrimary, fontWeight: FontWeight.w700)),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -2804,21 +3126,11 @@ class _FeedFilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.scColors;
-    final t = context.scText;
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: ChoiceChip(
-        label: Text(label),
+    return Center(
+      child: SmartCookGlassChip(
+        label: label,
         selected: selected,
-        onSelected: (_) => onTap(),
-        selectedColor: c.primary,
-        backgroundColor: c.surface,
-        side: BorderSide(color: selected ? c.primary : c.divider),
-        labelStyle: t.caption.copyWith(
-          color: selected ? c.buttonPrimaryFg : c.textSecondary,
-          fontWeight: FontWeight.w700,
-        ),
+        onTap: onTap,
       ),
     );
   }

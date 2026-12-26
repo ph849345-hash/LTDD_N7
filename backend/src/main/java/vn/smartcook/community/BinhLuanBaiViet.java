@@ -30,6 +30,9 @@ public class BinhLuanBaiViet {
     @Column(name = "tra_loi_tac_gia", length = 120)
     private String replyToAuthor;
 
+    @Column(name = "anh_url", length = 1000)
+    private String imageUrl;
+
     @Column(name = "ngay_tao", nullable = false)
     private LocalDateTime createdAt;
 
@@ -57,4 +60,6 @@ public class BinhLuanBaiViet {
     public LocalDateTime getCreatedAt() { return createdAt; }
     public boolean isPinned() { return pinned; }
     public void setPinned(boolean pinned) { this.pinned = pinned; }
+    public String getImageUrl() { return imageUrl; }
+    public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
 }

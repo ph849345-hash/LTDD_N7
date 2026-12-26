@@ -5,6 +5,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.Period;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -12,9 +13,13 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.auth.TaiKhoan;
 import vn.smartcook.auth.TaiKhoanRepository;
 import vn.smartcook.nutrition.NutritionHealthDtos.*;
+import vn.smartcook.nutrition.NutritionWorkflowDtos.RecipeNutritionSummary;
 import vn.smartcook.personalization.DietaryTagClassifier;
 import vn.smartcook.personalization.SoThichAnUong;
 import vn.smartcook.personalization.SoThichAnUongRepository;
+import vn.smartcook.recipe.CongThuc;
+import vn.smartcook.recipe.CongThucRepository;
+import vn.smartcook.recipe.NguyenLieuCongThuc;
 
 @Service
 public class HealthProfileService {
@@ -31,11 +36,42 @@ public class HealthProfileService {
     private static final Set<String> VALID_DIETS = Set.of(
             "can_bang", "an_chay", "it_duong", "it_chat_beo", "giau_protein", "han_che_muoi"
     );
+    private static final Set<String> VALID_ACTIVITY_TYPES = Set.of(
+            "di_bo", "chay_bo", "dap_xe", "tap_gym", "yoga", "khac"
+    );
+    private static final Set<String> VALID_INTENSITIES = Set.of("nhe", "trung_binh", "cao");
+    public static final String ACTIVITY_ESTIMATE_DISCLAIMER =
+            "Lượng calo tiêu hao chỉ là ước tính tham khảo theo cân nặng và cường độ tự nhập, chưa kết nối đo bước chân tự động.";
 
     private final HoSoSucKhoeRepository healthProfileRepo;
     private final LichSuCanNangRepository weightHistoryRepo;
     private final SoThichAnUongRepository foodPrefRepo;
     private final TaiKhoanRepository accountRepo;
+
+    private NhatKyHoatDongRepository activityRepo;
+    private CongThucRepository recipeRepo;
+    private MucTieuDinhDuongRepository goalRepo;
+    private RecipeNutritionService recipeNutritionService;
+
+    @Autowired(required = false)
+    public void setActivityRepo(NhatKyHoatDongRepository activityRepo) {
+        this.activityRepo = activityRepo;
+    }
+
+    @Autowired(required = false)
+    public void setRecipeRepo(CongThucRepository recipeRepo) {
+        this.recipeRepo = recipeRepo;
+    }
+
+    @Autowired(required = false)
+    public void setGoalRepo(MucTieuDinhDuongRepository goalRepo) {
+        this.goalRepo = goalRepo;
+    }
+
+    @Autowired(required = false)
+    public void setRecipeNutritionService(RecipeNutritionService recipeNutritionService) {
+        this.recipeNutritionService = recipeNutritionService;
+    }
 
     public HealthProfileService(
             HoSoSucKhoeRepository healthProfileRepo,
@@ -49,11 +85,21 @@ public class HealthProfileService {
         this.accountRepo = accountRepo;
     }
 
+    public BmiEvaluationDto evaluateBmi(double weightKg, double heightCm, int age) {
+        return evaluateBmi(weightKg, heightCm, age, false);
+    }
+
     /**
      * Tính chỉ số BMI = Cân nặng (kg) / (Chiều cao (m)^2).
-     * Áp dụng phân loại WHO cho người trưởng thành (>= 18 tuổi) và tuyệt đối KHÔNG áp dụng cho trẻ em (< 18 tuổi).
+     * Áp dụng phân loại WHO cho người trưởng thành khỏe mạnh (>= 18 tuổi), không áp dụng cho trẻ em (< 18 tuổi)
+     * và ghi rõ lưu ý khi đang mang thai / có bệnh lý đặc biệt.
      */
-    public BmiEvaluationDto evaluateBmi(double weightKg, double heightCm, int age) {
+    public BmiEvaluationDto evaluateBmi(
+            double weightKg,
+            double heightCm,
+            int age,
+            boolean pregnantOrMedicalCondition
+    ) {
         validateAge(age);
         validateHeight(heightCm);
         validateWeight(weightKg);
@@ -73,6 +119,21 @@ public class HealthProfileService {
                     null,
                     null,
                     "Trẻ em và thanh thiếu niên dưới 18 tuổi cần đánh giá BMI theo biểu đồ bách phân vị (BMI-for-age) của WHO theo tuổi và giới tính, không dùng ngưỡng người trưởng thành.",
+                    MEDICAL_DISCLAIMER
+            );
+        }
+
+        if (pregnantOrMedicalCondition) {
+            return new BmiEvaluationDto(
+                    bmi,
+                    true,
+                    false,
+                    "special_condition",
+                    "Theo dõi riêng (Thai kỳ / Bệnh lý)",
+                    "Lưu ý cho phụ nữ mang thai & bệnh lý đặc biệt",
+                    null,
+                    null,
+                    "Chỉ số BMI được tính theo cân nặng và chiều cao hiện tại (" + bmi + "), tuy nhiên phân loại chuẩn và mức cân nặng lý tưởng thông thường không áp dụng tự động trong thai kỳ hoặc khi có bệnh lý đặc biệt. Hãy tham khảo bác sĩ điều trị.",
                     MEDICAL_DISCLAIMER
             );
         }
@@ -139,7 +200,8 @@ public class HealthProfileService {
         BmiEvaluationDto bmi = evaluateBmi(
                 entity.getWeightKg().doubleValue(),
                 entity.getHeightCm().doubleValue(),
-                entity.getAge()
+                entity.getAge(),
+                entity.isPregnantOrMedicalCondition()
         );
         return new HealthOverviewResponse(
                 true,
@@ -192,7 +254,7 @@ public class HealthProfileService {
         List<String> dislikes = sanitizeTags(req.dislikes());
         String healthNote = sanitizeOptionalText(req.healthNote(), 500);
 
-        BmiEvaluationDto bmiEval = evaluateBmi(weightKg, heightCm, age);
+        BmiEvaluationDto bmiEval = evaluateBmi(weightKg, heightCm, age, specialCondition);
 
         HoSoSucKhoe entity = healthProfileRepo.findById(accountId).orElseGet(() -> {
             HoSoSucKhoe h = new HoSoSucKhoe();
@@ -203,9 +265,19 @@ public class HealthProfileService {
         boolean isNew = entity.getHeightCm() == null || entity.getWeightKg() == null;
         BigDecimal nextHeight = scale2(heightCm);
         BigDecimal nextWeight = scale2(weightKg);
+        BigDecimal nextTargetWeight = targetWeight == null ? null : scale2(targetWeight);
         boolean weightOrHeightChanged = isNew
                 || entity.getWeightKg().compareTo(nextWeight) != 0
                 || entity.getHeightCm().compareTo(nextHeight) != 0;
+        boolean goalChanged = isNew
+                || !Objects.equals(entity.getWeightGoal(), goal)
+                || (nextTargetWeight == null ? entity.getTargetWeightKg() != null
+                    : entity.getTargetWeightKg() == null || nextTargetWeight.compareTo(entity.getTargetWeightKg()) != 0);
+
+        if (entity.getStartWeightKg() == null || goalChanged) {
+            entity.setStartWeightKg(nextWeight);
+            entity.setGoalStartDate(LocalDate.now());
+        }
 
         entity.setAge(age);
         entity.setGender(gender);
@@ -213,7 +285,7 @@ public class HealthProfileService {
         entity.setWeightKg(nextWeight);
         entity.setActivityLevel(activity);
         entity.setWeightGoal(goal);
-        entity.setTargetWeightKg(targetWeight == null ? null : scale2(targetWeight));
+        entity.setTargetWeightKg(nextTargetWeight);
         entity.setDietModes(DietaryTagClassifier.joinCsv(dietModes));
         entity.setAllergies(DietaryTagClassifier.joinCsv(allergies));
         entity.setDislikes(DietaryTagClassifier.joinCsv(dislikes));
@@ -268,7 +340,24 @@ public class HealthProfileService {
 
     @Transactional(readOnly = true)
     public List<WeightHistoryEntryDto> listWeightHistory(UUID accountId) {
-        return toWeightHistoryDtos(weightHistoryRepo.findByAccountIdOrderByRecordedDateAscCreatedAtAsc(accountId));
+        return listWeightHistory(accountId, "all");
+    }
+
+    @Transactional(readOnly = true)
+    public List<WeightHistoryEntryDto> listWeightHistory(UUID accountId, String period) {
+        List<LichSuCanNang> raw = weightHistoryRepo.findByAccountIdOrderByRecordedDateAscCreatedAtAsc(accountId);
+        LocalDate cutoff = periodStartDate(period);
+        if (cutoff != null) {
+            raw = raw.stream()
+                    .filter(e -> e.getRecordedDate() != null && !e.getRecordedDate().isBefore(cutoff))
+                    .toList();
+        }
+        return toWeightHistoryDtos(raw);
+    }
+
+    @Transactional(readOnly = true)
+    public WeightSummaryDto summarizeEntries(List<WeightHistoryEntryDto> entries) {
+        return buildWeightSummary(entries);
     }
 
     @Transactional
@@ -318,7 +407,8 @@ public class HealthProfileService {
             BmiEvaluationDto latestBmi = evaluateBmi(
                     p.getWeightKg().doubleValue(),
                     p.getHeightCm().doubleValue(),
-                    p.getAge()
+                    p.getAge(),
+                    p.isPregnantOrMedicalCondition()
             );
             p.setBmi(scale2(latestBmi.bmi()));
             p.setBmiCategory(latestBmi.categoryCode());
@@ -352,7 +442,8 @@ public class HealthProfileService {
             BmiEvaluationDto latestBmi = evaluateBmi(
                     p.getWeightKg().doubleValue(),
                     p.getHeightCm().doubleValue(),
-                    p.getAge()
+                    p.getAge(),
+                    p.isPregnantOrMedicalCondition()
             );
             p.setBmi(scale2(latestBmi.bmi()));
             p.setBmiCategory(latestBmi.categoryCode());
@@ -390,6 +481,7 @@ public class HealthProfileService {
                 case "it_chat_beo" -> mappedDiets.add(DietaryTagClassifier.DIET_LOW_OIL);
                 case "it_duong" -> mappedDiets.add(DietaryTagClassifier.DIET_LOW_SUGAR);
                 case "giau_protein" -> mappedDiets.add(DietaryTagClassifier.DIET_HIGH_PROTEIN);
+                case "han_che_muoi" -> mappedDiets.add("han_che_muoi");
                 default -> { }
             }
         }
@@ -397,6 +489,416 @@ public class HealthProfileService {
         pref.setAllergies(DietaryTagClassifier.joinCsv(allergies));
         pref.setDislikes(DietaryTagClassifier.joinCsv(dislikes));
         foodPrefRepo.save(pref);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ActivityLogDto> listActivities(UUID accountId, String period) {
+        if (activityRepo == null) return List.of();
+        LocalDate cutoff = periodStartDate(period);
+        List<NhatKyHoatDong> rows = cutoff == null
+                ? activityRepo.findByAccountIdOrderByActivityDateDescCreatedAtDesc(accountId)
+                : activityRepo.findByAccountIdAndActivityDateGreaterThanEqualOrderByActivityDateDescCreatedAtDesc(accountId, cutoff);
+        return rows.stream().map(HealthProfileService::toActivityDto).toList();
+    }
+
+    public ActivitySummaryDto summarizeActivities(List<ActivityLogDto> list) {
+        int mins = list.stream().mapToInt(ActivityLogDto::durationMinutes).sum();
+        double cal = list.stream().mapToDouble(ActivityLogDto::estimatedCaloriesKcal).sum();
+        return new ActivitySummaryDto(
+                list.size(),
+                mins,
+                round1(cal),
+                ACTIVITY_ESTIMATE_DISCLAIMER
+        );
+    }
+
+    @Transactional
+    public ActivityLogDto addActivity(UUID accountId, ActivityLogRequest req) {
+        if (activityRepo == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Nhật ký hoạt động chưa sẵn sàng.");
+        }
+        if (req == null || req.durationMinutes() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng nhập thời gian tập luyện (phút).");
+        }
+        int mins = req.durationMinutes();
+        if (mins < 1 || mins > 600) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Thời gian hoạt động phải từ 1 đến 600 phút.");
+        }
+        LocalDate date = req.activityDate() != null ? req.activityDate() : LocalDate.now();
+        if (date.isAfter(LocalDate.now().plusDays(1))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ngày ghi nhận hoạt động không được ở tương lai.");
+        }
+
+        String type = normalizeActivityType(req.activityType());
+        String intensity = normalizeIntensity(req.intensity());
+        double weightKg = healthProfileRepo.findById(accountId)
+                .map(h -> h.getWeightKg().doubleValue())
+                .orElse(60.0);
+        double estKcal = estimateActivityCalories(type, intensity, mins, weightKg);
+
+        NhatKyHoatDong entity = new NhatKyHoatDong();
+        entity.setAccountId(accountId);
+        entity.setActivityType(type);
+        entity.setActivityDate(date);
+        entity.setDurationMinutes(mins);
+        entity.setIntensity(intensity);
+        entity.setEstimatedCaloriesKcal(BigDecimal.valueOf(estKcal).setScale(1, RoundingMode.HALF_UP));
+        entity.setNote(sanitizeOptionalText(req.note(), 300));
+        NhatKyHoatDong saved = activityRepo.save(entity);
+        return toActivityDto(saved);
+    }
+
+    @Transactional
+    public void deleteActivity(UUID accountId, UUID activityId) {
+        if (activityRepo == null) return;
+        NhatKyHoatDong row = activityRepo.findByIdAndAccountId(activityId, accountId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nhật ký hoạt động."));
+        activityRepo.delete(row);
+    }
+
+    @Transactional(readOnly = true)
+    public HealthReportResponse getHealthReport(UUID accountId, String period) {
+        String normalizedPeriod = normalizePeriod(period);
+        String pLabel = periodLabel(normalizedPeriod);
+        LocalDate toDate = LocalDate.now();
+        LocalDate fromDate = periodStartDate(normalizedPeriod);
+
+        HealthOverviewResponse overview = getHealthOverview(accountId);
+        List<WeightHistoryEntryDto> filteredWeights = listWeightHistory(accountId, normalizedPeriod);
+        WeightSummaryDto filteredSummary = buildWeightSummary(filteredWeights);
+        List<ActivityLogDto> activities = listActivities(accountId, normalizedPeriod);
+        ActivitySummaryDto activitySummary = summarizeActivities(activities);
+
+        if (!overview.configured() || overview.profile() == null) {
+            return new HealthReportResponse(
+                    false, normalizedPeriod, pLabel, fromDate, toDate,
+                    null, null, filteredSummary, filteredWeights, null,
+                    0, 0, 2000, 75, 250, 65,
+                    "Hãy hoàn thiện Hồ sơ sức khỏe để nhận báo cáo cá nhân hóa và thực đơn gợi ý.",
+                    activities, activitySummary, List.of(), false, null
+            );
+        }
+
+        HealthProfileDto p = overview.profile();
+        HoSoSucKhoe rawEntity = healthProfileRepo.findById(accountId).orElse(null);
+        boolean restricted = p.age() < 18 || p.pregnantOrMedicalCondition();
+        String safetyNotice = p.age() < 18
+                ? "Hồ sơ dưới 18 tuổi: không tự động áp dụng chế độ giảm cân hay thâm hụt calo người trưởng thành."
+                : (p.pregnantOrMedicalCondition()
+                    ? "Đã bật chế độ Thai kỳ / Bệnh lý đặc biệt: hệ thống loại bỏ các món kiêng cữ, không gợi ý ăn kiêng giảm cân và giữ mức dinh dưỡng an toàn. Hãy hỏi ý kiến bác sĩ cho phác đồ riêng."
+                    : null);
+
+        double genderOffset = switch (p.gender()) {
+            case "nam" -> 5.0;
+            case "nu" -> -161.0;
+            default -> -78.0;
+        };
+        double bmr = Math.max(800.0, 10.0 * p.weightKg() + 6.25 * p.heightCm() - 5.0 * p.age() + genderOffset);
+        double factor = switch (p.activityLevel()) {
+            case "van_dong_nhe" -> 1.375;
+            case "van_dong_vua" -> 1.55;
+            case "van_dong_nhieu" -> 1.725;
+            default -> 1.2;
+        };
+        double tdee = bmr * factor;
+
+        int recCal;
+        double recProt;
+        double recCarb;
+        double recFat;
+        String calNote;
+        Optional<MucTieuDinhDuong> savedGoal = goalRepo != null ? goalRepo.findById(accountId) : Optional.empty();
+        if (savedGoal.isPresent() && !savedGoal.get().isAutoCalculated()) {
+            MucTieuDinhDuong g = savedGoal.get();
+            recCal = g.getDailyCalories();
+            recProt = g.getProteinG().doubleValue();
+            recCarb = g.getCarbG().doubleValue();
+            recFat = g.getFatG().doubleValue();
+            calNote = "Đang dùng mục tiêu dinh dưỡng tùy chỉnh cá nhân.";
+        } else if (restricted) {
+            recCal = p.age() < 18 ? 1800 : 2100;
+            recProt = round1(recCal * 0.16 / 4.0);
+            recCarb = round1(recCal * 0.54 / 4.0);
+            recFat = round1(recCal * 0.30 / 9.0);
+            calNote = safetyNotice;
+        } else {
+            double targetCal = switch (p.weightGoal()) {
+                case "giam_can" -> Math.max("nu".equals(p.gender()) ? 1300.0 : 1500.0, tdee - 300.0);
+                case "tang_can" -> tdee + 300.0;
+                default -> tdee;
+            };
+            recCal = (int) Math.round(targetCal / 10.0) * 10;
+            double pRatio = p.dietModes().contains("giau_protein") ? 0.25 : 0.18;
+            double fRatio = p.dietModes().contains("it_chat_beo") ? 0.22 : 0.27;
+            double cRatio = Math.max(0.35, 1.0 - pRatio - fRatio);
+            recProt = round1(recCal * pRatio / 4.0);
+            recCarb = round1(recCal * cRatio / 4.0);
+            recFat = round1(recCal * fRatio / 9.0);
+            calNote = "BMR ước tính " + Math.round(bmr) + " kcal • TDEE ước tính " + Math.round(tdee) + " kcal/ngày (chỉ mang tính tham khảo).";
+        }
+
+        WeightGoalProgressDto goalProgress = buildGoalProgress(p, rawEntity, overview.weightHistory());
+        List<PersonalizedMealItemDto> dailyMenu = buildPersonalizedMenu(p);
+
+        return new HealthReportResponse(
+                true,
+                normalizedPeriod,
+                pLabel,
+                fromDate,
+                toDate,
+                overview.bmi(),
+                p,
+                filteredSummary,
+                filteredWeights,
+                goalProgress,
+                round1(bmr),
+                round1(tdee),
+                recCal,
+                recProt,
+                recCarb,
+                recFat,
+                calNote,
+                activities,
+                activitySummary,
+                dailyMenu,
+                restricted,
+                safetyNotice
+        );
+    }
+
+    private WeightGoalProgressDto buildGoalProgress(
+            HealthProfileDto p,
+            HoSoSucKhoe rawEntity,
+            List<WeightHistoryEntryDto> fullHistory
+    ) {
+        double current = round1(p.weightKg());
+        Double target = p.targetWeightKg();
+        Double start = rawEntity != null && rawEntity.getStartWeightKg() != null
+                ? round1(rawEntity.getStartWeightKg().doubleValue())
+                : (!fullHistory.isEmpty() ? round1(fullHistory.get(0).weightKg()) : current);
+
+        if (target == null) {
+            return new WeightGoalProgressDto(
+                    p.weightGoal(),
+                    p.weightGoalLabel(),
+                    start,
+                    current,
+                    null,
+                    null,
+                    0.0,
+                    false,
+                    "Bạn chưa đặt cân nặng mục tiêu. Hãy nhập cân nặng mục tiêu ở phần Thông tin cơ thể để theo dõi tiến trình."
+            );
+        }
+
+        double remaining = round1(target - current);
+        boolean reached = Math.abs(remaining) <= 0.3;
+        double progressPct;
+        String guidance;
+        if (reached) {
+            progressPct = 100.0;
+            guidance = "Bạn đang rất gần hoặc đã đạt mức cân nặng mục tiêu (" + target + " kg). Hãy duy trì ăn uống cân bằng và sinh hoạt ổn định.";
+        } else if ("giam_can".equals(p.weightGoal()) && target < start) {
+            double totalNeed = start - target;
+            double achieved = Math.max(0.0, start - current);
+            progressPct = round1(Math.min(100.0, Math.max(0.0, (achieved / totalNeed) * 100.0)));
+            guidance = "Còn " + Math.abs(remaining) + " kg để chạm mốc mục tiêu " + target + " kg. Nên giảm chậm, bền vững (khoảng 0.3–0.5 kg/tuần tùy cơ địa).";
+        } else if ("tang_can".equals(p.weightGoal()) && target > start) {
+            double totalNeed = target - start;
+            double achieved = Math.max(0.0, current - start);
+            progressPct = round1(Math.min(100.0, Math.max(0.0, (achieved / totalNeed) * 100.0)));
+            guidance = "Còn thiếu " + Math.abs(remaining) + " kg để đạt mốc " + target + " kg. Hãy tăng cường bữa phụ lành mạnh và tập luyện kháng lực.";
+        } else {
+            double dist = Math.abs(current - target);
+            progressPct = round1(Math.max(0.0, Math.min(100.0, 100.0 - dist * 10.0)));
+            guidance = "Độ lệch hiện tại so với cân nặng mục tiêu là " + round1(dist) + " kg.";
+        }
+
+        return new WeightGoalProgressDto(
+                p.weightGoal(),
+                p.weightGoalLabel(),
+                start,
+                current,
+                target,
+                remaining,
+                progressPct,
+                reached,
+                guidance
+        );
+    }
+
+    private List<PersonalizedMealItemDto> buildPersonalizedMenu(HealthProfileDto profile) {
+        if (recipeRepo == null) return List.of();
+        List<CongThuc> all = recipeRepo.findAll();
+        if (all.isEmpty()) return List.of();
+
+        List<String> allergies = profile.allergies() != null ? profile.allergies() : List.of();
+        List<String> dislikes = profile.dislikes() != null ? profile.dislikes() : List.of();
+        List<String> diets = profile.dietModes() != null ? profile.dietModes() : List.of("can_bang");
+        boolean restrictedPregnancy = profile.pregnantOrMedicalCondition();
+        boolean isChild = profile.age() < 18;
+
+        List<CongThuc> safePool = new ArrayList<>();
+        for (CongThuc r : all) {
+            if ("private".equalsIgnoreCase(r.getPrivacy())) continue;
+            if (!DietaryTagClassifier.findConflictingTerms(r, allergies).isEmpty()) continue;
+
+            List<String> audiences = DietaryTagClassifier.computeSuitableAudiences(r);
+            if (restrictedPregnancy && !audiences.contains(DietaryTagClassifier.AUDIENCE_PREGNANT)) continue;
+            if (isChild && !audiences.contains(DietaryTagClassifier.AUDIENCE_CHILDREN)) continue;
+
+            List<String> tags = DietaryTagClassifier.computeDietaryTags(r);
+            if (diets.contains("an_chay") && !tags.contains(DietaryTagClassifier.DIET_VEGETARIAN)) continue;
+            if (diets.contains("han_che_muoi")
+                    && DietaryTagClassifier.normalize(r.getName()).matches(".*\\b(mam|kho|muoi|rim man)\\b.*")) {
+                continue;
+            }
+            safePool.add(r);
+        }
+        if (safePool.isEmpty()) return List.of();
+
+        record MealSlotSpec(String key, String label, List<String> keywords) {}
+        List<MealSlotSpec> slots = List.of(
+                new MealSlotSpec("sang", "Bữa sáng", List.of("chao", "pho", "bun", "trung", "banh mi", "yen mach", "salad", "mi")),
+                new MealSlotSpec("trua", "Bữa trưa", List.of("com", "ga", "ca", "thit", "canh", "xao", "suon", "dau")),
+                new MealSlotSpec("toi", "Bữa tối", List.of("canh", "hap", "luoc", "salad", "soup", "sup", "ca", "rau", "dau")),
+                new MealSlotSpec("phu", "Bữa phụ", List.of("salad", "goi", "sua chua", "sinh to", "che", "trai cay", "banh"))
+        );
+
+        Set<UUID> usedIds = new HashSet<>();
+        List<PersonalizedMealItemDto> menu = new ArrayList<>();
+        for (MealSlotSpec slot : slots) {
+            CongThuc best = null;
+            int bestScore = Integer.MIN_VALUE;
+            for (CongThuc candidate : safePool) {
+                if (usedIds.contains(candidate.getId())) continue;
+                int score = scoreRecipeForProfileAndSlot(candidate, profile, dislikes, diets, slot.keywords());
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = candidate;
+                }
+            }
+            if (best == null) continue;
+            usedIds.add(best.getId());
+
+            boolean verifiedImg = "VERIFIED".equalsIgnoreCase(best.getVerificationStatus())
+                    && hasSafeUrl(best.getThumbnailUrl(), best.getImageUrl());
+            String imgUrl = verifiedImg
+                    ? (best.getThumbnailUrl() != null && !best.getThumbnailUrl().isBlank()
+                        ? best.getThumbnailUrl() : best.getImageUrl())
+                    : null;
+
+            Double estCal = null;
+            Double estProt = null;
+            Double estCarb = null;
+            Double estFat = null;
+            if (recipeNutritionService != null) {
+                try {
+                    RecipeNutritionSummary ns = recipeNutritionService.calculateForRecipe(best, 1);
+                    if (ns != null && ns.perServing() != null && ns.perServing().calories() > 0) {
+                        estCal = ns.perServing().calories();
+                        estProt = ns.perServing().protein();
+                        estCarb = ns.perServing().carb();
+                        estFat = ns.perServing().fat();
+                    }
+                } catch (Exception ignored) { }
+            }
+
+            List<String> ingPreview = best.getIngredients() == null
+                    ? List.of()
+                    : best.getIngredients().stream()
+                        .map(NguyenLieuCongThuc::getName)
+                        .filter(Objects::nonNull)
+                        .map(String::trim)
+                        .filter(s -> !s.isEmpty())
+                        .limit(5)
+                        .toList();
+
+            String reason = buildMealReason(profile, verifiedImg);
+            menu.add(new PersonalizedMealItemDto(
+                    best.getId(),
+                    slot.key(),
+                    slot.label(),
+                    best.getName(),
+                    best.getCategory(),
+                    best.getMinutes(),
+                    imgUrl,
+                    best.getVerificationStatus(),
+                    estCal,
+                    estProt,
+                    estCarb,
+                    estFat,
+                    ingPreview,
+                    verifiedImg,
+                    reason
+            ));
+        }
+        return menu;
+    }
+
+    private int scoreRecipeForProfileAndSlot(
+            CongThuc r,
+            HealthProfileDto p,
+            List<String> dislikes,
+            List<String> diets,
+            List<String> slotKeywords
+    ) {
+        int score = 0;
+        if ("VERIFIED".equalsIgnoreCase(r.getVerificationStatus()) && hasSafeUrl(r.getThumbnailUrl(), r.getImageUrl())) {
+            score += 65;
+        } else {
+            score -= 20;
+        }
+        if ("VERIFIED_LIBRARY".equalsIgnoreCase(r.getRecipeSource())) {
+            score += 20;
+        }
+        if (!DietaryTagClassifier.findConflictingTerms(r, dislikes).isEmpty()) {
+            score -= 100;
+        }
+        String normName = DietaryTagClassifier.normalize(r.getName());
+        String normCat = DietaryTagClassifier.normalize(r.getCategory());
+        for (String kw : slotKeywords) {
+            if (normName.contains(kw) || normCat.contains(kw)) {
+                score += 25;
+                break;
+            }
+        }
+        List<String> tags = DietaryTagClassifier.computeDietaryTags(r);
+        if (diets.contains("it_chat_beo") && tags.contains(DietaryTagClassifier.DIET_LOW_OIL)) score += 18;
+        if (diets.contains("it_duong") && tags.contains(DietaryTagClassifier.DIET_LOW_SUGAR)) score += 18;
+        if (diets.contains("giau_protein") && tags.contains(DietaryTagClassifier.DIET_HIGH_PROTEIN)) score += 18;
+        if ("giam_can".equals(p.weightGoal()) && tags.contains(DietaryTagClassifier.DIET_LOW_OIL)
+                && tags.contains(DietaryTagClassifier.DIET_LOW_SUGAR)) {
+            score += 22;
+        } else if ("tang_can".equals(p.weightGoal()) && tags.contains(DietaryTagClassifier.DIET_HIGH_PROTEIN)) {
+            score += 20;
+        }
+        return score;
+    }
+
+    private static boolean hasSafeUrl(String a, String b) {
+        return (a != null && !a.isBlank()) || (b != null && !b.isBlank());
+    }
+
+    private static String buildMealReason(HealthProfileDto p, boolean hasImg) {
+        List<String> parts = new ArrayList<>();
+        parts.add(p.weightGoalLabel());
+        if (p.pregnantOrMedicalCondition()) {
+            parts.add("An toàn thai kỳ/bệnh lý");
+        } else if (p.dietModes().contains("it_chat_beo")) {
+            parts.add("Ít dầu mỡ");
+        } else if (p.dietModes().contains("giau_protein")) {
+            parts.add("Giàu đạm");
+        } else if (p.dietModes().contains("an_chay")) {
+            parts.add("Món chay");
+        }
+        if (p.allergies() != null && !p.allergies().isEmpty()) {
+            parts.add("Không chứa dị ứng");
+        }
+        if (!hasImg) {
+            parts.add("Chưa có ảnh xác thực");
+        }
+        return String.join(" • ", parts);
     }
 
     private SuggestedDefaultsDto buildSuggestedDefaults(UUID accountId) {
@@ -420,6 +922,7 @@ public class HealthProfileService {
                 case DietaryTagClassifier.DIET_LOW_OIL -> diets.add("it_chat_beo");
                 case DietaryTagClassifier.DIET_LOW_SUGAR -> diets.add("it_duong");
                 case DietaryTagClassifier.DIET_HIGH_PROTEIN -> diets.add("giau_protein");
+                case "han_che_muoi" -> diets.add("han_che_muoi");
                 default -> { }
             }
         }
@@ -622,5 +1125,113 @@ public class HealthProfileService {
             case "lanh_manh" -> "Ăn uống lành mạnh";
             default -> "Duy trì cân nặng";
         };
+    }
+
+    private static String normalizePeriod(String raw) {
+        if (raw == null || raw.isBlank()) return "all";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (s) {
+            case "7d", "7days", "7" -> "7d";
+            case "30d", "30days", "1m", "30" -> "30d";
+            case "3m", "90d", "90" -> "3m";
+            case "6m", "180d" -> "6m";
+            case "1y", "12m", "365d" -> "1y";
+            default -> "all";
+        };
+    }
+
+    private static String periodLabel(String period) {
+        return switch (period) {
+            case "7d" -> "7 ngày";
+            case "30d" -> "30 ngày";
+            case "3m" -> "3 tháng";
+            case "6m" -> "6 tháng";
+            case "1y" -> "1 năm";
+            default -> "Tất cả thời gian";
+        };
+    }
+
+    private static LocalDate periodStartDate(String period) {
+        LocalDate now = LocalDate.now();
+        return switch (normalizePeriod(period)) {
+            case "7d" -> now.minusDays(6);
+            case "30d" -> now.minusDays(29);
+            case "3m" -> now.minusMonths(3);
+            case "6m" -> now.minusMonths(6);
+            case "1y" -> now.minusYears(1);
+            default -> null;
+        };
+    }
+
+    private static String normalizeActivityType(String raw) {
+        String s = DietaryTagClassifier.normalize(raw).replace(' ', '_');
+        if (VALID_ACTIVITY_TYPES.contains(s)) return s;
+        if (s.contains("di_bo") || s.contains("walk")) return "di_bo";
+        if (s.contains("chay") || s.contains("run") || s.contains("jog")) return "chay_bo";
+        if (s.contains("dap") || s.contains("xe") || s.contains("cycl")) return "dap_xe";
+        if (s.contains("gym") || s.contains("ta") || s.contains("khang_luc")) return "tap_gym";
+        if (s.contains("yoga") || s.contains("gian_co")) return "yoga";
+        return "khac";
+    }
+
+    private static String activityTypeLabel(String type) {
+        return switch (type == null ? "" : type) {
+            case "di_bo" -> "Đi bộ";
+            case "chay_bo" -> "Chạy bộ";
+            case "dap_xe" -> "Đạp xe";
+            case "tap_gym" -> "Tập gym";
+            case "yoga" -> "Yoga";
+            default -> "Hoạt động khác";
+        };
+    }
+
+    private static String normalizeIntensity(String raw) {
+        String s = DietaryTagClassifier.normalize(raw).replace(' ', '_');
+        if (VALID_INTENSITIES.contains(s)) return s;
+        if (s.contains("cao") || s.contains("manh") || s.contains("high")) return "cao";
+        if (s.contains("nhe") || s.contains("low")) return "nhe";
+        return "trung_binh";
+    }
+
+    private static String intensityLabel(String intensity) {
+        return switch (intensity == null ? "" : intensity) {
+            case "nhe" -> "Nhẹ";
+            case "cao" -> "Cao";
+            default -> "Trung bình";
+        };
+    }
+
+    private static double estimateActivityCalories(String type, String intensity, int mins, double weightKg) {
+        double baseMet = switch (type) {
+            case "chay_bo" -> 8.0;
+            case "dap_xe" -> 6.0;
+            case "tap_gym" -> 5.0;
+            case "yoga" -> 3.0;
+            case "di_bo" -> 3.5;
+            default -> 4.0;
+        };
+        double mult = switch (intensity) {
+            case "nhe" -> 0.80;
+            case "cao" -> 1.25;
+            default -> 1.0;
+        };
+        return round1(baseMet * mult * Math.max(25.0, weightKg) * (mins / 60.0));
+    }
+
+    private static ActivityLogDto toActivityDto(NhatKyHoatDong e) {
+        double kcal = e.getEstimatedCaloriesKcal() != null ? e.getEstimatedCaloriesKcal().doubleValue() : 0.0;
+        return new ActivityLogDto(
+                e.getId(),
+                e.getActivityType(),
+                activityTypeLabel(e.getActivityType()),
+                e.getActivityDate(),
+                e.getDurationMinutes(),
+                e.getIntensity(),
+                intensityLabel(e.getIntensity()),
+                kcal,
+                true,
+                e.getNote(),
+                e.getCreatedAt()
+        );
     }
 }

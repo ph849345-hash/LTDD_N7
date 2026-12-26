@@ -129,4 +129,46 @@ class HealthProfileControllerTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isNotFound());
     }
+
+    @Test
+    void activitiesAndHealthReportEndpointsReturnStructuredResponses() throws Exception {
+        UUID uid = UUID.randomUUID();
+        String token = "health-tok-3";
+        when(sessionRepo.findByTokenHashAndRevokedFalseAndExpiresAtAfter(eq(AuthService.sha256(token)), any()))
+                .thenReturn(Optional.of(new PhienDangNhap(AuthService.sha256(token), uid, LocalDateTime.now().plusHours(2))));
+
+        ActivityLogDto actDto = new ActivityLogDto(
+                UUID.randomUUID(), "di_bo", "Đi bộ", LocalDate.now(), 40,
+                "trung_binh", "Trung bình", 140.0, true, "Tối", LocalDateTime.now()
+        );
+        when(healthProfileService.addActivity(eq(uid), any())).thenReturn(actDto);
+        when(healthProfileService.listActivities(eq(uid), eq("30d"))).thenReturn(List.of(actDto));
+        when(healthProfileService.summarizeActivities(any())).thenReturn(
+                new ActivitySummaryDto(1, 40, 140.0, HealthProfileService.ACTIVITY_ESTIMATE_DISCLAIMER)
+        );
+        when(healthProfileService.getHealthReport(eq(uid), eq("30d"))).thenReturn(
+                new HealthReportResponse(
+                        true, "30d", "30 ngày", LocalDate.now().minusDays(29), LocalDate.now(),
+                        null, null, new WeightSummaryDto(0, null, null, null, null, null),
+                        List.of(), null, 1450.0, 2100.0, 1800, 90.0, 200.0, 54.0,
+                        "Tham khảo", List.of(actDto),
+                        new ActivitySummaryDto(1, 40, 140.0, HealthProfileService.ACTIVITY_ESTIMATE_DISCLAIMER),
+                        List.of(), false, null
+                )
+        );
+
+        mockMvc.perform(post("/api/nutrition/activities?period=30d")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"activityType\":\"di_bo\",\"durationMinutes\":40,\"intensity\":\"trung_binh\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entry.activityType").value("di_bo"))
+                .andExpect(jsonPath("$.summary.totalMinutes").value(40));
+
+        mockMvc.perform(get("/api/nutrition/health-report?period=30d")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.configured").value(true))
+                .andExpect(jsonPath("$.recommendedDailyCalories").value(1800));
+    }
 }

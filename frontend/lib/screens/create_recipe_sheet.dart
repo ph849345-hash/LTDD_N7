@@ -6,6 +6,7 @@ import '../services/image_capture.dart';
 import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
 import '../widgets/smartcook_media_cache.dart';
 
@@ -48,6 +49,7 @@ class _CreateRecipeSheetState extends State<CreateRecipeSheet> {
   String _category = 'Bữa tối';
   String _difficulty = 'Dễ';
   String _privacyKey = 'public';
+  bool _unknownCost = false;
   XFile? _imageFile;
   Uint8List? _imageBytes;
   bool _submitting = false;
@@ -133,7 +135,7 @@ class _CreateRecipeSheetState extends State<CreateRecipeSheet> {
         prepMinutes: prepMin.clamp(0, 300),
         cookMinutes: cookMin.clamp(1, 600),
         difficulty: _difficulty,
-        cost: int.tryParse(_costCtrl.text.trim()) ?? 60000,
+        cost: _unknownCost ? 0 : (int.tryParse(_costCtrl.text.trim()) ?? 0),
         servings: int.tryParse(_servingsCtrl.text.trim()) ?? 2,
         description: _descCtrl.text.trim(),
         ingredients: parsedIngs,
@@ -156,27 +158,16 @@ class _CreateRecipeSheetState extends State<CreateRecipeSheet> {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
-    return Container(
-      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.92),
-      decoration: BoxDecoration(
-        color: c.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
+    return SmartCookGlassSheetContainer(
+      maxHeightFactor: 0.92,
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
       child: Column(
         children: [
-          Container(
-            width: 42,
-            height: 4,
-            decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(4)),
-          ),
-          const SizedBox(height: 12),
           Row(
             children: [
-              const Expanded(
-                child: Text('Đăng công thức nấu ăn', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              Expanded(
+                child: Text('Đăng công thức nấu ăn', style: t.h2),
               ),
               IconButton(
                 onPressed: _submitting ? null : () => Navigator.pop(context),
@@ -266,12 +257,26 @@ class _CreateRecipeSheetState extends State<CreateRecipeSheet> {
                     Expanded(
                       child: SmartCookTextField(
                         controller: _costCtrl,
-                        label: 'Chi phí dự kiến (đ)',
+                        enabled: !_unknownCost,
+                        label: _unknownCost ? 'Chưa rõ chi phí' : 'Chi phí dự kiến (đ)',
+                        hint: 'Để trống nếu chưa rõ',
                         keyboardType: TextInputType.number,
                         inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       ),
                     ),
                   ],
+                ),
+                CheckboxListTile(
+                  value: _unknownCost,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text('Chưa rõ chi phí ước lượng', style: t.bodySmall),
+                  onChanged: (v) {
+                    setState(() {
+                      _unknownCost = v ?? false;
+                      if (_unknownCost) _costCtrl.clear();
+                    });
+                  },
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(

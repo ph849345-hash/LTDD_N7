@@ -322,6 +322,59 @@ public class FoodDiaryService {
     }
 
     @Transactional
+    public DailyNutritionGoalDto saveDailyGoal(UUID accountId, DailyGoalUpdateRequest req) {
+        if (req == null) {
+            return resolveDailyGoal(accountId);
+        }
+        Optional<HoSoSucKhoe> profileOpt = healthProfileRepo.findById(accountId);
+        boolean isChildOrSpecial = profileOpt
+                .map(p -> p.getAge() < 18 || p.isPregnantOrMedicalCondition())
+                .orElse(false);
+
+        boolean auto = Boolean.TRUE.equals(req.autoCalculated());
+        if (auto) {
+            goalRepo.findById(accountId).ifPresent(g -> {
+                g.setAutoCalculated(true);
+                goalRepo.save(g);
+            });
+            return resolveDailyGoal(accountId);
+        }
+
+        if (isChildOrSpecial && req.dailyCalories() != null && req.dailyCalories() < 1400) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Không thiết lập mức calo quá thấp cho trẻ em, phụ nữ mang thai hoặc người có bệnh lý đặc biệt."
+            );
+        }
+
+        int cal = req.dailyCalories() != null ? req.dailyCalories() : 2000;
+        if (cal < 1100 || cal > 5000) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Mục tiêu calo/ngày cần nằm trong khoảng an toàn 1.100 – 5.000 kcal."
+            );
+        }
+
+        MucTieuDinhDuong goal = goalRepo.findById(accountId).orElseGet(() -> {
+            MucTieuDinhDuong g = new MucTieuDinhDuong();
+            g.setAccountId(accountId);
+            return g;
+        });
+        goal.setAutoCalculated(false);
+        goal.setDailyCalories(cal);
+        if (req.proteinG() != null && req.proteinG() >= 10) goal.setProteinG(bd(req.proteinG(), 1));
+        if (req.carbG() != null && req.carbG() >= 20) goal.setCarbG(bd(req.carbG(), 1));
+        if (req.fatG() != null && req.fatG() >= 10) goal.setFatG(bd(req.fatG(), 1));
+        if (req.fiberG() != null && req.fiberG() >= 5) goal.setFiberG(bd(req.fiberG(), 1));
+        if (req.maxSugarG() != null && req.maxSugarG() >= 5) goal.setMaxSugarG(bd(req.maxSugarG(), 1));
+        if (req.maxSodiumMg() != null && req.maxSodiumMg() >= 500) {
+            goal.setMaxSodiumMg(Math.min(5000, req.maxSodiumMg()));
+        }
+        goalRepo.save(goal);
+        return resolveDailyGoal(accountId);
+    }
+
+    @Transactional
     public void deleteEntry(UUID accountId, UUID entryId) {
         NhatKyAnUong entity = diaryRepo.findByIdAndAccountId(entryId, accountId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy mục nhật ký ăn uống."));

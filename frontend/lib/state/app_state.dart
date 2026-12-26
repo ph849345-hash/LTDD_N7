@@ -1,26 +1,128 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/design_tokens.dart';
+import '../core/glass_config.dart';
 import '../core/dietary_matcher.dart';
+import '../core/kitchen_formatter.dart';
 import '../core/meal_planner.dart';
 import '../core/recipe_catalog.dart';
+import '../core/theme_unlock_engine.dart';
 import '../core/zodiac_data.dart';
 import '../models/app_models.dart';
+import '../models/nutrition_models.dart';
 import '../services/api_service.dart';
 import '../services/engagement_api.dart';
+import '../services/nutrition_api.dart';
 import '../widgets/smartcook_media_cache.dart';
+
+enum FeedRefreshStatus {
+  idle,
+  refreshing,
+  updated,
+  upToDate,
+  error,
+}
+
+class FeedRefreshResult {
+  const FeedRefreshResult({
+    required this.status,
+    required this.message,
+    this.addedCount = 0,
+  });
+
+  final FeedRefreshStatus status;
+  final String message;
+  final int addedCount;
+}
+
+enum AiRecipeStage {
+  idle,
+  searchingLibrary,
+  sendingRequest,
+  analyzingDish,
+  buildingRecipe,
+  validatingRecipe,
+  ready,
+  insufficientInfo,
+  validationFailed,
+  networkError,
+  timeoutError,
+  parseError,
+  quotaError,
+  apiKeyError,
+}
+
+extension AiRecipeStageX on AiRecipeStage {
+  bool get isLoading =>
+      this == AiRecipeStage.searchingLibrary ||
+      this == AiRecipeStage.sendingRequest ||
+      this == AiRecipeStage.analyzingDish ||
+      this == AiRecipeStage.buildingRecipe ||
+      this == AiRecipeStage.validatingRecipe;
+
+  bool get isError =>
+      this == AiRecipeStage.insufficientInfo ||
+      this == AiRecipeStage.validationFailed ||
+      this == AiRecipeStage.networkError ||
+      this == AiRecipeStage.timeoutError ||
+      this == AiRecipeStage.parseError ||
+      this == AiRecipeStage.quotaError ||
+      this == AiRecipeStage.apiKeyError;
+
+  String get defaultLabel => switch (this) {
+        AiRecipeStage.idle => '',
+        AiRecipeStage.searchingLibrary => 'Đang tra cứu thư viện công thức SmartCook...',
+        AiRecipeStage.sendingRequest => 'Đang gửi yêu cầu tới AI...',
+        AiRecipeStage.analyzingDish => 'AI đang phân tích đúng món ăn & vùng miền...',
+        AiRecipeStage.buildingRecipe => 'AI đang xây dựng định lượng & các bước nấu...',
+        AiRecipeStage.validatingRecipe => 'Đang đối chiếu nguyên liệu, bước làm & dị ứng...',
+        AiRecipeStage.ready => 'Đã tạo bản nháp công thức (Cần kiểm tra)',
+        AiRecipeStage.insufficientInfo => 'Không tìm được công thức đủ tin cậy',
+        AiRecipeStage.validationFailed => 'Bản nháp chưa đạt chuẩn kiểm định',
+        AiRecipeStage.networkError => 'Lỗi kết nối mạng tới máy chủ SmartCook',
+        AiRecipeStage.timeoutError => 'Hết thời gian chờ phản hồi AI',
+        AiRecipeStage.parseError => 'Lỗi xử lý cấu trúc dữ liệu AI',
+        AiRecipeStage.quotaError => 'AI tạm giới hạn lượt gọi (429)',
+        AiRecipeStage.apiKeyError => 'Chưa cấu hình hoặc AI API Key không hợp lệ',
+      };
+}
+
+class RecipeDiscoveryResult {
+  const RecipeDiscoveryResult({
+    required this.query,
+    required this.matchType,
+    required this.exactMatches,
+    required this.similarMatches,
+    required this.message,
+  });
+
+  final String query;
+  final String matchType; // EXACT, SIMILAR, NONE
+  final List<Recipe> exactMatches;
+  final List<Recipe> similarMatches;
+  final String message;
+
+  bool get hasExactMatch => matchType == 'EXACT' && exactMatches.isNotEmpty;
+}
 
 class AppState extends ChangeNotifier {
   static const _prefSeasonKey = 'smartcook_seasonal_theme';
   static const _prefModeKey = 'smartcook_theme_mode';
   static const _prefMotionKey = 'smartcook_motion_enabled';
+  static const _prefSmartNavKey = 'smartcook_smart_nav_enabled';
+  static const _prefLiquidGlassKey = 'smartcook_liquid_glass_enabled';
+  static const _prefPerfModeKey = 'smartcook_performance_mode';
   static const _prefFavSeasonsKey = 'smartcook_favorite_seasons';
   static const _prefPostPrivacyKey = 'smartcook_post_privacy';
   static const _prefDemoProfileKey = 'smartcook_demo_profile_v1';
   static const _prefBookmarkedPostsKey = 'smartcook_bookmarked_posts_v1';
   static const _prefPersonalizationKey = 'smartcook_personalization_v1';
+  static const _prefThemeProgressKey = 'smartcook_theme_progress_v1';
+  static const _prefDefaultServingsKey = 'smartcook_default_servings';
+  static const _prefMealPlanKey = 'smartcook_meal_plan_v1';
 
   AppState({ApiService? apiService}) : api = apiService ?? ApiService();
 
@@ -45,6 +147,13 @@ class AppState extends ChangeNotifier {
   bool feedLoading = false;
   bool feedLoadingMore = false;
   String? feedError;
+  String? feedNextCursor;
+  String? feedHeadCursor;
+  FeedRefreshStatus feedRefreshStatus = FeedRefreshStatus.idle;
+  int feedLastAddedCount = 0;
+  bool _feedHasRemoteData = false;
+  final Set<String> _feedTailIds = {};
+  final Set<String> _reactingPostIds = {};
 
   List<StoryItem> stories = [];
   List<SocialUserCard> newUsers = [];
@@ -61,9 +170,149 @@ class AppState extends ChangeNotifier {
   SmartCookThemePreference themePreference = SmartCookThemePreference.system;
   SmartCookSeason? previewSeason;
   bool motionEnabled = true;
+  bool smartNavEnabled = true;
+  bool liquidGlassEnabled = true;
+  SmartCookPerformanceMode performanceMode = SmartCookPerformanceMode.normal;
   Set<String> favoriteSeasons = {'classic', 'sakura'};
 
   SmartCookSeason get effectiveSeason => previewSeason ?? seasonalTheme;
+
+  // Tiến độ mở khóa chủ đề Challenge & VIP (12 điều kiện + tăng độ khó dần)
+  int userExp = 0;
+
+  // Khám phá công thức Search-First & Bản nháp AI độc lập (không tự trộn vào thư viện chung)
+  AiRecipeStage aiRecipeStage = AiRecipeStage.idle;
+  String aiRecipeStatusMessage = '';
+  String? aiRecipeErrorCode;
+  bool aiRecipeRetryable = true;
+  String aiRecipeLastQuery = '';
+  List<Recipe> aiDraftRecipes = [];
+  RecipeDiscoveryResult? lastRecipeDiscovery;
+  bool _aiSearchInFlight = false;
+  final List<Timer> _aiStageTimers = [];
+
+  void _cancelAiStageTimers() {
+    for (final t in _aiStageTimers) {
+      t.cancel();
+    }
+    _aiStageTimers.clear();
+  }
+
+  @override
+  void dispose() {
+    _cancelAiStageTimers();
+    super.dispose();
+  }
+  int completedRecipesCount = 0;
+  int streakDays = 0;
+  String? lastCheckInDate;
+  int quizBestScore = 0;
+  int earnedBadgesCount = 0;
+  int reviewedRecipesCount = 0;
+  int completedChallengesCount = 0;
+  bool isVip = false;
+  String? vipExpiresAt;
+  Map<String, dynamic>? learningOverview;
+  final Set<String> unlockedThemeKeys = {};
+  final Set<String> _completedRecipeIds = {};
+  final Set<String> _reviewedRecipeIds = {};
+  final Set<String> _expAwardedSavedIds = {};
+
+  ThemeProgressionSnapshot get progressionSnapshot {
+    final savedCount = recipes.where(isRecipeSaved).length;
+    return ThemeProgressionSnapshot(
+      exp: userExp,
+      completedRecipesCount: completedRecipesCount,
+      streakDays: streakDays,
+      quizBestScore: quizBestScore,
+      badgesCount: earnedBadgesCount,
+      savedRecipesCount: savedCount,
+      reviewedRecipesCount: reviewedRecipesCount,
+      completedChallengesCount: completedChallengesCount,
+      collectedIngredientsCount: fridgeItems.where((f) => !f.isExpired).length,
+      unlockedThemeKeys: Set.unmodifiable(unlockedThemeKeys),
+    );
+  }
+
+  bool isThemeUnlocked(SmartCookSeason season) {
+    if (!season.requiresUnlock) return true;
+    return unlockedThemeKeys.contains(season.key);
+  }
+
+  ThemeUnlockStatus themeStatus(SmartCookSeason season) =>
+      ThemeUnlockEngine.evaluate(season, progressionSnapshot);
+
+  bool get checkedInToday => lastCheckInDate == _todayIsoDate();
+
+  static String _todayIsoDate() {
+    final now = DateTime.now();
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '${now.year}-$m-$d';
+  }
+
+  Future<void> _persistThemeProgress() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefThemeProgressKey,
+        jsonEncode({
+          'exp': userExp,
+          'completedRecipesCount': completedRecipesCount,
+          'streakDays': streakDays,
+          'lastCheckInDate': lastCheckInDate,
+          'quizBestScore': quizBestScore,
+          'earnedBadgesCount': earnedBadgesCount,
+          'reviewedRecipesCount': reviewedRecipesCount,
+          'completedChallengesCount': completedChallengesCount,
+          'unlockedThemeKeys': unlockedThemeKeys.toList(),
+          'completedRecipeIds': _completedRecipeIds.toList(),
+          'reviewedRecipeIds': _reviewedRecipeIds.toList(),
+          'expAwardedSavedIds': _expAwardedSavedIds.toList(),
+        }),
+      );
+    } catch (_) {}
+  }
+
+  void _restoreThemeProgressFromPrefs(SharedPreferences prefs) {
+    final raw = prefs.getString(_prefThemeProgressKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      userExp = (map['exp'] as num?)?.toInt() ?? userExp;
+      completedRecipesCount =
+          (map['completedRecipesCount'] as num?)?.toInt() ?? completedRecipesCount;
+      streakDays = (map['streakDays'] as num?)?.toInt() ?? streakDays;
+      lastCheckInDate = map['lastCheckInDate']?.toString();
+      quizBestScore = (map['quizBestScore'] as num?)?.toInt() ?? quizBestScore;
+      earnedBadgesCount =
+          (map['earnedBadgesCount'] as num?)?.toInt() ?? earnedBadgesCount;
+      reviewedRecipesCount =
+          (map['reviewedRecipesCount'] as num?)?.toInt() ?? reviewedRecipesCount;
+      completedChallengesCount =
+          (map['completedChallengesCount'] as num?)?.toInt() ?? completedChallengesCount;
+      if (map['unlockedThemeKeys'] is List) {
+        unlockedThemeKeys
+          ..clear()
+          ..addAll((map['unlockedThemeKeys'] as List).map((e) => e.toString()));
+      }
+      if (map['completedRecipeIds'] is List) {
+        _completedRecipeIds
+          ..clear()
+          ..addAll((map['completedRecipeIds'] as List).map((e) => e.toString()));
+      }
+      if (map['reviewedRecipeIds'] is List) {
+        _reviewedRecipeIds
+          ..clear()
+          ..addAll((map['reviewedRecipeIds'] as List).map((e) => e.toString()));
+      }
+      if (map['expAwardedSavedIds'] is List) {
+        _expAwardedSavedIds
+          ..clear()
+          ..addAll((map['expAwardedSavedIds'] as List).map((e) => e.toString()));
+      }
+    } catch (_) {}
+  }
   bool get demoMode => !api.isConfigured;
 
   List<CommunityPost> get publicFeedPosts =>
@@ -116,6 +365,9 @@ class AppState extends ChangeNotifier {
       seasonalTheme = SmartCookSeasonInfo.fromKey(prefs.getString(_prefSeasonKey));
       themePreference = SmartCookThemePreferenceExt.fromKey(prefs.getString(_prefModeKey));
       motionEnabled = prefs.getBool(_prefMotionKey) ?? true;
+      smartNavEnabled = prefs.getBool(_prefSmartNavKey) ?? true;
+      liquidGlassEnabled = prefs.getBool(_prefLiquidGlassKey) ?? true;
+      performanceMode = SmartCookPerformanceMode.fromKey(prefs.getString(_prefPerfModeKey));
       final savedFavs = prefs.getStringList(_prefFavSeasonsKey);
       if (savedFavs != null) {
         favoriteSeasons = savedFavs.toSet();
@@ -133,6 +385,33 @@ class AppState extends ChangeNotifier {
       }
       await _loadDemoProfileFromPrefs(prefs);
       await _loadDemoPersonalizationFromPrefs(prefs);
+      await _loadDemoHealthFromPrefs();
+      final savedServings = prefs.getInt(_prefDefaultServingsKey);
+      if (savedServings != null &&
+          savedServings >= 1 &&
+          savedServings <= 30 &&
+          familyMembers.isEmpty) {
+        servings = savedServings;
+      }
+      _restoreThemeProgressFromPrefs(prefs);
+      final savedPlanRaw = prefs.getString(_prefMealPlanKey);
+      if (savedPlanRaw != null && savedPlanRaw.isNotEmpty) {
+        try {
+          final parsed = MealPlanResult.fromJson(
+            jsonDecode(savedPlanRaw) as Map<String, dynamic>,
+            catalogRecipes: recipes,
+          );
+          if (parsed != null) {
+            mealPlan = parsed;
+            plannedRecipes = parsed.uniqueRecipes;
+            final weekKey = parsed.weekStartDate ?? isoDateKey(selectedWeekMonday);
+            _weeklyMealPlans[weekKey] = parsed;
+          }
+        } catch (_) {}
+      }
+      if (seasonalTheme.requiresUnlock && !isThemeUnlocked(seasonalTheme)) {
+        seasonalTheme = SmartCookSeason.classic;
+      }
       notifyListeners();
     } catch (_) {}
   }
@@ -202,6 +481,57 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> setSmartNavEnabled(bool value) async {
+    if (smartNavEnabled == value) return;
+    smartNavEnabled = value;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefSmartNavKey, value);
+    } catch (_) {}
+  }
+
+  Future<void> setLiquidGlassEnabled(bool value) async {
+    if (liquidGlassEnabled == value) return;
+    liquidGlassEnabled = value;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefLiquidGlassKey, value);
+    } catch (_) {}
+    if (api.isConfigured && isLoggedIn) {
+      try {
+        await api.saveThemePreference(
+          seasonalTheme.key,
+          themePreference.key,
+          liquidGlassEnabled: value,
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> setPerformanceMode(SmartCookPerformanceMode mode) async {
+    if (performanceMode == mode) return;
+    performanceMode = mode;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefPerfModeKey, mode.key);
+    } catch (_) {}
+  }
+
+  /// Thiết lập số người ăn mặc định (lưu cục bộ khi chưa dùng hồ sơ thành viên gia đình).
+  Future<void> setDefaultServings(int count) async {
+    final safeCount = count.clamp(1, 30);
+    if (servings == safeCount) return;
+    servings = safeCount;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefDefaultServingsKey, safeCount);
+    } catch (_) {}
+  }
+
   Future<void> toggleFavoriteSeason(SmartCookSeason season) async {
     if (favoriteSeasons.contains(season.key)) {
       favoriteSeasons.remove(season.key);
@@ -215,12 +545,197 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<bool> unlockTheme(SmartCookSeason season) async {
+    if (isThemeUnlocked(season)) return true;
+    if (api.isConfigured && isLoggedIn) {
+      try {
+        final res = await api.unlockThemeRemote(season.key);
+        unlockedThemeKeys.add(season.key);
+        if (res['progression'] is Map<String, dynamic>) {
+          _applyProgressionMap(res['progression'] as Map<String, dynamic>);
+        } else {
+          userExp = (res['exp'] as num?)?.toInt() ?? userExp;
+          streakDays = (res['streakDays'] as num?)?.toInt() ?? streakDays;
+          lastCheckInDate = _todayIsoDate();
+        }
+        notifyListeners();
+        await _persistThemeProgress();
+        return res['unlocked'] == true || unlockedThemeKeys.contains(season.key);
+      } catch (_) {
+        return false;
+      }
+    }
+    final status = themeStatus(season);
+    if (!status.canUnlockNow) return false;
+    unlockedThemeKeys.add(season.key);
+    userExp += 30;
+    notifyListeners();
+    await _persistThemeProgress();
+    return true;
+  }
+
+  Future<String> checkInDaily() async {
+    if (api.isConfigured && isLoggedIn) {
+      try {
+        final res = await api.checkInDailyRemote();
+        if (res['progression'] is Map<String, dynamic>) {
+          _applyProgressionMap(res['progression'] as Map<String, dynamic>);
+        } else {
+          userExp = (res['exp'] as num?)?.toInt() ?? userExp;
+          streakDays = (res['streakDays'] as num?)?.toInt() ?? streakDays;
+          lastCheckInDate = _todayIsoDate();
+        }
+        notifyListeners();
+        await _persistThemeProgress();
+        return (res['message'] ?? 'Điểm danh thành công!').toString();
+      } catch (_) {}
+    }
+    final today = _todayIsoDate();
+    if (lastCheckInDate == today) {
+      return 'Hôm nay bạn đã điểm danh rồi (Chuỗi $streakDays ngày).';
+    }
+    streakDays += 1;
+    lastCheckInDate = today;
+    userExp += 40;
+    notifyListeners();
+    await _persistThemeProgress();
+    return 'Điểm danh thành công! Chuỗi $streakDays ngày liên tục (+40 EXP).';
+  }
+
+  Future<String> submitKitchenQuizScore(
+    int score, {
+    Map<String, int>? answers,
+  }) async {
+    if (api.isConfigured && isLoggedIn && answers != null && answers.isNotEmpty) {
+      final res = await api.submitLearningQuiz(answers);
+      if (res['progression'] is Map<String, dynamic>) {
+        _applyProgressionMap(res['progression'] as Map<String, dynamic>);
+      }
+      notifyListeners();
+      await _persistThemeProgress();
+      return (res['message'] ?? 'Đã hoàn thành bài kiểm tra!').toString();
+    }
+    final clamped = score.clamp(0, 100);
+    final improved = clamped > quizBestScore;
+    if (improved) {
+      quizBestScore = clamped;
+    }
+    final gainedExp = clamped >= 60 ? 80 : 25;
+    userExp += gainedExp;
+    notifyListeners();
+    await _persistThemeProgress();
+    return clamped >= 60
+        ? 'Xuất sắc! Bạn đạt $clamped/100 điểm (+$gainedExp EXP).'
+        : 'Bạn đạt $clamped/100 điểm (+$gainedExp EXP). Đạt ≥ 60đ để vượt bài kiểm tra!';
+  }
+
+  void _applyProgressionMap(Map<String, dynamic> prog) {
+    userExp = (prog['exp'] as num?)?.toInt() ?? userExp;
+    completedRecipesCount =
+        (prog['completedRecipesCount'] as num?)?.toInt() ?? completedRecipesCount;
+    streakDays = (prog['streakDays'] as num?)?.toInt() ?? streakDays;
+    if (prog.containsKey('lastCheckInDate')) {
+      lastCheckInDate = prog['lastCheckInDate']?.toString();
+    }
+    quizBestScore = (prog['quizBestScore'] as num?)?.toInt() ?? quizBestScore;
+    earnedBadgesCount = (prog['badgesCount'] as num?)?.toInt() ?? earnedBadgesCount;
+    reviewedRecipesCount =
+        (prog['reviewedRecipesCount'] as num?)?.toInt() ?? reviewedRecipesCount;
+    completedChallengesCount =
+        (prog['completedChallengesCount'] as num?)?.toInt() ?? completedChallengesCount;
+    isVip = prog['vip'] == true;
+    vipExpiresAt = prog['vipExpiresAt']?.toString();
+    final rawUnlocked = prog['unlockedThemeKeys'];
+    if (rawUnlocked is List) {
+      unlockedThemeKeys
+        ..clear()
+        ..addAll(rawUnlocked.map((e) => e.toString()));
+    }
+  }
+
+  Future<void> refreshLearningOverview() async {
+    if (!api.isConfigured || !isLoggedIn) return;
+    try {
+      final res = await api.getLearningOverview();
+      learningOverview = res;
+      if (res['progression'] is Map<String, dynamic>) {
+        _applyProgressionMap(res['progression'] as Map<String, dynamic>);
+      }
+      notifyListeners();
+      await _persistThemeProgress();
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> completeLearningLesson(String lessonId) async {
+    if (api.isConfigured && isLoggedIn) {
+      final res = await api.completeLessonRemote(lessonId);
+      if (res['progression'] is Map<String, dynamic>) {
+        _applyProgressionMap(res['progression'] as Map<String, dynamic>);
+      }
+      await refreshLearningOverview();
+      await _persistThemeProgress();
+      notifyListeners();
+      return res;
+    }
+    userExp += 35;
+    notifyListeners();
+    await _persistThemeProgress();
+    return {'message': 'Đã hoàn thành bài học (+35 EXP)!'};
+  }
+
+  Future<String> markRecipeCompletedManually(
+    Recipe recipe, {
+    bool silent = false,
+  }) async {
+    final isFirst = _completedRecipeIds.add(recipe.id);
+    if (isFirst) {
+      completedRecipesCount += 1;
+      userExp += 50;
+    } else {
+      userExp += 15;
+    }
+    if (!silent) {
+      notifyListeners();
+    }
+    await _persistThemeProgress();
+    return isFirst
+        ? 'Đã đánh dấu hoàn thành món "${recipe.name}" (+50 EXP)!'
+        : 'Đã ghi nhận thêm lượt nấu "${recipe.name}" (+15 EXP)!';
+  }
+
+  Future<void> syncEngagementProgress({
+    required int badgesCount,
+    required int completedChallenges,
+    bool completedNewChallenge = false,
+  }) async {
+    bool changed = false;
+    if (badgesCount > earnedBadgesCount) {
+      earnedBadgesCount = badgesCount;
+      changed = true;
+    }
+    if (completedChallenges > completedChallengesCount) {
+      completedChallengesCount = completedChallenges;
+      changed = true;
+    }
+    if (completedNewChallenge) {
+      userExp += 60;
+      changed = true;
+    }
+    if (changed) {
+      notifyListeners();
+      await _persistThemeProgress();
+    }
+  }
+
   void setPreviewSeason(SmartCookSeason? season) {
     previewSeason = season;
     notifyListeners();
   }
 
-  Future<void> setSeasonalTheme(SmartCookSeason season) async {
+  Future<bool> setSeasonalTheme(SmartCookSeason season) async {
+    if (!isThemeUnlocked(season)) {
+      return false;
+    }
     seasonalTheme = season;
     previewSeason = null;
     notifyListeners();
@@ -230,9 +745,14 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     if (api.isConfigured && isLoggedIn) {
       try {
-        await api.saveThemePreference(seasonalTheme.key, themePreference.key);
+        await api.saveThemePreference(
+          seasonalTheme.key,
+          themePreference.key,
+          liquidGlassEnabled: liquidGlassEnabled,
+        );
       } catch (_) {}
     }
+    return true;
   }
 
   Future<void> setThemePreference(SmartCookThemePreference pref) async {
@@ -244,7 +764,11 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     if (api.isConfigured && isLoggedIn) {
       try {
-        await api.saveThemePreference(seasonalTheme.key, themePreference.key);
+        await api.saveThemePreference(
+          seasonalTheme.key,
+          themePreference.key,
+          liquidGlassEnabled: liquidGlassEnabled,
+        );
       } catch (_) {}
     }
   }
@@ -268,7 +792,7 @@ class AppState extends ChangeNotifier {
       imageUrl: 'assets/images/recipes/real_ca_hoi_sot_mat_ong.jpg',
       ingredients: [
         RecipeIngredient('Cá hồi fillet', 300, 'g'),
-        RecipeIngredient('Mật ong nguyên chất', 2, 'muỗng'),
+        RecipeIngredient('Mật ong nguyên chất', 2, 'muỗng canh'),
         RecipeIngredient('Tỏi băm', 2, 'tép'),
         RecipeIngredient('Chanh vàng', 0.5, 'quả'),
         RecipeIngredient('Rau bina hoặc xà lách', 100, 'g'),
@@ -375,16 +899,23 @@ class AppState extends ChangeNotifier {
       id: 'p1',
       authorId: 'demo-user-me',
       author: 'Minh Anh',
+      authorUsername: 'chef_minhanh',
+      authorAvatarUrl: 'assets/images/avatars/chef_minh_anh.jpg',
+      authorRole: 'CHEF',
+      authorSpecialty: 'Món Việt truyền thống',
+      authorRoleBadge: 'Đầu bếp món Việt',
+      authorIsDemo: true,
+      title: 'Cá hồi sốt mật ong áp chảo béo vừa đủ',
       text: 'Hôm nay mình thử làm món cá hồi sốt mật ong theo công thức của SmartCook. Sốt ngọt dịu sánh mượt, ăn cùng rau xanh rất hợp!',
       dishName: 'Cá hồi sốt mật ong',
       imageUrl: 'assets/images/recipes/real_ca_hoi_sot_mat_ong.jpg',
       isOwner: true,
-      likes: 142,
+      likes: 24,
       comments: 1,
       commentsList: [
         PostComment(
           id: 'c1',
-          author: 'Đầu bếp Hoàng',
+          author: 'Trần Hoàng Nam',
           content: 'Món này nhìn ngon mắt quá, màu sắc rất hài hòa!',
           timeAgo: '10 phút trước',
         ),
@@ -392,12 +923,19 @@ class AppState extends ChangeNotifier {
     ),
     CommunityPost(
       id: 'p2',
-      authorId: 'demo-user-linh',
-      author: 'Bếp nhà Linh',
+      authorId: '10000000-0000-4000-a000-000000000005',
+      author: 'Võ Ngọc Linh',
+      authorUsername: 'ngoclinh_chay',
+      authorAvatarUrl: 'assets/images/avatars/chef_ngoc_linh.jpg',
+      authorRole: 'CHEF',
+      authorSpecialty: 'Ẩm thực chay',
+      authorRoleBadge: 'Đầu bếp món chay',
+      authorIsDemo: true,
+      title: 'Bún gà trộn thanh mát phiên bản dễ nấu',
       text: 'Một bữa cơm trưa nhanh gọn chỉ với thịt gà và dưa leo còn trong tủ lạnh. Đừng quên tận dụng thực phẩm sắp đến hạn nhé!',
       dishName: 'Bún gà trộn thanh mát',
       imageUrl: 'assets/images/recipes/real_bun_ga_tron.jpg',
-      likes: 89,
+      likes: 18,
       comments: 0,
     ),
   ];
@@ -430,24 +968,68 @@ class AppState extends ChangeNotifier {
   String mealPlanScope = 'week';
   List<Recipe> plannedRecipes = [];
   MealPlanResult? mealPlan;
+  MealPlanResult? draftMealPlan;
+  bool mealPlanLoading = false;
+  bool mealPlanDraftLoading = false;
+  String? mealPlanDraftError;
+  bool _savingMealPlan = false;
+  DateTime selectedWeekMonday = mondayOfDate(DateTime.now());
+  final Map<String, MealPlanResult> _weeklyMealPlans = {};
   int? mealPlanMaxMinutes = 30;
   bool mealPlanPreferFridge = true;
   bool mealPlanApplyFamilyFilter = true;
   bool mealPlanBudgetSaver = false;
 
+  static DateTime mondayOfDate(DateTime date) {
+    final normalized = DateTime(date.year, date.month, date.day);
+    return normalized.subtract(Duration(days: normalized.weekday - DateTime.monday));
+  }
+
+  static String isoDateKey(DateTime date) {
+    final y = date.year.toString().padLeft(4, '0');
+    final m = date.month.toString().padLeft(2, '0');
+    final d = date.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
   // Cá nhân hóa ăn uống & hồ sơ thành viên gia đình (Mục 3)
   DietaryPreferences dietaryPreferences = DietaryPreferences();
   List<FamilyMemberProfile> familyMembers = [];
 
+  // Hồ sơ sức khỏe, BMI & mục tiêu dinh dưỡng đồng bộ toàn app
+  HealthProfileData? healthProfile;
+  BmiEvaluation? healthBmi;
+  List<WeightHistoryEntry> weightHistory = [];
+  DailyNutritionGoal? dailyNutritionGoal;
+
   int get familyServingCount => familyMembers.isEmpty ? servings : familyMembers.length;
+
+  static Set<String> _mapHealthDiets(List<String> modes) {
+    final mapped = <String>{};
+    for (final d in modes) {
+      switch (d) {
+        case 'an_chay':
+          mapped.add(DietaryMatcher.dietVegetarian);
+        case 'it_chat_beo':
+          mapped.add(DietaryMatcher.dietLowOil);
+        case 'it_duong':
+          mapped.add(DietaryMatcher.dietLowSugar);
+        case 'giau_protein':
+          mapped.add(DietaryMatcher.dietHighProtein);
+      }
+    }
+    return mapped;
+  }
 
   Set<String> get allFamilyAllergies => {
         ...dietaryPreferences.allergies,
+        if (healthProfile != null) ...healthProfile!.allergies,
         for (final m in familyMembers) ...m.allergies,
       };
 
   Set<String> get allFamilyDislikes => {
         ...dietaryPreferences.dislikes,
+        if (healthProfile != null) ...healthProfile!.dislikes,
         for (final m in familyMembers) ...m.dislikes,
       };
 
@@ -457,12 +1039,17 @@ class AppState extends ChangeNotifier {
       };
 
   Set<String> get allFamilySpecialAudiences => {
+        if (healthProfile != null && healthProfile!.pregnantOrMedicalCondition)
+          DietaryMatcher.audiencePregnant,
+        if (healthProfile != null && healthProfile!.age < 18)
+          DietaryMatcher.audienceChildren,
         for (final m in familyMembers)
           if (m.groupType != DietaryMatcher.audienceAdult) m.groupType,
       };
 
   Set<String> get allFamilyDiets => {
         ...dietaryPreferences.diets,
+        if (healthProfile != null) ..._mapHealthDiets(healthProfile!.dietModes),
         for (final m in familyMembers) ...m.diets,
       };
 
@@ -471,7 +1058,13 @@ class AppState extends ChangeNotifier {
       dietaryPreferences.likes.isNotEmpty ||
       dietaryPreferences.diets.isNotEmpty ||
       dietaryPreferences.allergies.isNotEmpty ||
-      dietaryPreferences.dislikes.isNotEmpty;
+      dietaryPreferences.dislikes.isNotEmpty ||
+      (healthProfile != null &&
+          (healthProfile!.allergies.isNotEmpty ||
+              healthProfile!.dislikes.isNotEmpty ||
+              healthProfile!.pregnantOrMedicalCondition ||
+              healthProfile!.age < 18 ||
+              healthProfile!.dietModes.any((d) => d != 'can_bang')));
 
   List<String> recipeAllergyConflicts(Recipe r) =>
       DietaryMatcher.findConflictingTerms(r, allFamilyAllergies);
@@ -558,6 +1151,7 @@ class AppState extends ChangeNotifier {
       } else {
         dietaryPreferences = next;
       }
+      await refreshHealthAndNutrition();
       notifyListeners();
       return (res['message'] ?? 'Đã lưu thiết lập sở thích ăn uống và dị ứng!').toString();
     }
@@ -684,37 +1278,54 @@ class AppState extends ChangeNotifier {
     Recipe recipe,
     int targetServings, {
     Set<String> alreadyHaveNames = const {},
+    Set<String>? onlyBuyNames,
+    Map<int, double>? customAmounts,
+    bool unknownPrices = false,
   }) async {
     final safeServings = targetServings.clamp(1, 30);
-    final scaledCost = recipe.costForServings(safeServings);
-    final ingCount = recipe.ingredients.isEmpty ? 1 : recipe.ingredients.length;
-    final rawEach = (scaledCost / ingCount).round();
-    final priceEach = ((rawEach / 1000).round() * 1000).clamp(2000, 500000);
+    final prices = unknownPrices
+        ? List<int>.filled(recipe.ingredients.length, 0)
+        : KitchenFormatter.distributeRecipeIngredientPrices(recipe, safeServings);
     final note = 'Món: ${recipe.name} ($safeServings người)';
     final haveNorm = alreadyHaveNames.map((e) => e.toLowerCase().trim()).toSet();
+    final buyNorm = onlyBuyNames?.map((e) => e.toLowerCase().trim()).toSet();
     int added = 0;
 
-    for (final ing in recipe.ingredients) {
+    for (int idx = 0; idx < recipe.ingredients.length; idx++) {
+      final ing = recipe.ingredients[idx];
       final ingLower = ing.name.toLowerCase().trim();
-      if (haveNorm.contains(ingLower)) continue;
-      final inFridge = fridgeItems.any(
-        (f) =>
-            !f.isExpired &&
-            (f.name.toLowerCase().contains(ingLower) || ingLower.contains(f.name.toLowerCase())),
-      );
-      if (inFridge) continue;
-      final alreadyQueued = shoppingItems.any(
-        (s) =>
-            !s.bought &&
-            s.name.toLowerCase().trim() == ingLower &&
-            (s.sourceNote ?? '') == note,
-      );
-      if (alreadyQueued) continue;
 
-      final scaledAmount = double.parse(
-        ing.amountForServings(safeServings, recipe.servings).toStringAsFixed(2),
+      if (buyNorm != null) {
+        if (!buyNorm.contains(ingLower)) continue;
+      } else {
+        if (haveNorm.contains(ingLower)) continue;
+        final inFridge = fridgeItems.any(
+          (f) => !f.isExpired && KitchenFormatter.namesOverlap(f.name, ing.name),
+        );
+        if (inFridge) continue;
+        final alreadyQueued = shoppingItems.any(
+          (s) =>
+              !s.bought &&
+              s.name.toLowerCase().trim() == ingLower &&
+              (s.sourceNote ?? '') == note,
+        );
+        if (alreadyQueued) continue;
+      }
+
+      final rawAmount = customAmounts?[idx] ?? ing.amountForServings(safeServings, recipe.servings);
+      final snapped = KitchenFormatter.snapPracticalQuantity(
+        rawAmount,
+        ing.unit,
+        ingredientName: ing.name,
       );
-      await addShoppingItem(ing.name, scaledAmount, ing.unit, priceEach, sourceNote: note);
+      final itemPrice = idx < prices.length ? prices[idx] : 0;
+      await addShoppingItem(
+        ing.name,
+        double.parse(snapped.amount.toStringAsFixed(2)),
+        snapped.unit,
+        itemPrice,
+        sourceNote: note,
+      );
       added++;
     }
     return added;
@@ -731,7 +1342,9 @@ class AppState extends ChangeNotifier {
   final Map<String, List<RecipeReview>> _recipeReviews = {};
 
   int get unreadNotificationsCount => notifications.where((n) => !n.read).length;
-  int get shoppingTotal => shoppingItems.where((e) => !e.bought).fold(0, (sum, item) => sum + item.price);
+  int get shoppingTotal => shoppingItems
+      .where((e) => !e.bought)
+      .fold(0, (sum, item) => sum + (item.actualPrice ?? item.price));
   int get boughtTotal => shoppingItems.where((e) => e.bought).fold(0, (sum, item) => sum + (item.actualPrice ?? item.price));
   int get expiringCount => fridgeItems.where((e) => e.daysLeft <= 2 && e.daysLeft >= 0).length;
   int get expiredCount => fridgeItems.where((e) => e.daysLeft < 0).length;
@@ -971,9 +1584,48 @@ class AppState extends ChangeNotifier {
     await api.logout();
     isLoggedIn = false;
     selectedTab = 0;
+    currentUserId = null;
+    myProfile = null;
     _remoteBookmarkedPosts = [];
     dietaryPreferences = DietaryPreferences();
     familyMembers = [];
+    healthProfile = null;
+    healthBmi = null;
+    weightHistory = [];
+    dailyNutritionGoal = null;
+    NutritionApi.resetDemoCache();
+    mealPlan = null;
+    draftMealPlan = null;
+    mealPlanDraftError = null;
+    mealPlanLoading = false;
+    mealPlanDraftLoading = false;
+    _weeklyMealPlans.clear();
+    selectedWeekMonday = mondayOfDate(DateTime.now());
+    plannedRecipes = [];
+    learningOverview = null;
+    isVip = false;
+    vipExpiresAt = null;
+    unlockedThemeKeys.clear();
+    _completedRecipeIds.clear();
+    _reviewedRecipeIds.clear();
+    _expAwardedSavedIds.clear();
+    userExp = 0;
+    completedRecipesCount = 0;
+    streakDays = 0;
+    lastCheckInDate = null;
+    quizBestScore = 0;
+    earnedBadgesCount = 0;
+    reviewedRecipesCount = 0;
+    completedChallengesCount = 0;
+    if (seasonalTheme.requiresUnlock) {
+      seasonalTheme = SmartCookSeason.classic;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefMealPlanKey);
+      await prefs.remove(_prefThemeProgressKey);
+      await prefs.remove(_prefPersonalizationKey);
+    } catch (_) {}
     notifyListeners();
   }
 
@@ -986,11 +1638,17 @@ class AppState extends ChangeNotifier {
     if (!api.isConfigured) return;
     try {
       final res = await api.getThemePreference();
-      seasonalTheme = SmartCookSeasonInfo.fromKey(res['seasonalTheme']?.toString());
+      final remoteSeason = SmartCookSeasonInfo.fromKey(res['seasonalTheme']?.toString());
+      seasonalTheme = isThemeUnlocked(remoteSeason) ? remoteSeason : SmartCookSeason.classic;
       themePreference = SmartCookThemePreferenceExt.fromKey(res['themeMode']?.toString());
+      final remoteGlass = res['liquidGlassEnabled'];
+      if (remoteGlass is bool) {
+        liquidGlassEnabled = remoteGlass;
+      }
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefSeasonKey, seasonalTheme.key);
       await prefs.setString(_prefModeKey, themePreference.key);
+      await prefs.setBool(_prefLiquidGlassKey, liquidGlassEnabled);
       notifyListeners();
     } catch (_) {}
   }
@@ -1033,6 +1691,9 @@ class AppState extends ChangeNotifier {
       await refreshStories();
       await refreshRecipeCollections();
       await refreshPersonalization();
+      await refreshHealthAndNutrition();
+      await refreshLearningOverview();
+      await syncMealPlanFromServer();
 
       final remoteNotifs = await api.getNotifications();
       if (remoteNotifs.isNotEmpty) {
@@ -1041,6 +1702,251 @@ class AppState extends ChangeNotifier {
 
       notifyListeners();
     } catch (_) {}
+  }
+
+  Future<void> syncMealPlanFromServer() async {
+    if (!api.isConfigured || !isLoggedIn) return;
+    final weekKey = isoDateKey(selectedWeekMonday);
+    try {
+      final res = await api.getActiveMealPlan(weekStart: weekKey);
+      if (res['hasPlan'] == true && res['plan'] is Map<String, dynamic>) {
+        final remotePlan = MealPlanResult.fromRemoteDto(
+          res['plan'] as Map<String, dynamic>,
+          catalogRecipes: recipes,
+        );
+        if (remotePlan != null) {
+          final key = remotePlan.weekStartDate ?? weekKey;
+          _weeklyMealPlans[key] = remotePlan;
+          mealPlan = remotePlan;
+          plannedRecipes = remotePlan.uniqueRecipes;
+          servings = remotePlan.members;
+          weeklyBudget = remotePlan.budget;
+          await _persistMealPlanLocal(remotePlan);
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> loadWeekMealPlan(DateTime weekStart) async {
+    final monday = mondayOfDate(weekStart);
+    final weekKey = isoDateKey(monday);
+    selectedWeekMonday = monday;
+    final cached = _weeklyMealPlans[weekKey];
+    mealPlan = cached;
+    plannedRecipes = cached?.uniqueRecipes ?? [];
+    if (!api.isConfigured || !isLoggedIn) {
+      notifyListeners();
+      return;
+    }
+    mealPlanLoading = true;
+    notifyListeners();
+    try {
+      final res = await api.getActiveMealPlan(weekStart: weekKey);
+      if (res['hasPlan'] == true && res['plan'] is Map<String, dynamic>) {
+        final remotePlan = MealPlanResult.fromRemoteDto(
+          res['plan'] as Map<String, dynamic>,
+          catalogRecipes: recipes,
+        );
+        if (remotePlan != null) {
+          _weeklyMealPlans[weekKey] = remotePlan;
+          mealPlan = remotePlan;
+          plannedRecipes = remotePlan.uniqueRecipes;
+        }
+      } else if (_weeklyMealPlans[weekKey] == null) {
+        mealPlan = null;
+        plannedRecipes = [];
+      }
+    } catch (_) {
+      // Giữ cache hiện có nếu mất kết nối tạm thời
+    } finally {
+      mealPlanLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _persistMealPlanLocal(MealPlanResult plan) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefMealPlanKey, jsonEncode(plan.toJson()));
+    } catch (_) {}
+  }
+
+  Future<void> _saveMealPlanToServer(MealPlanResult plan, {String scope = 'week'}) async {
+    final weekKey = plan.weekStartDate ?? isoDateKey(selectedWeekMonday);
+    _weeklyMealPlans[weekKey] = plan;
+    await _persistMealPlanLocal(plan);
+    if (!api.isConfigured || !isLoggedIn) return;
+    try {
+      final slots = <Map<String, dynamic>>[];
+      final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+      for (var d = 0; d < plan.days.length; d++) {
+        for (final m in plan.days[d]) {
+          slots.add({
+            'dayOrder': d,
+            'mealType': m.slot.apiCode,
+            if (uuidRegex.hasMatch(m.recipe.id)) 'recipeId': m.recipe.id,
+            'dishName': m.recipe.name,
+            'imageUrl': m.recipe.imageUrl,
+            'servings': plan.members,
+            'minutes': m.recipe.minutes,
+            'cost': m.cost,
+            if (m.estimatedCalories != null) 'estimatedCalories': m.estimatedCalories,
+            'aiGenerated': m.aiGenerated,
+            'ingredients': [
+              for (final i in m.recipe.ingredients)
+                {'name': i.name, 'amount': i.amount, 'unit': i.unit},
+            ],
+            'steps': m.recipe.steps,
+          });
+        }
+      }
+      if (slots.isEmpty) return;
+      final sig = '${scope}_${weekKey}_${plan.members}_${plan.budget}_${slots.map((s) => '${s['dayOrder']}:${s['mealType']}:${s['dishName']}').join('|').hashCode}';
+      final savedRes = await api.saveMealPlanRemote({
+        'title': plan.label ?? (scope == 'day' ? 'Thực đơn trong ngày' : 'Thực đơn tuần thông minh'),
+        'scope': scope,
+        'daysCount': scope == 'day' ? 1 : 7,
+        'members': plan.members,
+        'budget': plan.budget,
+        'budgetSaver': plan.budgetSaver,
+        'preferFridge': plan.preferFridge,
+        'applyFamilyFilter': mealPlanApplyFamilyFilter,
+        if (plan.maxMinutes != null) 'maxMinutes': plan.maxMinutes,
+        'weekStartDate': weekKey,
+        'source': 'planner',
+        'idempotencyKey': sig,
+        'slots': slots,
+      });
+      if (savedRes['plan'] is Map<String, dynamic>) {
+        final synced = MealPlanResult.fromRemoteDto(
+          savedRes['plan'] as Map<String, dynamic>,
+          catalogRecipes: recipes,
+        );
+        if (synced != null) {
+          _weeklyMealPlans[weekKey] = synced;
+          mealPlan = synced;
+          plannedRecipes = synced.uniqueRecipes;
+          await _persistMealPlanLocal(synced);
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadDemoHealthFromPrefs() async {
+    if (api.isConfigured) return;
+    try {
+      final nApi = NutritionApi(api);
+      final ov = await nApi.getHealthOverview();
+      if (ov.configured && ov.profile != null) {
+        healthProfile = ov.profile;
+        healthBmi = ov.bmi;
+        weightHistory = ov.weightHistory;
+      }
+    } catch (_) {}
+  }
+
+  void applyHealthOverview(HealthOverviewData overview) {
+    if (overview.configured && overview.profile != null) {
+      healthProfile = overview.profile;
+      healthBmi = overview.bmi;
+      weightHistory = overview.weightHistory;
+      final p = overview.profile!;
+      dietaryPreferences = DietaryPreferences(
+        likes: dietaryPreferences.likes,
+        diets: _mapHealthDiets(p.dietModes).toList(),
+        allergies: p.allergies,
+        dislikes: p.dislikes,
+        autoApplyFamilyFilter: dietaryPreferences.autoApplyFamilyFilter,
+      );
+      if (!api.isConfigured) {
+        _persistDemoPersonalization();
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshHealthAndNutrition() async {
+    if (!api.isConfigured) {
+      await _loadDemoHealthFromPrefs();
+      notifyListeners();
+      return;
+    }
+    try {
+      final nApi = NutritionApi(api);
+      final ov = await nApi.getHealthOverview();
+      if (ov.configured && ov.profile != null) {
+        healthProfile = ov.profile;
+        healthBmi = ov.bmi;
+        weightHistory = ov.weightHistory;
+      }
+      try {
+        dailyNutritionGoal = await nApi.getDailyGoal();
+      } catch (_) {}
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Đồng bộ lại state sau khi người dùng bấm Xác nhận một Action Preview từ SmartCook AI Hub.
+  Future<void> syncAfterAiActionConfirm(String actionType, Map<String, dynamic>? result) async {
+    final t = actionType.toUpperCase();
+    if (t == 'CREATE_MEAL_PLAN' || t == 'SAVE_MEAL_PLAN') {
+      if (result?['plan'] is Map<String, dynamic>) {
+        final remotePlan = MealPlanResult.fromRemoteDto(
+          result!['plan'] as Map<String, dynamic>,
+          catalogRecipes: recipes,
+        );
+        if (remotePlan != null) {
+          mealPlan = remotePlan;
+          plannedRecipes = remotePlan.uniqueRecipes;
+          await _persistMealPlanLocal(remotePlan);
+        }
+      } else {
+        await syncMealPlanFromServer();
+      }
+    } else if (t == 'SAVE_BMI_PROFILE') {
+      if (result?['overview'] is Map<String, dynamic>) {
+        applyHealthOverview(
+          HealthOverviewData.fromJson(result!['overview'] as Map<String, dynamic>),
+        );
+      } else {
+        await refreshHealthAndNutrition();
+      }
+    } else if (t == 'SAVE_NUTRITION_LOG') {
+      await refreshHealthAndNutrition();
+    } else if (t == 'CREATE_SHOPPING_LIST') {
+      if (api.isConfigured) {
+        final remoteShopping = await api.getShoppingItems();
+        shoppingItems = remoteShopping
+            .map((s) => ShoppingItem.fromJson(s as Map<String, dynamic>))
+            .toList();
+      }
+    } else if (t == 'ADD_FRIDGE_ITEMS') {
+      if (api.isConfigured) {
+        final remoteFridgeBody = await api.getFridgeItemsResponse();
+        final remoteFridge = (remoteFridgeBody['items'] as List<dynamic>? ?? []);
+        fridgeItems = remoteFridge
+            .map((f) => FridgeItem.fromJson(f as Map<String, dynamic>, baseUrl: api.baseUrl))
+            .where((f) => !f.isExpired)
+            .toList();
+      }
+    } else if (t == 'CREATE_COMMUNITY_POST') {
+      await refreshFeed();
+    } else if (t == 'TOGGLE_FAVORITE_RECIPE') {
+      if (api.isConfigured) {
+        final remoteRecipes = await api.getRecipes();
+        if (remoteRecipes.isNotEmpty) {
+          recipes = remoteRecipes
+              .map((r) => Recipe.fromJson(r as Map<String, dynamic>, baseUrl: api.baseUrl))
+              .toList();
+        }
+      }
+    }
+    if (api.isConfigured) {
+      await refreshLearningOverview();
+    }
+    notifyListeners();
   }
 
   // Recipes
@@ -1066,11 +1972,6 @@ class AppState extends ChangeNotifier {
         : minutes;
 
     if (api.isConfigured) {
-      String? uploadedImageUrl;
-      if (imageFile != null) {
-        final urls = await api.uploadCommunityImages([imageFile]);
-        if (urls.isNotEmpty) uploadedImageUrl = urls.first;
-      }
       final createdJson = await api.createRecipe({
         'name': name.trim(),
         'category': category.trim(),
@@ -1082,13 +1983,26 @@ class AppState extends ChangeNotifier {
         'servings': servings,
         'description': description.trim(),
         'privacy': privacyKey,
-        if (uploadedImageUrl != null) 'imageUrl': uploadedImageUrl,
         'ingredients': ingredients
             .map((i) => {'name': i.name.trim(), 'amount': i.amount, 'unit': i.unit.trim()})
             .toList(),
         'steps': steps.map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
       });
-      final created = Recipe.fromJson(createdJson, baseUrl: api.baseUrl);
+      var created = Recipe.fromJson(createdJson, baseUrl: api.baseUrl);
+      if (imageFile != null) {
+        try {
+          await api.uploadAuthorRecipeImage(created.id, imageFile);
+          final fresh = await api.getRecipes();
+          for (final item in fresh) {
+            if (item is Map<String, dynamic> && item['id']?.toString() == created.id) {
+              created = Recipe.fromJson(item, baseUrl: api.baseUrl);
+              break;
+            }
+          }
+        } catch (_) {
+          // Fallback giữ trải nghiệm mượt nếu bước Vision bận
+        }
+      }
       recipes.insert(0, created);
       if (myProfile != null) {
         myProfile!.recipesCount += 1;
@@ -1149,8 +2063,117 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Gọi Gemini AI tạo thêm các công thức món ăn phổ biến theo từ khóa người dùng tìm kiếm.
-  Future<String> aiSearchRecipes({
+  void clearAiRecipeState() {
+    _cancelAiStageTimers();
+    _aiSearchInFlight = false;
+    aiRecipeStage = AiRecipeStage.idle;
+    aiRecipeStatusMessage = '';
+    aiRecipeErrorCode = null;
+    aiRecipeRetryable = true;
+    notifyListeners();
+  }
+
+  static String _normToken(String raw) {
+    const map = {
+      'à': 'a', 'á': 'a', 'ạ': 'a', 'ả': 'a', 'ã': 'a',
+      'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ậ': 'a', 'ẩ': 'a', 'ẫ': 'a',
+      'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ặ': 'a', 'ẳ': 'a', 'ẵ': 'a',
+      'è': 'e', 'é': 'e', 'ẹ': 'e', 'ẻ': 'e', 'ẽ': 'e',
+      'ê': 'e', 'ề': 'e', 'ế': 'e', 'ệ': 'e', 'ể': 'e', 'ễ': 'e',
+      'ì': 'i', 'í': 'i', 'ị': 'i', 'ỉ': 'i', 'ĩ': 'i',
+      'ò': 'o', 'ó': 'o', 'ọ': 'o', 'ỏ': 'o', 'õ': 'o',
+      'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ộ': 'o', 'ổ': 'o', 'ỗ': 'o',
+      'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ợ': 'o', 'ở': 'o', 'ỡ': 'o',
+      'ù': 'u', 'ú': 'u', 'ụ': 'u', 'ủ': 'u', 'ũ': 'u',
+      'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ự': 'u', 'ử': 'u', 'ữ': 'u',
+      'ỳ': 'y', 'ý': 'y', 'ỵ': 'y', 'ỷ': 'y', 'ỹ': 'y',
+      'đ': 'd',
+    };
+    final sb = StringBuffer();
+    for (final ch in raw.toLowerCase().trim().split('')) {
+      sb.write(map[ch] ?? ch);
+    }
+    return sb.toString().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  /// Bước 1 (Search-First): Tra cứu công thức chính xác vs tương tự trước khi gợi ý tạo bản nháp AI.
+  RecipeDiscoveryResult discoverLocalLibrary(
+    String query, {
+    String? category,
+    String? difficulty,
+    String? ingredient,
+  }) {
+    final cleanQ = query.trim();
+    final normQ = _normToken(cleanQ);
+    if (normQ.length < 2) {
+      final res = RecipeDiscoveryResult(
+        query: cleanQ,
+        matchType: 'NONE',
+        exactMatches: const [],
+        similarMatches: const [],
+        message: 'Nhập ít nhất 2 ký tự để tìm công thức.',
+      );
+      lastRecipeDiscovery = res;
+      return res;
+    }
+
+    final qTokens = normQ
+        .split(' ')
+        .where((t) => t.length >= 2 && !{'mon', 'cach', 'lam', 'nau'}.contains(t))
+        .toList();
+
+    final exact = <Recipe>[];
+    final similar = <Recipe>[];
+    for (final r in recipes) {
+      if (category != null && category != 'Tất cả' && _normToken(r.category) != _normToken(category)) {
+        continue;
+      }
+      if (difficulty != null && difficulty != 'Tất cả') {
+        final rd = _normToken(r.difficulty);
+        final fd = _normToken(difficulty);
+        if (rd != fd && !(fd == 'de' && rd == 'rat de')) continue;
+      }
+      if (ingredient != null &&
+          ingredient.trim().isNotEmpty &&
+          !DietaryMatcher.matchesIngredientQuery(r, ingredient)) {
+        continue;
+      }
+
+      final rName = _normToken(r.name);
+      final rDesc = _normToken(r.description);
+      if (rName == normQ || rName.contains(normQ)) {
+        exact.add(r);
+        continue;
+      }
+      final hitTokens = qTokens.where((tok) => rName.contains(tok) || rDesc.contains(tok)).length;
+      final ingHit = r.ingredients.any((i) => _normToken(i.name).contains(normQ));
+      if (hitTokens > 0 || ingHit) {
+        similar.add(r);
+      }
+    }
+
+    final matchType = exact.isNotEmpty ? 'EXACT' : (similar.isNotEmpty ? 'SIMILAR' : 'NONE');
+    final msg = switch (matchType) {
+      'EXACT' => 'Tìm thấy ${exact.length} công thức cho "$cleanQ" trong thư viện.',
+      'SIMILAR' =>
+        'Món "$cleanQ" hiện chưa có công thức xác thực trong thư viện SmartCook. Dưới đây là ${similar.length} món tương tự tham khảo (không phải cùng món).',
+      _ =>
+        'Món "$cleanQ" hiện chưa có công thức xác thực trong thư viện SmartCook. Bạn có thể yêu cầu AI tạo bản nháp công thức để tham khảo.',
+    };
+    final res = RecipeDiscoveryResult(
+      query: cleanQ,
+      matchType: matchType,
+      exactMatches: exact,
+      similarMatches: similar.take(6).toList(),
+      message: msg,
+    );
+    lastRecipeDiscovery = res;
+    return res;
+  }
+
+  /// Bước 2: Người dùng chủ động bấm "Tạo công thức bằng AI" -> luôn trả về bản nháp có kiểm duyệt,
+  /// không trùng lặp request và tuyệt đối không tự chèn vào thư viện công khai chung.
+  Future<String> generateAiRecipeDrafts({
     required String query,
     String? category,
     String? difficulty,
@@ -1159,66 +2182,482 @@ class AppState extends ChangeNotifier {
   }) async {
     final cleanQuery = query.trim();
     if (cleanQuery.length < 2) {
-      throw Exception('Vui lòng nhập từ khóa món ăn (ít nhất 2 ký tự).');
-    }
-    if (api.isConfigured) {
-      final res = await api.aiSearchRecipes(
-        query: cleanQuery,
-        category: category,
-        difficulty: difficulty,
-        ingredient: ingredient,
-        audience: audience,
-      );
-      final raw = res['recipes'] as List<dynamic>? ?? [];
-      final existingIds = recipes.map((r) => r.id).toSet();
-      for (final item in raw) {
-        final r = Recipe.fromJson(item as Map<String, dynamic>, baseUrl: api.baseUrl);
-        if (existingIds.add(r.id)) {
-          recipes.insert(0, r);
-        }
-      }
+      aiRecipeStage = AiRecipeStage.validationFailed;
+      aiRecipeErrorCode = 'INVALID_INPUT';
+      aiRecipeStatusMessage = 'Vui lòng nhập từ khóa món ăn (ít nhất 2 ký tự).';
+      aiRecipeRetryable = false;
       notifyListeners();
-      return (res['message'] ?? 'AI đã tìm thêm công thức mới!').toString();
+      return aiRecipeStatusMessage;
+    }
+    if (_aiSearchInFlight) {
+      return aiRecipeStatusMessage.isNotEmpty
+          ? aiRecipeStatusMessage
+          : 'AI đang xử lý yêu cầu trước đó, vui lòng chờ giây lát...';
     }
 
-    // Chế độ demo offline
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    final demoRecipe = Recipe(
-      id: 'ai-recipe-${DateTime.now().microsecondsSinceEpoch}',
-      name: '$cleanQuery kiểu nhà làm đặc biệt',
-      category: (category != null && category != 'Tất cả') ? category : 'Bữa sáng',
-      minutes: 20,
-      prepMinutes: 8,
-      cookMinutes: 12,
+    _aiSearchInFlight = true;
+    _cancelAiStageTimers();
+    aiRecipeLastQuery = cleanQuery;
+    aiRecipeErrorCode = null;
+    aiRecipeRetryable = true;
+    aiRecipeStage = AiRecipeStage.sendingRequest;
+    aiRecipeStatusMessage = AiRecipeStage.sendingRequest.defaultLabel;
+    notifyListeners();
+
+    if (api.isConfigured) {
+      _aiStageTimers.add(Timer(const Duration(milliseconds: 550), () {
+        if (!_aiSearchInFlight) return;
+        aiRecipeStage = AiRecipeStage.analyzingDish;
+        aiRecipeStatusMessage = AiRecipeStage.analyzingDish.defaultLabel;
+        notifyListeners();
+      }));
+      _aiStageTimers.add(Timer(const Duration(milliseconds: 1400), () {
+        if (!_aiSearchInFlight) return;
+        aiRecipeStage = AiRecipeStage.buildingRecipe;
+        aiRecipeStatusMessage = AiRecipeStage.buildingRecipe.defaultLabel;
+        notifyListeners();
+      }));
+      _aiStageTimers.add(Timer(const Duration(milliseconds: 2600), () {
+        if (!_aiSearchInFlight) return;
+        aiRecipeStage = AiRecipeStage.validatingRecipe;
+        aiRecipeStatusMessage = AiRecipeStage.validatingRecipe.defaultLabel;
+        notifyListeners();
+      }));
+
+      try {
+        final res = await api.aiSearchRecipes(
+          query: cleanQuery,
+          category: category,
+          difficulty: difficulty,
+          ingredient: ingredient,
+          audience: audience,
+        );
+        _cancelAiStageTimers();
+
+        final statusStr = (res['status'] ?? 'SUCCESS').toString();
+        final rawList = (res['drafts'] ?? res['recipes']) as List<dynamic>? ?? [];
+        if (statusStr == 'INSUFFICIENT_RELIABLE_INFO' || rawList.isEmpty) {
+          aiRecipeStage = AiRecipeStage.insufficientInfo;
+          aiRecipeErrorCode = (res['errorCode'] ?? 'INSUFFICIENT_RELIABLE_INFO').toString();
+          aiRecipeRetryable = res['retryable'] != false;
+          aiRecipeStatusMessage = (res['message'] ??
+                  'AI chưa tìm được công thức đủ tin cậy cho "$cleanQuery".')
+              .toString();
+          aiDraftRecipes = [];
+          notifyListeners();
+          return aiRecipeStatusMessage;
+        }
+
+        final parsedDrafts = rawList
+            .whereType<Map<String, dynamic>>()
+            .map((e) => Recipe.fromJson(e, baseUrl: api.baseUrl))
+            .toList();
+
+        aiDraftRecipes = parsedDrafts;
+        aiRecipeStage = AiRecipeStage.ready;
+        aiRecipeErrorCode = null;
+        aiRecipeRetryable = false;
+        aiRecipeStatusMessage = (res['message'] ??
+                'Đã tạo ${parsedDrafts.length} bản nháp công thức cho "$cleanQuery" (AI đề xuất – Cần kiểm tra).')
+            .toString();
+        notifyListeners();
+        return aiRecipeStatusMessage;
+      } on AiRecipeException catch (e) {
+        _cancelAiStageTimers();
+        aiRecipeStage = _stageForErrorCode(e.errorCode);
+        aiRecipeErrorCode = e.errorCode;
+        aiRecipeRetryable = e.retryable;
+        aiRecipeStatusMessage = e.message;
+        notifyListeners();
+        return aiRecipeStatusMessage;
+      } catch (e) {
+        _cancelAiStageTimers();
+        aiRecipeStage = AiRecipeStage.networkError;
+        aiRecipeErrorCode = 'NETWORK_ERROR';
+        aiRecipeRetryable = true;
+        aiRecipeStatusMessage =
+            'Không thể hoàn tất yêu cầu AI: ${e.toString().replaceFirst('Exception: ', '')}';
+        notifyListeners();
+        return aiRecipeStatusMessage;
+      } finally {
+        _cancelAiStageTimers();
+        _aiSearchInFlight = false;
+      }
+    }
+
+    // Chế độ offline demo: mô phỏng đầy đủ từng bước & trả về bản nháp có kiểm duyệt chuẩn
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      aiRecipeStage = AiRecipeStage.analyzingDish;
+      aiRecipeStatusMessage = AiRecipeStage.analyzingDish.defaultLabel;
+      notifyListeners();
+
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      aiRecipeStage = AiRecipeStage.validatingRecipe;
+      aiRecipeStatusMessage = AiRecipeStage.validatingRecipe.defaultLabel;
+      notifyListeners();
+
+      final draft = _buildOfflineValidatedDraft(
+        cleanQuery,
+        category: category,
+        difficulty: difficulty,
+      );
+      aiDraftRecipes = [draft];
+      aiRecipeStage = AiRecipeStage.ready;
+      aiRecipeErrorCode = null;
+      aiRecipeRetryable = false;
+      aiRecipeStatusMessage =
+          'Đã tạo bản nháp công thức cho "$cleanQuery" (AI đề xuất – Cần kiểm tra).';
+      notifyListeners();
+      return aiRecipeStatusMessage;
+    } finally {
+      _aiSearchInFlight = false;
+    }
+  }
+
+  /// Giữ tương thích chữ ký cũ, uỷ quyền sang luồng bản nháp an toàn.
+  Future<String> aiSearchRecipes({
+    required String query,
+    String? category,
+    String? difficulty,
+    String? ingredient,
+    String? audience,
+  }) {
+    return generateAiRecipeDrafts(
+      query: query,
+      category: category,
+      difficulty: difficulty,
+      ingredient: ingredient,
+      audience: audience,
+    );
+  }
+
+  static AiRecipeStage _stageForErrorCode(String code) {
+    return switch (code) {
+      'API_KEY_MISSING' || 'API_KEY_INVALID' => AiRecipeStage.apiKeyError,
+      'QUOTA_EXCEEDED' => AiRecipeStage.quotaError,
+      'TIMEOUT' => AiRecipeStage.timeoutError,
+      'INVALID_JSON' => AiRecipeStage.parseError,
+      'VALIDATION_FAILED' => AiRecipeStage.validationFailed,
+      'INSUFFICIENT_RELIABLE_INFO' => AiRecipeStage.insufficientInfo,
+      _ => AiRecipeStage.networkError,
+    };
+  }
+
+  Recipe _buildOfflineValidatedDraft(
+    String cleanQuery, {
+    String? category,
+    String? difficulty,
+  }) {
+    final normQ = _normToken(cleanQuery);
+    final isTaiYen = normQ.contains('tai yen');
+    if (isTaiYen) {
+      return Recipe(
+        id: 'ai-draft-${DateTime.now().microsecondsSinceEpoch}',
+        name: 'Bánh tai yến truyền thống (Bản nháp AI)',
+        category: (category != null && category != 'Tất cả') ? category : 'Bữa sáng',
+        minutes: 35,
+        prepMinutes: 15,
+        cookMinutes: 20,
+        difficulty: (difficulty != null && difficulty != 'Tất cả') ? difficulty : 'Dễ',
+        cost: 42000,
+        servings: 4,
+        description:
+            'Bánh tai yến miền Tây giòn rìa, mềm dẻo chính giữa với hương nước cốt dừa dịu nhẹ.',
+        ingredients: [
+          RecipeIngredient('Bột gạo tẻ', 200, 'g', role: 'nguyên liệu chính'),
+          RecipeIngredient('Bột năng', 50, 'g', role: 'tạo độ dẻo'),
+          RecipeIngredient('Đường cát trắng', 120, 'g', role: 'tạo ngọt'),
+          RecipeIngredient('Nước cốt dừa', 150, 'ml', role: 'tạo béo'),
+          RecipeIngredient('Nước ấm', 180, 'ml', role: 'hòa bột'),
+          RecipeIngredient('Dầu ăn', 350, 'ml', role: 'chiên ngập dầu'),
+        ],
+        steps: [
+          'Pha bột: Hòa tan 200g bột gạo tẻ, 50g bột năng và 120g đường cát trắng với 180ml nước ấm và 150ml nước cốt dừa rồi ủ bột 30 phút (Dấu hiệu đạt: Bột mịn không lợn cợn).',
+          'Chiên bánh: Làm nóng 350ml dầu ăn ở lửa vừa, đổ từng muôi bột vào giữa chảo chiên tới khi rìa bánh xòe vàng giòn (Dấu hiệu đạt: Viền xù vàng giòn, giữa nổi chóp).',
+        ],
+        stepDurations: const [15, 20],
+        recipeSource: 'AI_GENERATED',
+        contentVerificationStatus: 'AI_UNVERIFIED',
+        isAiDraft: true,
+        isOwner: true,
+        privacyKey: 'private',
+        privacy: 'Bản nháp AI (Chưa lưu)',
+        tools: const ['Chảo sâu lòng', 'Tô trộn bột', 'Muôi tròn', 'Vợt vớt dầu'],
+        tips: const [
+          'Ủ bột tối thiểu 30 phút giúp bánh có viền ren đẹp và không bị chai.',
+          'Giữ dầu ở lửa vừa; dầu quá nóng làm viền cháy trước khi tâm bánh chín.',
+        ],
+        safetyNotes: 'Cẩn thận dầu nóng bắn khi đổ bột lỏng vào tâm chảo.',
+        regionVariantsNote: 'Miền Tây thường thêm nước cốt dừa; phiên bản lá dứa thay phần nước ấm bằng nước lá dứa.',
+        detailedSteps: const [
+          AiRecipeStep(
+            action: 'Pha & ủ bột',
+            instruction: 'Hòa tan bột gạo tẻ, bột năng, đường cát với nước ấm và nước cốt dừa.',
+            ingredientsUsed: ['Bột gạo tẻ', 'Bột năng', 'Đường cát trắng', 'Nước ấm', 'Nước cốt dừa'],
+            minutes: 15,
+            doneCue: 'Bột sánh mịn đều, để nghỉ 30 phút',
+          ),
+          AiRecipeStep(
+            action: 'Chiên vàng giòn',
+            instruction: 'Làm nóng chảo sâu lòng với dầu ăn rồi đổ thẳng đứng một muôi bột vào giữa.',
+            ingredientsUsed: ['Dầu ăn'],
+            minutes: 20,
+            doneCue: 'Rìa bánh xòe giòn vàng đều, giữa phồng dẻo',
+          ),
+        ],
+        nutritionEstimate: const AiNutritionEstimate(
+          calories: 255,
+          protein: 3.1,
+          carbs: 43.0,
+          fat: 8.2,
+          isEstimate: true,
+          note: 'Ước lượng tham khảo cho 1 khẩu phần từ công thức AI.',
+        ),
+        validationSummary: 'Đã đối chiếu đầy đủ 6/6 nguyên liệu và các bước nấu.',
+      );
+    }
+
+    return Recipe(
+      id: 'ai-draft-${DateTime.now().microsecondsSinceEpoch}',
+      name: cleanQuery,
+      category: (category != null && category != 'Tất cả') ? category : 'Bữa tối',
+      minutes: 25,
+      prepMinutes: 10,
+      cookMinutes: 15,
       difficulty: (difficulty != null && difficulty != 'Tất cả') ? difficulty : 'Dễ',
-      cost: 45000,
+      cost: 55000,
       servings: 2,
-      description: 'Công thức biến tấu phổ biến cho $cleanQuery, nhanh gọn và dễ làm tại nhà.',
+      description: 'Bản nháp gợi ý cho món $cleanQuery để bạn xem, chỉnh sửa và lưu cá nhân.',
       ingredients: [
-        RecipeIngredient(cleanQuery, 2, 'phần'),
-        RecipeIngredient('Gia vị cơ bản', 1, 'phần'),
+        RecipeIngredient(cleanQuery, 300, 'g', role: 'nguyên liệu chính'),
+        RecipeIngredient('Hành tím băm', 15, 'g', role: 'tạo thơm'),
+        RecipeIngredient('Dầu ăn', 1, 'muỗng canh', role: 'chế biến'),
+        RecipeIngredient('Nước mắm', 1, 'muỗng canh', role: 'gia vị'),
       ],
       steps: [
-        'Sơ chế sạch các nguyên liệu chuẩn bị cho món $cleanQuery.',
-        'Chế biến và nêm nếm gia vị vừa ăn trên lửa vừa rồi thưởng thức nóng.',
+        'Sơ chế sạch $cleanQuery và băm nhỏ 15g hành tím (Dấu hiệu đạt: Nguyên liệu ráo nước).',
+        'Phi thơm hành tím với 1 muỗng canh dầu ăn, chế biến $cleanQuery cùng 1 muỗng canh nước mắm trong 15 phút tới khi chín đều (Dấu hiệu đạt: Món thơm chín, vị vừa miệng).',
       ],
+      stepDurations: const [10, 15],
+      recipeSource: 'AI_GENERATED',
+      contentVerificationStatus: 'AI_UNVERIFIED',
+      isAiDraft: true,
+      isOwner: true,
+      privacyKey: 'private',
+      privacy: 'Bản nháp AI (Chưa lưu)',
+      tools: const ['Chảo hoặc nồi', 'Thớt và dao'],
+      tips: const ['Nêm nếm từng chút theo khẩu vị gia đình trước khi tắt bếp.'],
+      safetyNotes: 'Đảm bảo nguyên liệu tươi sạch và nấu chín kỹ trước khi dùng.',
+      validationSummary: 'Đã kiểm tra định lượng & tính nhất quán nguyên liệu.',
     );
-    recipes.insert(0, demoRecipe);
+  }
+
+  /// Yêu cầu AI điều chỉnh một bản nháp đang mở.
+  Future<Recipe> adjustAiRecipeDraft(Recipe draft, String instruction) async {
+    final cleanInst = instruction.trim();
+    if (cleanInst.length < 2) {
+      throw Exception('Vui lòng nhập yêu cầu điều chỉnh cụ thể.');
+    }
+    if (api.isConfigured) {
+      final res = await api.adjustAiDraft(
+        draft: draft.toJson(),
+        instruction: cleanInst,
+      );
+      final updatedJson = res['draft'] as Map<String, dynamic>?;
+      if (updatedJson == null) {
+        throw Exception('Không nhận được bản nháp sau khi điều chỉnh.');
+      }
+      final updated = Recipe.fromJson(updatedJson, baseUrl: api.baseUrl);
+      _replaceDraftInList(draft.id, updated);
+      notifyListeners();
+      return updated;
+    }
+
+    // Chế độ offline demo: áp dụng điều chỉnh đơn giản & cập nhật bản nháp
+    final lower = _normToken(cleanInst);
+    final updatedIngs = draft.ingredients.map((ing) {
+      double nextAmt = ing.amount;
+      if ((lower.contains('it ngot') || lower.contains('giam duong')) &&
+          _normToken(ing.name).contains('duong')) {
+        nextAmt = double.parse((ing.amount * 0.7).toStringAsFixed(1));
+      } else if ((lower.contains('it dau') || lower.contains('giam dau')) &&
+          _normToken(ing.name).contains('dau')) {
+        nextAmt = double.parse((ing.amount * 0.6).toStringAsFixed(1));
+      }
+      return RecipeIngredient(ing.name, nextAmt > 0 ? nextAmt : 1, ing.unit, role: ing.role);
+    }).toList();
+
+    final updated = Recipe(
+      id: draft.id,
+      name: draft.name,
+      category: draft.category,
+      minutes: draft.minutes,
+      prepMinutes: draft.prepMinutes,
+      cookMinutes: draft.cookMinutes,
+      difficulty: draft.difficulty,
+      cost: draft.cost,
+      servings: draft.servings,
+      description: '${draft.description} (Đã điều chỉnh: $cleanInst)',
+      ingredients: updatedIngs,
+      steps: draft.steps,
+      stepDurations: draft.stepDurations,
+      recipeSource: 'AI_GENERATED',
+      contentVerificationStatus: 'AI_UNVERIFIED',
+      isAiDraft: true,
+      isOwner: true,
+      privacyKey: 'private',
+      privacy: 'Bản nháp AI (Chưa lưu)',
+      tools: draft.tools,
+      tips: draft.tips,
+      safetyNotes: draft.safetyNotes,
+      regionVariantsNote: draft.regionVariantsNote,
+      detailedSteps: draft.detailedSteps,
+      nutritionEstimate: draft.nutritionEstimate,
+      validationSummary: 'Đã điều chỉnh theo yêu cầu "$cleanInst".',
+    );
+    _replaceDraftInList(draft.id, updated);
     notifyListeners();
-    return 'AI đã gợi ý thêm 1 công thức mới cho "$cleanQuery"!';
+    return updated;
+  }
+
+  void updateLocalAiDraft(Recipe updated) {
+    _replaceDraftInList(updated.id, updated);
+    notifyListeners();
+  }
+
+  void _replaceDraftInList(String oldId, Recipe replacement) {
+    final idx = aiDraftRecipes.indexWhere((d) => d.id == oldId);
+    if (idx >= 0) {
+      aiDraftRecipes[idx] = replacement;
+    } else {
+      aiDraftRecipes.insert(0, replacement);
+    }
+  }
+
+  /// Lưu bản nháp AI (đã xem hoặc đã chỉnh sửa) vào thư viện cá nhân riêng tư (privacy = private),
+  /// không tự động đưa vào thư viện công khai chung.
+  Future<Recipe> saveAiDraftToPersonalLibrary(Recipe draft, {String? collectionId}) async {
+    if (api.isConfigured) {
+      final res = await api.saveAiDraftToPersonalLibrary(
+        draftPayload: draft.toJson(),
+        collectionId: collectionId,
+      );
+      final savedJson = res['recipe'] as Map<String, dynamic>?;
+      if (savedJson == null) {
+        throw Exception('Không nhận được công thức sau khi lưu.');
+      }
+      final saved = Recipe.fromJson(savedJson, baseUrl: api.baseUrl);
+      aiDraftRecipes.removeWhere((d) => d.id == draft.id);
+      recipes.removeWhere((r) => r.id == saved.id);
+      recipes.insert(0, saved);
+      if (collectionId != null && collectionId.isNotEmpty) {
+        await refreshRecipeCollections();
+      }
+      notifyListeners();
+      return saved;
+    }
+
+    // Chế độ offline demo: lưu bản nháp thành công thức cá nhân PRIVATE
+    final savedLocal = Recipe(
+      id: 'ai-personal-${DateTime.now().microsecondsSinceEpoch}',
+      name: draft.name,
+      category: draft.category,
+      minutes: draft.minutes,
+      prepMinutes: draft.prepMinutes,
+      cookMinutes: draft.cookMinutes,
+      difficulty: draft.difficulty,
+      cost: draft.cost,
+      servings: draft.servings,
+      description: draft.description,
+      ingredients: draft.ingredients,
+      steps: draft.steps,
+      stepDurations: draft.stepDurations,
+      authorId: currentUserId,
+      authorName: displayName,
+      isOwner: true,
+      privacyKey: 'private',
+      privacy: 'Chỉ mình tôi',
+      recipeSource: 'AI_PERSONAL',
+      contentVerificationStatus: 'AI_UNVERIFIED',
+      isAiDraft: false,
+      tools: draft.tools,
+      tips: draft.tips,
+      safetyNotes: draft.safetyNotes,
+      regionVariantsNote: draft.regionVariantsNote,
+      detailedSteps: draft.detailedSteps,
+      nutritionEstimate: draft.nutritionEstimate,
+      validationSummary: draft.validationSummary,
+    );
+    aiDraftRecipes.removeWhere((d) => d.id == draft.id);
+    recipes.insert(0, savedLocal);
+    if (collectionId != null && collectionId.isNotEmpty) {
+      for (final col in recipeCollections) {
+        if (col.id == collectionId && !col.recipeIds.contains(savedLocal.id)) {
+          col.recipeIds.add(savedLocal.id);
+        }
+      }
+    }
+    notifyListeners();
+    return savedLocal;
+  }
+
+  /// Báo cáo công thức / bản nháp AI chưa chính xác.
+  Future<String> reportRecipeIssue({
+    required Recipe recipe,
+    required String reason,
+    String details = '',
+  }) async {
+    if (api.isConfigured) {
+      final res = await api.reportInaccurateRecipe(
+        recipeId: recipe.isAiDraft ? null : recipe.id,
+        dishName: recipe.name,
+        reason: reason,
+        details: details,
+        recipeSource: recipe.recipeSource,
+        snapshot: recipe.toJson(),
+      );
+      return (res['message'] ?? 'SmartCook đã tiếp nhận báo cáo.').toString();
+    }
+    return 'SmartCook đã ghi nhận báo cáo cho "${recipe.name}".';
+  }
+
+  bool isRecipeSaved(Recipe recipe) {
+    for (final r in recipes) {
+      if (r.id == recipe.id) return r.saved;
+    }
+    return recipe.saved;
+  }
+
+  void _setRecipeSavedById(String recipeId, bool saved, {Recipe? target}) {
+    if (target != null) {
+      target.saved = saved;
+    }
+    for (final r in recipes) {
+      if (r.id == recipeId) {
+        r.saved = saved;
+      }
+    }
   }
 
   Future<void> toggleSaved(Recipe recipe) async {
-    final previous = recipe.saved;
-    recipe.saved = !previous;
+    final previous = isRecipeSaved(recipe);
+    final next = !previous;
+    _setRecipeSavedById(recipe.id, next, target: recipe);
+    if (next && _expAwardedSavedIds.add(recipe.id)) {
+      userExp += 15;
+    }
     notifyListeners();
+    if (next) {
+      _persistThemeProgress();
+    }
     if (api.isConfigured) {
       try {
         final saved = await api.toggleFavoriteRecipe(recipe.id);
-        recipe.saved = saved;
+        _setRecipeSavedById(recipe.id, saved, target: recipe);
         notifyListeners();
       } catch (e) {
-        recipe.saved = previous;
+        _setRecipeSavedById(recipe.id, previous, target: recipe);
         errorMessage = e.toString().replaceFirst('Exception: ', '');
         notifyListeners();
         rethrow;
@@ -1250,18 +2689,35 @@ class AppState extends ChangeNotifier {
     Recipe recipe, {
     required int rating,
     required String comment,
+    bool cookedTested = false,
+    int? accuracyRating,
+    String? feasibilityNote,
   }) async {
     final safeRating = rating.clamp(1, 5);
+    final safeAcc = accuracyRating?.clamp(1, 5);
     final cleanComment = comment.trim();
     if (api.isConfigured) {
       final res = await api.submitRecipeReview(
         recipe.id,
         rating: safeRating,
         comment: cleanComment,
+        cookedTested: cookedTested,
+        accuracyRating: safeAcc,
+        feasibilityNote: feasibilityNote,
       );
       recipe.rating = (res['rating'] as num?)?.toDouble() ?? recipe.rating;
       recipe.reviewCount = (res['reviewCount'] as num?)?.toInt() ?? recipe.reviewCount;
+      recipe.cookedTestedCount = (res['cookedTestedCount'] as num?)?.toInt() ?? recipe.cookedTestedCount;
+      recipe.accuracyRating = (res['accuracyRating'] as num?)?.toDouble() ?? recipe.accuracyRating;
       await fetchRecipeReviews(recipe);
+      if (_reviewedRecipeIds.add(recipe.id)) {
+        reviewedRecipesCount += 1;
+        userExp += cookedTested ? 45 : 35;
+      } else {
+        userExp += 10;
+      }
+      await _persistThemeProgress();
+      notifyListeners();
       return (res['message'] ?? 'Đã gửi đánh giá món ăn!').toString();
     }
 
@@ -1278,6 +2734,9 @@ class AppState extends ChangeNotifier {
         authorAvatarUrl: myProfile?.avatarUrl,
         rating: safeRating,
         comment: cleanComment,
+        cookedTested: cookedTested,
+        accuracyRating: safeAcc,
+        feasibilityNote: feasibilityNote,
         isOwner: true,
         createdAt: DateTime.now(),
         updatedAt: DateTime.now(),
@@ -1287,8 +2746,25 @@ class AppState extends ChangeNotifier {
     final avg = list.fold<int>(0, (s, r) => s + r.rating) / list.length;
     recipe.rating = double.parse(avg.toStringAsFixed(1));
     recipe.reviewCount = list.length;
+    recipe.cookedTestedCount = list.where((r) => r.cookedTested).length;
+    final accReviews = list.where((r) => r.accuracyRating != null).toList();
+    if (accReviews.isNotEmpty) {
+      recipe.accuracyRating = double.parse(
+        (accReviews.fold<int>(0, (s, r) => s + r.accuracyRating!) / accReviews.length)
+            .toStringAsFixed(1),
+      );
+    }
+    if (_reviewedRecipeIds.add(recipe.id)) {
+      reviewedRecipesCount += 1;
+      userExp += cookedTested ? 45 : 35;
+    } else {
+      userExp += 10;
+    }
+    await _persistThemeProgress();
     notifyListeners();
-    return 'Cảm ơn bạn đã đánh giá món ăn!';
+    return cookedTested
+        ? 'Cảm ơn bạn đã nấu thử và đánh giá độ chuẩn của công thức!'
+        : 'Cảm ơn bạn đã đánh giá món ăn!';
   }
 
   Future<String> deleteRecipeReview(Recipe recipe, String reviewId) async {
@@ -1422,6 +2898,8 @@ class AppState extends ChangeNotifier {
     }
     fridgeItems.insert(0, item);
     purgeExpiredFridgeItemsLocally();
+    userExp += 15;
+    await _persistThemeProgress();
     notifyListeners();
   }
 
@@ -1526,22 +3004,23 @@ class AppState extends ChangeNotifier {
 
     for (final ing in recipe.ingredients) {
       final needed = ing.amountForServings(targetServings, recipe.servings);
-      final targetLower = ing.name.toLowerCase();
       for (final item in sorted) {
         if (toRemove.contains(item.id)) continue;
-        final itemLower = item.name.toLowerCase();
-        if (itemLower.contains(targetLower) || targetLower.contains(itemLower)) {
+        if (KitchenFormatter.namesOverlap(item.name, ing.name)) {
+          final deductQty =
+              KitchenFormatter.convertQuantity(needed, ing.unit, item.unit) ?? needed;
           touched++;
-          if (item.quantity <= needed + 0.0005) {
+          if (item.quantity <= deductQty + 0.0005) {
             toRemove.add(item.id);
           } else {
-            item.quantity = double.parse((item.quantity - needed).toStringAsFixed(2));
+            item.quantity = double.parse((item.quantity - deductQty).toStringAsFixed(2));
           }
           break;
         }
       }
     }
     fridgeItems.removeWhere((e) => toRemove.contains(e.id));
+    await markRecipeCompletedManually(recipe, silent: true);
     notifyListeners();
     return touched == 0
         ? 'Không tìm thấy nguyên liệu trùng khớp trong tủ lạnh để trừ.'
@@ -1784,13 +3263,45 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> updateShoppingItemQuantity(
+    ShoppingItem item,
+    double newAmount, {
+    String? unit,
+  }) async {
+    if (newAmount <= 0) return;
+    final prevAmount = item.amount;
+    if (item.price > 0 && prevAmount > 0) {
+      final scaled = ((item.price * (newAmount / prevAmount)) / 1000).round() * 1000;
+      item.price = scaled.clamp(1000, 2000000);
+    }
+    item.amount = double.parse(newAmount.toStringAsFixed(2));
+    if (unit != null && unit.trim().isNotEmpty) {
+      item.unit = unit.trim();
+    }
+    notifyListeners();
+    if (api.isConfigured) {
+      try {
+        final saved = await api.updateShoppingItem(
+          item.id,
+          amount: item.amount,
+          unit: item.unit,
+          price: item.price,
+        );
+        item.amount = (saved['amount'] as num?)?.toDouble() ?? item.amount;
+        item.unit = (saved['unit'] ?? item.unit).toString();
+        item.price = (saved['price'] as num?)?.toInt() ?? item.price;
+        notifyListeners();
+      } catch (_) {}
+    }
+  }
+
   Future<void> replaceShoppingItemWithSubstitute(
     ShoppingItem item,
     String newName,
     int newPrice,
   ) async {
     item.name = newName.trim();
-    item.price = newPrice < 1000 ? 1000 : newPrice;
+    item.price = newPrice <= 0 ? 0 : (newPrice < 1000 ? 1000 : newPrice);
     item.actualPrice = null;
     notifyListeners();
     if (api.isConfigured) {
@@ -1869,14 +3380,32 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
     final bought = shoppingItems.where((e) => e.bought).toList();
+    final now = DateTime.now();
     for (final b in bought) {
-      fridgeItems.add(FridgeItem(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        name: b.name,
-        quantity: b.amount,
-        unit: b.unit,
-        expiry: DateTime.now().add(const Duration(days: 4)),
-      ));
+      FridgeItem? existing;
+      double addQty = b.amount;
+      for (final f in fridgeItems) {
+        if (f.isExpired) continue;
+        if (!KitchenFormatter.namesOverlap(f.name, b.name)) continue;
+        final converted = KitchenFormatter.convertQuantity(b.amount, b.unit, f.unit);
+        if (converted != null) {
+          existing = f;
+          addQty = converted;
+          break;
+        }
+      }
+      if (existing != null) {
+        existing.quantity = double.parse((existing.quantity + addQty).toStringAsFixed(2));
+      } else {
+        fridgeItems.add(FridgeItem(
+          id: '${now.microsecondsSinceEpoch}-$count',
+          name: b.name,
+          quantity: b.amount,
+          unit: b.unit,
+          addedDate: now,
+          expiry: now.add(const Duration(days: 4)),
+        ));
+      }
       count++;
     }
     shoppingItems.removeWhere((e) => e.bought);
@@ -1895,10 +3424,17 @@ class AppState extends ChangeNotifier {
       extraNotes.add('Đã tự động lọc thực đơn phù hợp hồ sơ gia đình & loại trừ nguyên liệu dị ứng/không thích.');
       return strictMatches;
     }
-    final allergySafe = recipes.where((r) => recipeAllergyConflicts(r).isEmpty).toList();
-    if (allergySafe.length >= 3) {
+    final allergySafe = recipes
+        .where((r) => DietaryMatcher.matchesFamilyProfile(
+              r,
+              requiredAudiences: allFamilySpecialAudiences,
+              requiredDiets: const {},
+              excludedTerms: allFamilyAllergies,
+            ))
+        .toList();
+    if (allergySafe.isNotEmpty) {
       extraNotes.add(
-        'Một số tiêu chí gia đình quá chặt nên đã mở rộng nhẹ (vẫn tuyệt đối tránh nguyên liệu dị ứng).',
+        'Một số tiêu chí khẩu vị quá chặt nên đã mở rộng nhẹ (vẫn tuyệt đối tránh nguyên liệu dị ứng & nhóm nhạy cảm).',
       );
       return allergySafe;
     }
@@ -2039,11 +3575,89 @@ class AppState extends ChangeNotifier {
 
     mealPlan = plan;
     plannedRecipes = plan.uniqueRecipes;
+    _saveMealPlanToServer(plan, scope: safeScope);
 
     if (syncShopping) {
       addMealPlanToShopping(dayIndex: safeScope == 'day' ? selectedDayIndex : null);
     }
     notifyListeners();
+  }
+
+  /// Thêm nhanh 1 món (ví dụ từ AI RecipeVisualCard) vào ngày & bữa chỉ định trong Thực đơn.
+  Future<void> addSingleRecipeToMealPlan(
+    Recipe recipe, {
+    MealSlot slot = MealSlot.dinner,
+    int dayIndex = 0,
+  }) async {
+    final safeDay = dayIndex.clamp(0, MealPlanner.daysInWeek - 1);
+    final baseDays = (mealPlan != null && mealPlan!.days.length == MealPlanner.daysInWeek)
+        ? [for (final d in mealPlan!.days) List<PlannedMeal>.from(d)]
+        : List.generate(MealPlanner.daysInWeek, (_) => <PlannedMeal>[]);
+
+    final dayMeals = baseDays[safeDay];
+    dayMeals.removeWhere((m) => m.slot == slot && m.recipe.id == recipe.id);
+    dayMeals.add(PlannedMeal(
+      day: safeDay,
+      slot: slot,
+      recipe: recipe,
+      cost: recipe.costForServings(servings),
+    ));
+
+    final updated = MealPlanResult(
+      days: baseDays,
+      budget: weeklyBudget,
+      members: servings,
+      maxMinutes: mealPlanMaxMinutes,
+      preferFridge: mealPlanPreferFridge,
+      budgetSaver: mealPlanBudgetSaver,
+      label: mealPlan?.label ?? 'Thực đơn tuần',
+      notes: [
+        'Đã thêm "${recipe.name}" vào thực đơn.',
+        ...?mealPlan?.notes.take(4),
+      ],
+    );
+    mealPlan = updated;
+    plannedRecipes = updated.uniqueRecipes;
+    notifyListeners();
+    await _saveMealPlanToServer(updated, scope: mealPlanScope);
+  }
+
+  /// Tải & kiểm duyệt ảnh AI Vision cho tác giả công thức.
+  Future<String> uploadAndVerifyAuthorRecipeImage(String recipeId, XFile file) async {
+    if (!api.isConfigured) {
+      throw Exception('Cần kết nối máy chủ để xác minh ảnh.');
+    }
+    final res = await api.uploadAuthorRecipeImage(recipeId, file);
+    await _refreshRecipesCatalogFromServer();
+    final result = res['result'] as Map<String, dynamic>?;
+    return result?['note']?.toString() ?? 'Đã cập nhật hình ảnh công thức.';
+  }
+
+  /// Tìm & kiểm duyệt ảnh thông minh cho công thức đang thiếu hoặc chờ xác minh.
+  Future<String> curateAndVerifyRecipeImage(
+    String recipeId, {
+    bool forceRefresh = false,
+  }) async {
+    if (!api.isConfigured) {
+      throw Exception('Cần kết nối máy chủ để tìm ảnh món ăn.');
+    }
+    final res = await api.curateRecipeImage(recipeId, forceRefresh: forceRefresh, allowAi: true);
+    await _refreshRecipesCatalogFromServer();
+    final result = res['result'] as Map<String, dynamic>?;
+    return result?['note']?.toString() ?? 'Đã kiểm tra hình ảnh món ăn.';
+  }
+
+  Future<void> _refreshRecipesCatalogFromServer() async {
+    if (!api.isConfigured) return;
+    try {
+      final list = await api.getRecipes();
+      if (list.isNotEmpty) {
+        recipes = list
+            .map((r) => Recipe.fromJson(r as Map<String, dynamic>, baseUrl: api.baseUrl))
+            .toList();
+        notifyListeners();
+      }
+    } catch (_) {}
   }
 
   Future<int> addMealPlanToShopping({int? dayIndex}) async {
@@ -2053,21 +3667,67 @@ class AppState extends ChangeNotifier {
       plan,
       fridgeItems,
       dayIndex: dayIndex,
-    ).where((e) => !e.inFridge);
+    ).where((e) => !e.inFridge).toList();
     final planNote = 'Thực đơn tuần (${plan.members} người)';
+    if (api.isConfigured && isLoggedIn && aggregated.isNotEmpty) {
+      try {
+        final smartItems = aggregated.map((need) {
+          final qty = (need.missingAmount != null && need.missingAmount! > 0)
+              ? need.missingAmount!
+              : need.amount;
+          final snapped = KitchenFormatter.snapPracticalQuantity(
+            qty,
+            need.unit,
+            ingredientName: need.name,
+          );
+          final roundedPrice = need.price <= 0
+              ? 0
+              : ((need.price / 1000).round() * 1000).clamp(2000, 500000);
+          return {
+            'name': need.name,
+            'amount': double.parse(snapped.amount.toStringAsFixed(2)),
+            'unit': snapped.unit,
+            'estimatedPrice': roundedPrice,
+            'sourceNote': planNote,
+          };
+        }).toList();
+        await api.syncSmartShopping(
+          smartItems,
+          sourceType: 'meal_plan',
+          replaceSameSource: true,
+          deductFridge: true,
+        );
+        final remoteShopping = await api.getShoppingItems();
+        shoppingItems = remoteShopping
+            .map((s) => ShoppingItem.fromJson(s as Map<String, dynamic>))
+            .toList();
+        notifyListeners();
+        return smartItems.length;
+      } catch (_) {}
+    }
     int added = 0;
     for (final need in aggregated) {
       final alreadyQueued = shoppingItems.any(
-        (s) => !s.bought && s.name.toLowerCase().trim() == need.name.toLowerCase().trim(),
+        (s) => !s.bought && MealPlanner.namesOverlap(s.name, need.name),
       );
       if (!alreadyQueued) {
-        final roundedPrice = ((need.price / 1000).round() * 1000).clamp(2000, 500000);
-        final amount = double.parse(need.amount.toStringAsFixed(1));
+        final qty = (need.missingAmount != null && need.missingAmount! > 0)
+            ? need.missingAmount!
+            : need.amount;
+        final snapped = KitchenFormatter.snapPracticalQuantity(
+          qty,
+          need.unit,
+          ingredientName: need.name,
+        );
+        final roundedPrice = need.price <= 0
+            ? 0
+            : ((need.price / 1000).round() * 1000).clamp(2000, 500000);
+        final amount = double.parse(snapped.amount.toStringAsFixed(2));
         if (api.isConfigured) {
           await addShoppingItem(
             need.name,
             amount,
-            need.unit,
+            snapped.unit,
             roundedPrice,
             sourceNote: planNote,
           );
@@ -2078,9 +3738,10 @@ class AppState extends ChangeNotifier {
               id: '${DateTime.now().microsecondsSinceEpoch}-$added',
               name: need.name,
               amount: amount,
-              unit: need.unit,
+              unit: snapped.unit,
               price: roundedPrice,
               sourceNote: planNote,
+              sourceType: 'meal_plan',
             ),
           );
         }
@@ -2093,7 +3754,293 @@ class AppState extends ChangeNotifier {
     return added;
   }
 
-  /// Đổi một bữa cụ thể (sáng/trưa/tối) trong ngày [dayIndex] sang món khác.
+  /// Tạo bản XEM TRƯỚC thực đơn AI (không ghi đè kế hoạch chính thức cho đến khi người dùng xác nhận).
+  Future<bool> generateAiMealPlanDraft(
+    int budget, {
+    int memberCount = 3,
+    int? maxMinutes,
+    bool preferFridge = true,
+    bool applyFamilyFilter = true,
+    bool budgetSaver = false,
+    String scope = 'week',
+    int selectedDayIndex = 0,
+    bool includeSnack = false,
+    int? seed,
+  }) async {
+    final safeScope = scope == 'day' ? 'day' : 'week';
+    if (safeScope == 'week') {
+      weeklyBudget = budget;
+    } else {
+      mealPlanDailyBudget = budget;
+    }
+    mealPlanScope = safeScope;
+    servings = memberCount;
+    mealPlanMaxMinutes = maxMinutes;
+    mealPlanPreferFridge = preferFridge;
+    mealPlanApplyFamilyFilter = applyFamilyFilter;
+    mealPlanBudgetSaver = budgetSaver;
+
+    mealPlanDraftLoading = true;
+    mealPlanDraftError = null;
+    notifyListeners();
+
+    final weekKey = isoDateKey(selectedWeekMonday);
+    final safeDay = selectedDayIndex.clamp(0, MealPlanner.daysInWeek - 1);
+
+    try {
+      if (api.isConfigured && isLoggedIn) {
+        final res = await api.generateMealPlanDraft({
+          'scope': safeScope,
+          'daysCount': safeScope == 'day' ? 1 : 7,
+          'mealsPerDay': includeSnack ? 4 : 3,
+          'members': memberCount,
+          'budget': safeScope == 'day' ? budget * 7 : budget,
+          if (maxMinutes != null) 'maxMinutes': maxMinutes,
+          'preferFridge': preferFridge,
+          'budgetSaver': budgetSaver,
+          'applyFamilyFilter': applyFamilyFilter,
+          'weekStart': weekKey,
+        });
+        final planMap = res['plan'] as Map<String, dynamic>?;
+        final parsed = planMap != null
+            ? MealPlanResult.fromRemoteDto(planMap, catalogRecipes: recipes, isDraft: true)
+            : null;
+        if (parsed != null) {
+          if (safeScope == 'day') {
+            final baseDays = mealPlan != null && mealPlan!.days.length == 7
+                ? [for (final d in mealPlan!.days) List<PlannedMeal>.from(d)]
+                : List.generate(7, (_) => <PlannedMeal>[]);
+            baseDays[safeDay] = [
+              for (final m in parsed.days.first) m.copyWith(day: safeDay),
+            ];
+            draftMealPlan = parsed.copyWith(
+              days: baseDays,
+              weekStartDate: weekKey,
+              isDraft: true,
+            );
+          } else {
+            draftMealPlan = parsed.copyWith(weekStartDate: weekKey, isDraft: true);
+          }
+          mealPlanDraftLoading = false;
+          notifyListeners();
+          return true;
+        }
+      }
+
+      // Offline / Demo / Fallback an toàn tôn trọng dị ứng & tủ lạnh thật
+      final extraNotes = <String>[];
+      final candidateRecipes = _recipesForMealPlan(
+        applyFamilyFilter: applyFamilyFilter,
+        extraNotes: extraNotes,
+      );
+      if (safeScope == 'day') {
+        final baseDays = mealPlan != null && mealPlan!.days.length == 7
+            ? [for (final d in mealPlan!.days) List<PlannedMeal>.from(d)]
+            : List.generate(7, (_) => <PlannedMeal>[]);
+        final dayMeals = MealPlanner.generateSingleDay(
+          day: safeDay,
+          recipes: candidateRecipes,
+          fridge: fridgeItems,
+          dailyBudget: budget,
+          members: memberCount,
+          maxMinutes: maxMinutes,
+          preferFridge: preferFridge,
+          budgetSaver: budgetSaver,
+          existingPlan: mealPlan,
+          seed: seed,
+        );
+        baseDays[safeDay] = dayMeals;
+        draftMealPlan = MealPlanResult(
+          days: baseDays,
+          budget: weeklyBudget,
+          members: memberCount,
+          maxMinutes: maxMinutes,
+          preferFridge: preferFridge,
+          budgetSaver: budgetSaver,
+          weekStartDate: weekKey,
+          isDraft: true,
+          label: 'Thực đơn ${['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'CN'][safeDay]}',
+          notes: extraNotes,
+        );
+      } else {
+        final gen = MealPlanner.generate(
+          recipes: candidateRecipes,
+          fridge: fridgeItems,
+          budget: budget,
+          members: memberCount,
+          maxMinutes: maxMinutes,
+          preferFridge: preferFridge,
+          budgetSaver: budgetSaver,
+          seed: seed,
+        );
+        draftMealPlan = gen.copyWith(
+          weekStartDate: weekKey,
+          isDraft: true,
+          label: 'Thực đơn tuần ($memberCount người)',
+          notes: [...extraNotes, ...gen.notes],
+        );
+      }
+      mealPlanDraftLoading = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      mealPlanDraftError = e.toString().replaceFirst('Exception: ', '');
+      mealPlanDraftLoading = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Đổi riêng 1 món trong bản xem trước AI (giữ nguyên toàn bộ các món khác).
+  Future<({bool ok, String message})> swapDraftMeal(
+    int dayIndex,
+    int slotIndex, {
+    int? seed,
+  }) async {
+    final draft = draftMealPlan;
+    if (draft == null || dayIndex < 0 || dayIndex >= draft.days.length) {
+      return (ok: false, message: 'Không tìm thấy bản xem trước thực đơn.');
+    }
+    if (slotIndex < 0 || slotIndex >= draft.days[dayIndex].length) {
+      return (ok: false, message: 'Không tìm thấy bữa ăn cần đổi.');
+    }
+    final currentMeal = draft.days[dayIndex][slotIndex];
+    final excludeIds = <String>{
+      currentMeal.recipe.id,
+      for (final m in draft.days[dayIndex]) m.recipe.id,
+    };
+
+    if (api.isConfigured && isLoggedIn) {
+      try {
+        final res = await api.generateMealPlanSlot({
+          'mealType': currentMeal.slot.apiCode,
+          'dayOrder': dayIndex,
+          'members': draft.members,
+          'budget': draft.budget,
+          if (draft.maxMinutes != null) 'maxMinutes': draft.maxMinutes,
+          'preferFridge': draft.preferFridge,
+          'budgetSaver': draft.budgetSaver,
+          'applyFamilyFilter': mealPlanApplyFamilyFilter,
+          'currentRecipeId': currentMeal.recipe.id,
+          'excludeRecipeIds': excludeIds.toList(),
+        });
+        if (res['found'] == true && res['slot'] is Map) {
+          final replacement = MealPlanResult.plannedMealFromRemoteSlot(
+            Map<String, dynamic>.from(res['slot'] as Map),
+            catalogRecipes: recipes,
+            members: draft.members,
+          );
+          final nextDays = [for (final d in draft.days) List<PlannedMeal>.from(d)];
+          nextDays[dayIndex][slotIndex] = replacement;
+          draftMealPlan = draft.copyWith(days: nextDays);
+          notifyListeners();
+          return (ok: true, message: 'Đã đổi sang món "${replacement.recipe.name}".');
+        }
+        return (
+          ok: false,
+          message: res['message']?.toString() ?? 'Không tìm thấy món thay thế phù hợp điều kiện hiện tại.',
+        );
+      } catch (_) {
+        // Fallback sang bộ lọc cục bộ bên dưới
+      }
+    }
+
+    final candidates = _recipesForMealPlan(
+      applyFamilyFilter: mealPlanApplyFamilyFilter,
+      extraNotes: [],
+    );
+    final replacement = MealPlanner.swap(
+      plan: draft,
+      day: dayIndex,
+      slotIndex: slotIndex,
+      recipes: candidates,
+      fridge: fridgeItems,
+      strictMaxMinutes: true,
+      seed: seed,
+    );
+    if (replacement == null) {
+      return (
+        ok: false,
+        message: 'Không tìm thấy món thay thế phù hợp ngân sách, thời gian nấu và bộ lọc dị ứng hiện tại.',
+      );
+    }
+    final nextDays = [for (final d in draft.days) List<PlannedMeal>.from(d)];
+    nextDays[dayIndex][slotIndex] = replacement;
+    draftMealPlan = draft.copyWith(days: nextDays);
+    notifyListeners();
+    return (ok: true, message: 'Đã đổi sang món "${replacement.recipe.name}".');
+  }
+
+  void removeDraftMeal(int dayIndex, int slotIndex) {
+    final draft = draftMealPlan;
+    if (draft == null || dayIndex < 0 || dayIndex >= draft.days.length) return;
+    if (slotIndex < 0 || slotIndex >= draft.days[dayIndex].length) return;
+    final nextDays = [for (final d in draft.days) List<PlannedMeal>.from(d)];
+    nextDays[dayIndex].removeAt(slotIndex);
+    draftMealPlan = draft.copyWith(days: nextDays);
+    notifyListeners();
+  }
+
+  void addRecipeToDraftMeal(
+    Recipe recipe, {
+    required int dayIndex,
+    required MealSlot slot,
+  }) {
+    final draft = draftMealPlan;
+    if (draft == null) return;
+    final safeDay = dayIndex.clamp(0, draft.days.length - 1);
+    final nextDays = [for (final d in draft.days) List<PlannedMeal>.from(d)];
+    final matches = draft.preferFridge
+        ? [
+            for (final ing in recipe.ingredients)
+              if (fridgeItems.any((f) => !f.isExpired && !f.isSpoiled && MealPlanner.namesOverlap(ing.name, f.name)))
+                ing.name,
+          ]
+        : const <String>[];
+    nextDays[safeDay].add(
+      PlannedMeal(
+        day: safeDay,
+        slot: slot,
+        recipe: recipe,
+        cost: recipe.costForServings(draft.members),
+        fridgeMatches: matches,
+      ),
+    );
+    draftMealPlan = draft.copyWith(days: nextDays);
+    notifyListeners();
+  }
+
+  void discardDraftMealPlan() {
+    draftMealPlan = null;
+    mealPlanDraftError = null;
+    notifyListeners();
+  }
+
+  /// Xác nhận lưu bản xem trước AI vào kế hoạch tuần chính thức (chống bấm lưu trùng).
+  Future<bool> confirmSaveDraftMealPlan({bool syncShoppingAfter = false}) async {
+    final draft = draftMealPlan;
+    if (draft == null || _savingMealPlan) return false;
+    _savingMealPlan = true;
+    try {
+      final weekKey = draft.weekStartDate ?? isoDateKey(selectedWeekMonday);
+      final saved = draft.copyWith(isDraft: false, weekStartDate: weekKey);
+      mealPlan = saved;
+      plannedRecipes = saved.uniqueRecipes;
+      draftMealPlan = null;
+      _weeklyMealPlans[weekKey] = saved;
+      notifyListeners();
+      await _saveMealPlanToServer(saved, scope: mealPlanScope);
+      if (syncShoppingAfter) {
+        await addMealPlanToShopping();
+      }
+      return true;
+    } finally {
+      _savingMealPlan = false;
+      notifyListeners();
+    }
+  }
+
+  /// Đổi một bữa cụ thể (sáng/trưa/tối/phụ) trong ngày [dayIndex] sang món khác.
   bool swapPlannedMeal(int dayIndex, int slotIndex, {int? seed}) {
     final current = mealPlan;
     if (current == null || dayIndex < 0 || dayIndex >= current.days.length) return false;
@@ -2115,15 +4062,181 @@ class AppState extends ChangeNotifier {
 
     current.days[dayIndex][slotIndex] = replacement;
     plannedRecipes = current.uniqueRecipes;
+    final weekKey = current.weekStartDate ?? isoDateKey(selectedWeekMonday);
+    _weeklyMealPlans[weekKey] = current;
+    final slotId = replacement.slotId;
+    if (api.isConfigured && isLoggedIn && current.id != null && slotId != null && slotId.isNotEmpty) {
+      unawaited(
+        api.updateMealPlanSlotRemote(current.id!, slotId, {
+          'recipeId': replacement.recipe.id,
+          'servings': current.members,
+        }),
+      );
+    } else {
+      _saveMealPlanToServer(current, scope: mealPlanScope);
+    }
     notifyListeners();
     return true;
   }
 
-  // Community (Phân trang, Chống trùng, Like, Follow & Quyền riêng tư)
-  Future<void> refreshFeed() async {
-    if (feedLoading) return;
+  Future<({bool ok, String message})> swapSavedMealSmart(int dayIndex, int slotIndex) async {
+    final current = mealPlan;
+    if (current == null || dayIndex < 0 || dayIndex >= current.days.length) {
+      return (ok: false, message: 'Chưa có kế hoạch để đổi món.');
+    }
+    if (slotIndex < 0 || slotIndex >= current.days[dayIndex].length) {
+      return (ok: false, message: 'Không tìm thấy món cần đổi.');
+    }
+    final curMeal = current.days[dayIndex][slotIndex];
+    final excludeIds = <String>{
+      curMeal.recipe.id,
+      for (final m in current.days[dayIndex]) m.recipe.id,
+    };
+    if (api.isConfigured && isLoggedIn) {
+      try {
+        final res = await api.generateMealPlanSlot({
+          'mealType': curMeal.slot.apiCode,
+          'dayOrder': dayIndex,
+          'members': current.members,
+          'budget': current.budget,
+          if (current.maxMinutes != null) 'maxMinutes': current.maxMinutes,
+          'preferFridge': current.preferFridge,
+          'budgetSaver': current.budgetSaver,
+          'applyFamilyFilter': mealPlanApplyFamilyFilter,
+          'currentRecipeId': curMeal.recipe.id,
+          'excludeRecipeIds': excludeIds.toList(),
+        });
+        if (res['found'] == true && res['slot'] is Map) {
+          final next = MealPlanResult.plannedMealFromRemoteSlot(
+            Map<String, dynamic>.from(res['slot'] as Map),
+            catalogRecipes: recipes,
+            members: current.members,
+          ).copyWith(slotId: curMeal.slotId);
+          current.days[dayIndex][slotIndex] = next;
+          plannedRecipes = current.uniqueRecipes;
+          notifyListeners();
+          if (current.id != null && curMeal.slotId != null && curMeal.slotId!.isNotEmpty) {
+            await api.updateMealPlanSlotRemote(current.id!, curMeal.slotId!, {
+              'recipeId': next.recipe.id,
+              'servings': current.members,
+            });
+          } else {
+            await _saveMealPlanToServer(current, scope: mealPlanScope);
+          }
+          return (ok: true, message: 'Đã đổi sang món "${next.recipe.name}".');
+        }
+        return (
+          ok: false,
+          message: res['message']?.toString() ?? 'Không tìm thấy món phù hợp bộ lọc hiện tại.',
+        );
+      } catch (_) {}
+    }
+    final changed = swapPlannedMeal(dayIndex, slotIndex);
+    return changed
+        ? (ok: true, message: 'Đã đổi sang món "${current.days[dayIndex][slotIndex].recipe.name}".')
+        : (ok: false, message: 'Không tìm thấy món thay thế phù hợp điều kiện hiện tại.');
+  }
+
+  Future<void> removePlannedMeal(int dayIndex, int slotIndex) async {
+    final current = mealPlan;
+    if (current == null || dayIndex < 0 || dayIndex >= current.days.length) return;
+    if (slotIndex < 0 || slotIndex >= current.days[dayIndex].length) return;
+    final removed = current.days[dayIndex].removeAt(slotIndex);
+    plannedRecipes = current.uniqueRecipes;
+    final weekKey = current.weekStartDate ?? isoDateKey(selectedWeekMonday);
+    _weeklyMealPlans[weekKey] = current;
+    notifyListeners();
+    if (api.isConfigured && isLoggedIn && current.id != null && removed.slotId != null && removed.slotId!.isNotEmpty) {
+      try {
+        await api.deleteMealPlanSlotRemote(current.id!, removed.slotId!);
+        return;
+      } catch (_) {}
+    }
+    if (current.allMeals.isNotEmpty) {
+      await _saveMealPlanToServer(current, scope: mealPlanScope);
+    } else {
+      await _persistMealPlanLocal(current);
+    }
+  }
+
+  Future<void> addRecipeToSavedDay(
+    Recipe recipe, {
+    required int dayIndex,
+    required MealSlot slot,
+  }) async {
+    final weekKey = isoDateKey(selectedWeekMonday);
+    final safeDay = dayIndex.clamp(0, MealPlanner.daysInWeek - 1);
+    final base = mealPlan ??
+        MealPlanResult(
+          days: List.generate(7, (_) => <PlannedMeal>[]),
+          budget: weeklyBudget,
+          members: servings,
+          maxMinutes: mealPlanMaxMinutes,
+          preferFridge: mealPlanPreferFridge,
+          budgetSaver: mealPlanBudgetSaver,
+          weekStartDate: weekKey,
+          label: 'Thực đơn tuần ($servings người)',
+        );
+    final nextDays = [for (final d in base.days) List<PlannedMeal>.from(d)];
+    final matches = base.preferFridge
+        ? [
+            for (final ing in recipe.ingredients)
+              if (fridgeItems.any((f) => !f.isExpired && !f.isSpoiled && MealPlanner.namesOverlap(ing.name, f.name)))
+                ing.name,
+          ]
+        : const <String>[];
+    nextDays[safeDay].add(
+      PlannedMeal(
+        day: safeDay,
+        slot: slot,
+        recipe: recipe,
+        cost: recipe.costForServings(base.members),
+        fridgeMatches: matches,
+      ),
+    );
+    final updated = base.copyWith(days: nextDays, weekStartDate: weekKey);
+    mealPlan = updated;
+    plannedRecipes = updated.uniqueRecipes;
+    _weeklyMealPlans[weekKey] = updated;
+    notifyListeners();
+
+    if (api.isConfigured && isLoggedIn && updated.id != null) {
+      try {
+        final res = await api.addMealPlanSlotRemote(updated.id!, {
+          'dayOrder': safeDay,
+          'mealType': slot.apiCode,
+          'recipeId': recipe.id,
+          'servings': updated.members,
+        });
+        if (res['plan'] is Map<String, dynamic>) {
+          final synced = MealPlanResult.fromRemoteDto(
+            res['plan'] as Map<String, dynamic>,
+            catalogRecipes: recipes,
+          );
+          if (synced != null) {
+            mealPlan = synced;
+            _weeklyMealPlans[weekKey] = synced;
+            await _persistMealPlanLocal(synced);
+            notifyListeners();
+          }
+        }
+        return;
+      } catch (_) {}
+    }
+    await _saveMealPlanToServer(updated, scope: mealPlanScope);
+  }
+
+  // Community (Phân trang Cursor, Hợp nhất theo ID không trùng, Pull-to-Refresh & Infinite Scroll)
+  Future<FeedRefreshResult> refreshFeed() async {
+    if (feedLoading) {
+      return const FeedRefreshResult(
+        status: FeedRefreshStatus.refreshing,
+        message: 'Đang cập nhật bài viết...',
+      );
+    }
     feedLoading = true;
     feedError = null;
+    feedRefreshStatus = FeedRefreshStatus.refreshing;
     notifyListeners();
 
     try {
@@ -2133,22 +4246,62 @@ class AppState extends ChangeNotifier {
         final loaded = rawList
             .map((p) => EngagementApi.parsePost(p as Map<String, dynamic>, baseUrl: api.baseUrl))
             .toList();
-        // Bảo toàn các bài viết riêng tư thuộc sở hữu cá nhân ở bộ nhớ cục bộ nếu có
+
+        final prevPublicIds = _feedHasRemoteData
+            ? posts.where((p) => !p.isPrivate).map((p) => p.id).toSet()
+            : <String>{};
+        final addedCount = _feedHasRemoteData
+            ? loaded.where((p) => !prevPublicIds.contains(p.id)).length
+            : 0;
+
+        // Hợp nhất theo ID ổn định: cập nhật trang đầu mới nhất, bảo toàn các trang cũ đã cuộn
+        // và bảo toàn bài viết riêng tư cục bộ của chủ tài khoản.
+        final tailPreserved = _feedHasRemoteData
+            ? posts.where((p) => !p.isPrivate && _feedTailIds.contains(p.id)).toList()
+            : <CommunityPost>[];
         final myPrivateLocal = posts.where((p) => p.isPrivate && p.isOwner).toList();
         final seenIds = <String>{};
         final merged = <CommunityPost>[];
-        for (final p in [...loaded, ...myPrivateLocal]) {
+        for (final p in [...loaded, ...tailPreserved, ...myPrivateLocal]) {
           if (seenIds.add(p.id)) merged.add(p);
         }
         posts = merged;
-        feedPage = (res['page'] as num?)?.toInt() ?? 0;
-        feedHasMore = res['hasMore'] == true;
+
+        feedHeadCursor = res['headCursor']?.toString();
+        if (tailPreserved.isEmpty) {
+          feedPage = (res['page'] as num?)?.toInt() ?? 0;
+          feedHasMore = res['hasMore'] == true;
+          feedNextCursor = res['nextCursor']?.toString();
+        }
+        _feedHasRemoteData = true;
+        feedLastAddedCount = addedCount;
+        feedRefreshStatus =
+            addedCount > 0 ? FeedRefreshStatus.updated : FeedRefreshStatus.upToDate;
+
+        return FeedRefreshResult(
+          status: feedRefreshStatus,
+          addedCount: addedCount,
+          message: addedCount > 0
+              ? 'Đã cập nhật • +$addedCount bài viết mới'
+              : 'Không có bài viết mới',
+        );
       } else {
         feedPage = 0;
         feedHasMore = false;
+        feedLastAddedCount = 0;
+        feedRefreshStatus = FeedRefreshStatus.upToDate;
+        return const FeedRefreshResult(
+          status: FeedRefreshStatus.upToDate,
+          message: 'Không có bài viết mới',
+        );
       }
     } catch (e) {
       feedError = e.toString().replaceFirst('Exception: ', '');
+      feedRefreshStatus = FeedRefreshStatus.error;
+      return const FeedRefreshResult(
+        status: FeedRefreshStatus.error,
+        message: 'Không thể kết nối, vui lòng thử lại.',
+      );
     } finally {
       feedLoading = false;
       notifyListeners();
@@ -2169,7 +4322,11 @@ class AppState extends ChangeNotifier {
 
     try {
       final nextPage = feedPage + 1;
-      final res = await api.getCommunityPostsPage(page: nextPage, size: 10);
+      final res = await api.getCommunityPostsPage(
+        page: nextPage,
+        size: 10,
+        beforeCursor: feedNextCursor,
+      );
       final rawList = (res['posts'] as List<dynamic>? ?? []);
       final incoming = rawList
           .map((p) => EngagementApi.parsePost(p as Map<String, dynamic>, baseUrl: api.baseUrl))
@@ -2177,12 +4334,14 @@ class AppState extends ChangeNotifier {
 
       final existingIds = posts.map((e) => e.id).toSet();
       for (final item in incoming) {
+        _feedTailIds.add(item.id);
         if (existingIds.add(item.id)) {
           posts.add(item);
         }
       }
       feedPage = (res['page'] as num?)?.toInt() ?? nextPage;
       feedHasMore = res['hasMore'] == true;
+      feedNextCursor = res['nextCursor']?.toString();
     } catch (e) {
       feedError = e.toString().replaceFirst('Exception: ', '');
     } finally {
@@ -2193,14 +4352,47 @@ class AppState extends ChangeNotifier {
 
   Future<void> toggleLike(CommunityPost post) => reactToPost(post);
 
-  /// Thả hoặc đổi biểu tượng cảm xúc kiểu Facebook cho bài viết.
-  /// * Nếu [reaction] == null: bấm nhanh để bật/tắt ('love' hoặc bỏ cảm xúc hiện tại).
-  /// * Nếu [reaction] trùng cảm xúc hiện tại: gỡ cảm xúc.
-  /// * Nếu [reaction] khác cảm xúc hiện tại: chuyển sang cảm xúc mới (giữ nguyên tổng số lượt).
-  Future<void> reactToPost(CommunityPost post, {String? reaction}) async {
-    final prevReaction = post.myReaction ?? (post.liked ? 'love' : null);
-    final updatedMap = Map<String, int>.from(post.reactions);
+  /// Nháy đúp vào ảnh bài viết: luôn thả tim `❤️ Yêu thích`, thay thế cảm xúc khác
+  /// (nếu có) nhưng KHÔNG gỡ tim nếu đã thả `love` (idempotent).
+  Future<bool> lovePostFromDoubleTap(
+    CommunityPost post, {
+    bool requireAuth = true,
+  }) =>
+      reactToPost(post, reaction: 'love', setOnly: true, requireAuth: requireAuth);
 
+  /// Thả hoặc đổi biểu tượng cảm xúc kiểu Facebook cho bài viết.
+  /// * Nếu [setOnly] == true: luôn đặt sang [reaction] (thường là 'love' khi nháy đúp ảnh),
+  ///   không bao giờ tự gỡ nếu đã trùng cảm xúc.
+  /// * Nếu [reaction] == null: gỡ cảm xúc hiện tại (hoặc mặc định `'love'` nếu chưa thả).
+  /// * Nếu [reaction] trùng cảm xúc hiện tại (`!setOnly`): gỡ cảm xúc.
+  /// * Nếu [reaction] khác cảm xúc hiện tại: chuyển sang cảm xúc mới (giữ nguyên tổng số lượt).
+  Future<bool> reactToPost(
+    CommunityPost post, {
+    String? reaction,
+    bool setOnly = false,
+    bool requireAuth = false,
+  }) async {
+    final hasSession = isLoggedIn ||
+        (api.accessToken != null && api.accessToken!.trim().isNotEmpty);
+    if (requireAuth && api.isConfigured && !hasSession) {
+      errorMessage = 'Vui lòng đăng nhập để thả cảm xúc.';
+      notifyListeners();
+      return false;
+    }
+    if (_reactingPostIds.contains(post.id)) return false;
+
+    final prevReaction = post.myReaction ?? (post.liked ? 'love' : null);
+    if (setOnly && reaction != null && prevReaction == reaction) {
+      // Đã thả đúng cảm xúc này rồi -> giữ nguyên trạng thái, tránh gửi trùng request.
+      return true;
+    }
+
+    final snapshotLiked = post.liked;
+    final snapshotLikes = post.likes;
+    final snapshotMyReaction = post.myReaction;
+    final snapshotReactions = Map<String, int>.from(post.reactions);
+
+    final updatedMap = Map<String, int>.from(post.reactions);
     String? nextReaction;
     int nextLikes = post.likes;
 
@@ -2208,7 +4400,7 @@ class AppState extends ChangeNotifier {
       nextReaction = reaction ?? 'love';
       nextLikes = post.likes + 1;
       updatedMap[nextReaction] = (updatedMap[nextReaction] ?? 0) + 1;
-    } else if (reaction == null || reaction == prevReaction) {
+    } else if (!setOnly && (reaction == null || reaction == prevReaction)) {
       nextReaction = null;
       nextLikes = (post.likes - 1).clamp(0, 1 << 30);
       final prevCount = (updatedMap[prevReaction] ?? 1) - 1;
@@ -2218,14 +4410,16 @@ class AppState extends ChangeNotifier {
         updatedMap[prevReaction] = prevCount;
       }
     } else {
-      nextReaction = reaction;
-      final prevCount = (updatedMap[prevReaction] ?? 1) - 1;
-      if (prevCount <= 0) {
-        updatedMap.remove(prevReaction);
-      } else {
-        updatedMap[prevReaction] = prevCount;
+      nextReaction = reaction ?? prevReaction;
+      if (nextReaction != prevReaction) {
+        final prevCount = (updatedMap[prevReaction] ?? 1) - 1;
+        if (prevCount <= 0) {
+          updatedMap.remove(prevReaction);
+        } else {
+          updatedMap[prevReaction] = prevCount;
+        }
+        updatedMap[nextReaction] = (updatedMap[nextReaction] ?? 0) + 1;
       }
-      updatedMap[nextReaction] = (updatedMap[nextReaction] ?? 0) + 1;
     }
 
     _syncPostLikeState(
@@ -2239,13 +4433,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     if (api.isConfigured) {
+      _reactingPostIds.add(post.id);
       try {
-        final res = await api.reactToCommunityPost(post.id, reaction: reaction);
+        final res = await api.reactToCommunityPost(
+          post.id,
+          reaction: reaction,
+          setOnly: setOnly,
+        );
         final serverLikes = (res['likes'] as num?)?.toInt() ?? post.likes;
         final serverReaction = res['myReaction']?.toString().trim();
         final resolvedReaction = (serverReaction != null && serverReaction.isNotEmpty)
             ? serverReaction
-            : (res['liked'] == true ? (nextReaction ?? 'love') : null);
+            : (res.containsKey('liked')
+                ? (res['liked'] == true ? (nextReaction ?? 'love') : null)
+                : nextReaction);
         final parsedMap = <String, int>{};
         if (res['reactions'] is Map) {
           for (final entry in (res['reactions'] as Map).entries) {
@@ -2264,8 +4465,25 @@ class AppState extends ChangeNotifier {
           target: post,
         );
         notifyListeners();
-      } catch (_) {}
+        return true;
+      } catch (e) {
+        // Hoàn tác chính xác khi gọi API thất bại
+        _syncPostLikeState(
+          post.id,
+          snapshotLiked,
+          snapshotLikes,
+          myReaction: snapshotMyReaction,
+          reactions: snapshotReactions,
+          target: post,
+        );
+        errorMessage = e.toString().replaceFirst('Exception: ', '');
+        notifyListeners();
+        return false;
+      } finally {
+        _reactingPostIds.remove(post.id);
+      }
     }
+    return true;
   }
 
   void _syncPostLikeState(
@@ -2413,11 +4631,21 @@ class AppState extends ChangeNotifier {
       } else {
         _followedUserIds.add(targetUserId);
       }
+      final delta = currentlyFollowing ? -1 : 1;
+      int nextFollowers = 0;
+      for (final p in _offlineSeedCatalog) {
+        if (p.id == targetUserId) {
+          p.followersCount = (p.followersCount + delta).clamp(0, 1 << 20);
+          p.isFollowing = !currentlyFollowing;
+          nextFollowers = p.followersCount;
+        }
+      }
       result = {
         'userId': targetUserId,
         'isFollowing': !currentlyFollowing,
         'isFollowedBy': false,
         'isMutualFollow': false,
+        if (nextFollowers > 0) 'followersCount': nextFollowers,
       };
     }
 
@@ -2448,18 +4676,25 @@ class AppState extends ChangeNotifier {
     return result;
   }
 
-  Future<void> addComment(
+  Future<PostComment?> addComment(
     String postId,
     String content, {
     String? parentId,
     CommunityPost? targetPost,
+    List<XFile> imageFiles = const [],
+    List<String> imageUrls = const [],
   }) async {
+    final trimmed = content.trim();
+    if (trimmed.isEmpty && imageFiles.isEmpty && imageUrls.isEmpty) {
+      throw Exception('Vui lòng nhập nội dung hoặc đính kèm hình ảnh bình luận.');
+    }
+
     final matches = <CommunityPost>[
       if (targetPost != null) targetPost,
       ...posts.where((p) => p.id == postId),
       ..._remoteBookmarkedPosts.where((p) => p.id == postId),
     ];
-    if (matches.isEmpty) return;
+    if (matches.isEmpty) return null;
     final seenObjects = <int>{};
     final uniqueTargets = <CommunityPost>[];
     for (final m in matches) {
@@ -2469,9 +4704,30 @@ class AppState extends ChangeNotifier {
     }
 
     if (api.isConfigured) {
-      final saved = await api.addPostComment(postId, content, parentId: parentId);
+      final hasSession = isLoggedIn ||
+          (api.accessToken != null && api.accessToken!.trim().isNotEmpty);
+      if (!hasSession) {
+        throw Exception('Vui lòng đăng nhập để bình luận.');
+      }
+      final uploadedUrls = <String>[
+        for (final u in imageUrls)
+          if (u.trim().isNotEmpty) u.trim(),
+      ];
+      if (imageFiles.isNotEmpty) {
+        final uploaded = await api.uploadCommunityImages(imageFiles);
+        if (uploaded.isEmpty) {
+          throw Exception('Tải ảnh lên thất bại, vui lòng thử lại.');
+        }
+        uploadedUrls.addAll(uploaded);
+      }
+      final saved = await api.addPostComment(
+        postId,
+        trimmed,
+        parentId: parentId,
+        imageUrls: uploadedUrls,
+      );
       EngagementApi.captureCommentMetaFromJson(saved);
-      final comment = PostComment.fromJson(saved);
+      final comment = PostComment.fromJson(saved, baseUrl: api.baseUrl);
       for (final target in uniqueTargets) {
         if (!target.commentsList.any((c) => c.id.isNotEmpty && c.id == comment.id)) {
           target.commentsList.add(comment);
@@ -2481,7 +4737,7 @@ class AppState extends ChangeNotifier {
             : target.comments + 1;
       }
       notifyListeners();
-      return;
+      return comment;
     }
 
     String? resolvedRootParentId;
@@ -2498,24 +4754,44 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    final localImages = <String>[
+      for (final u in imageUrls)
+        if (u.trim().isNotEmpty) u.trim(),
+    ];
+    for (final f in imageFiles) {
+      var localKey = f.path.trim();
+      if (localKey.isEmpty) {
+        localKey = 'local-comment-img-${DateTime.now().microsecondsSinceEpoch}-${localImages.length}';
+      }
+      try {
+        final bytes = await f.readAsBytes();
+        if (bytes.isNotEmpty) {
+          EngagementApi.localCommentImageBytes[localKey] = bytes;
+        }
+      } catch (_) {}
+      localImages.add(localKey);
+    }
+
     final primaryPost = uniqueTargets.first;
     final comment = PostComment(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       authorId: currentUserId,
       author: displayName,
       authorAvatarUrl: myProfile?.avatarUrl,
-      content: content,
+      content: trimmed,
       timeAgo: 'Vừa xong',
       parentId: resolvedRootParentId,
       replyToAuthor: replyToAuthor,
       isPostAuthor: primaryPost.isOwner ||
           (primaryPost.authorId != null && primaryPost.authorId == currentUserId),
+      imageUrls: localImages,
     );
     for (final target in uniqueTargets) {
       target.commentsList.add(comment);
       target.comments++;
     }
     notifyListeners();
+    return comment;
   }
 
   Future<void> addPost(
@@ -2884,25 +5160,640 @@ class AppState extends ChangeNotifier {
     return 'Đổi tên thành công! Bạn có thể đổi tên tiếp theo vào ngày $formatted.';
   }
 
-  Future<void> loadSocialDiscovery() async {
-    if (discoveryLoading) return;
-    discoveryLoading = true;
-    discoveryError = null;
-    notifyListeners();
-    try {
-      if (api.isConfigured) {
-        final rawNew = await api.getNewestUsers(limit: 20);
-        final rawSug = await api.getSuggestedUsers(limit: 20);
-        newUsers = rawNew
-            .map((e) => SocialUserCard.fromJson(e as Map<String, dynamic>, baseUrl: api.baseUrl))
-            .toList();
-        suggestedUsers = rawSug
-            .map((e) => SocialUserCard.fromJson(e as Map<String, dynamic>, baseUrl: api.baseUrl))
-            .toList();
-      } else {
-        newUsers = [];
-        suggestedUsers = [];
+  String socialDiscoveryFilter = 'all';
+
+  late final List<SocialUserCard> _offlineSeedCatalog = _buildOfflineDemoPersonas();
+
+  static List<SocialUserCard> _buildOfflineDemoPersonas() => [
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000001',
+          fullName: 'Nguyễn Minh Anh',
+          username: 'chef_minhanh',
+          avatarUrl: 'assets/images/avatars/chef_minh_anh.jpg',
+          coverUrl: 'assets/images/banners/home_hero.jpg',
+          bio: 'Đầu bếp món Việt truyền thống • Đam mê vị cơm nhà, kỹ thuật kho tộ & mẹo bếp Việt.',
+          communityRole: 'CHEF',
+          specialty: 'Món Việt truyền thống',
+          roleBadge: 'Đầu bếp món Việt',
+          specialtyGroup: 'chef',
+          isDemo: true,
+          postsCount: 4,
+          recipesCount: 4,
+          followersCount: 7,
+          createdAt: DateTime.now().subtract(const Duration(days: 45)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000002',
+          fullName: 'Trần Hoàng Nam',
+          username: 'bep_hoangnam',
+          avatarUrl: 'assets/images/avatars/chef_hoang_nam.jpg',
+          coverUrl: 'assets/images/banners/autumn_banner.jpg',
+          bio: 'Đầu bếp gia đình • Thiết kế mâm cơm 3 món cân bằng trong 35 phút cho nhà bận rộn.',
+          communityRole: 'CHEF',
+          specialty: 'Món ăn gia đình',
+          roleBadge: 'Đầu bếp gia đình',
+          specialtyGroup: 'family',
+          isDemo: true,
+          postsCount: 4,
+          recipesCount: 4,
+          followersCount: 6,
+          createdAt: DateTime.now().subtract(const Duration(days: 40)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000003',
+          fullName: 'Lê Thu Hà',
+          username: 'thuha_healthy',
+          avatarUrl: 'assets/images/avatars/chef_thu_ha.jpg',
+          coverUrl: 'assets/images/banners/summer_banner.jpg',
+          bio: 'Chuyên món ăn lành mạnh & Eat Clean • Giữ vị ngon tự nhiên ít dầu mỡ.',
+          communityRole: 'CHEF',
+          specialty: 'Món ăn healthy',
+          roleBadge: 'Chuyên gia Healthy',
+          specialtyGroup: 'healthy',
+          isDemo: true,
+          postsCount: 4,
+          recipesCount: 4,
+          followersCount: 6,
+          createdAt: DateTime.now().subtract(const Duration(days: 36)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000004',
+          fullName: 'Phạm Quốc Bảo',
+          username: 'quocbao_bakery',
+          avatarUrl: 'assets/images/avatars/chef_quoc_bao.jpg',
+          coverUrl: 'assets/images/banners/food_hero.jpg',
+          bio: 'Đầu bếp bánh & món tráng miệng • Cân đong chuẩn xác, bánh flan mịn, bánh Việt.',
+          communityRole: 'CHEF',
+          specialty: 'Làm bánh & tráng miệng',
+          roleBadge: 'Đầu bếp bánh',
+          specialtyGroup: 'bakery',
+          isDemo: true,
+          postsCount: 4,
+          recipesCount: 4,
+          followersCount: 5,
+          createdAt: DateTime.now().subtract(const Duration(days: 32)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000005',
+          fullName: 'Võ Ngọc Linh',
+          username: 'ngoclinh_chay',
+          avatarUrl: 'assets/images/avatars/chef_ngoc_linh.jpg',
+          coverUrl: 'assets/images/banners/spring_banner.jpg',
+          bio: 'Đầu bếp ẩm thực chay • Tôn vinh vị ngọt tự nhiên từ rau củ, nấm hương & đậu hũ.',
+          communityRole: 'CHEF',
+          specialty: 'Ẩm thực chay',
+          roleBadge: 'Đầu bếp món chay',
+          specialtyGroup: 'vegetarian',
+          isDemo: true,
+          postsCount: 4,
+          recipesCount: 4,
+          followersCount: 5,
+          createdAt: DateTime.now().subtract(const Duration(days: 28)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000006',
+          fullName: 'Nguyễn Khánh Vy',
+          username: 'khanhvy_homecook',
+          avatarUrl: 'assets/images/avatars/member_khanh_vy.jpg',
+          coverUrl: 'assets/images/banners/spring_banner.jpg',
+          bio: 'Yêu thích nấu ăn tại nhà • Sưu tầm mâm cơm cuối tuần ấm cúng.',
+          communityRole: 'MEMBER',
+          specialty: 'Món ăn gia đình',
+          roleBadge: 'Yêu nấu ăn',
+          specialtyGroup: 'family',
+          isDemo: true,
+          postsCount: 2,
+          recipesCount: 0,
+          followersCount: 4,
+          createdAt: DateTime.now().subtract(const Duration(days: 22)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000007',
+          fullName: 'Trần Đức Minh',
+          username: 'ducminh_explorer',
+          avatarUrl: 'assets/images/avatars/member_duc_minh.jpg',
+          coverUrl: 'assets/images/banners/winter_banner.jpg',
+          bio: 'Người thích khám phá món mới • Trải nghiệm nấu món đặc sản 3 miền mỗi tuần.',
+          communityRole: 'MEMBER',
+          specialty: 'Khám phá món mới',
+          roleBadge: 'Khám phá ẩm thực',
+          specialtyGroup: 'home_cook',
+          isDemo: true,
+          postsCount: 1,
+          recipesCount: 0,
+          followersCount: 3,
+          createdAt: DateTime.now().subtract(const Duration(days: 18)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000008',
+          fullName: 'Phạm Thảo Nhi',
+          username: 'thaonhi_tapnau',
+          avatarUrl: 'assets/images/avatars/member_thao_nhi.jpg',
+          coverUrl: 'assets/images/banners/summer_banner.jpg',
+          bio: 'Người mới học nấu ăn • Bắt đầu từ các món canh, trứng sốt đơn giản.',
+          communityRole: 'BEGINNER',
+          specialty: 'Người mới học nấu ăn',
+          roleBadge: 'Người mới học nấu',
+          specialtyGroup: 'beginner',
+          isDemo: true,
+          postsCount: 1,
+          recipesCount: 0,
+          followersCount: 4,
+          createdAt: DateTime.now().subtract(const Duration(days: 14)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000009',
+          fullName: 'Lê Gia Hân',
+          username: 'giahan_sweet',
+          avatarUrl: 'assets/images/avatars/member_gia_han.jpg',
+          coverUrl: 'assets/images/banners/food_hero.jpg',
+          bio: 'Yêu thích làm bánh • Mê làm bánh flan, pancake ít đường cuối tuần.',
+          communityRole: 'MEMBER',
+          specialty: 'Yêu thích làm bánh',
+          roleBadge: 'Tín đồ làm bánh',
+          specialtyGroup: 'bakery',
+          isDemo: true,
+          postsCount: 1,
+          recipesCount: 0,
+          followersCount: 3,
+          createdAt: DateTime.now().subtract(const Duration(days: 11)),
+        ),
+        SocialUserCard(
+          id: '10000000-0000-4000-a000-000000000010',
+          fullName: 'Đặng Thành Đạt',
+          username: 'thanhdat_bepnha',
+          avatarUrl: 'assets/images/avatars/member_thanh_dat.jpg',
+          coverUrl: 'assets/images/banners/autumn_banner.jpg',
+          bio: 'Chia sẻ các bữa ăn gia đình • Cuối tuần nấu lẩu & món nướng sum họp.',
+          communityRole: 'MEMBER',
+          specialty: 'Bữa ăn gia đình',
+          roleBadge: 'Đầu bếp tại gia',
+          specialtyGroup: 'family',
+          isDemo: true,
+          postsCount: 1,
+          recipesCount: 0,
+          followersCount: 3,
+          createdAt: DateTime.now().subtract(const Duration(days: 9)),
+        ),
+      ];
+
+  static bool matchesSocialFilter(SocialUserCard u, String roleFilter) {
+    final rf = roleFilter.trim().toLowerCase();
+    if (rf.isEmpty || rf == 'all') return true;
+    final grp = (u.specialtyGroup ?? '').toLowerCase();
+    final spec = (u.specialty ?? '').toLowerCase();
+    return switch (rf) {
+      'chef' => u.isChef,
+      'member' => !u.isChef,
+      'beginner' => u.communityRole.toUpperCase() == 'BEGINNER' || grp == 'beginner' || spec.contains('mới học'),
+      'vegetarian' => grp == 'vegetarian' || spec.contains('chay'),
+      'bakery' => grp == 'bakery' || spec.contains('bánh'),
+      'family' => grp == 'family' || spec.contains('gia đình'),
+      'healthy' => grp == 'healthy' || spec.contains('healthy') || spec.contains('lành mạnh'),
+      _ => true,
+    };
+  }
+
+  List<SocialUserCard> searchOfflineUsers(String query, {String role = 'all'}) {
+    final q = _normToken(query);
+    return _offlineSeedCatalog.where((u) {
+      u.isFollowing = _followedUserIds.contains(u.id);
+      if (!matchesSocialFilter(u, role)) return false;
+      if (q.isEmpty) return true;
+      return _normToken(u.fullName).contains(q) ||
+          _normToken(u.username ?? '').contains(q) ||
+          _normToken(u.specialty ?? '').contains(q) ||
+          _normToken(u.roleBadge ?? '').contains(q) ||
+          _normToken(u.bio ?? '').contains(q);
+    }).toList();
+  }
+
+  static const Map<String, List<String>> _offlineFollowersByUser = {
+    '10000000-0000-4000-a000-000000000001': [
+      '10000000-0000-4000-a000-000000000002',
+      '10000000-0000-4000-a000-000000000003',
+      '10000000-0000-4000-a000-000000000004',
+      '10000000-0000-4000-a000-000000000006',
+      '10000000-0000-4000-a000-000000000007',
+      '10000000-0000-4000-a000-000000000008',
+      '10000000-0000-4000-a000-000000000010',
+    ],
+    '10000000-0000-4000-a000-000000000002': [
+      '10000000-0000-4000-a000-000000000001',
+      '10000000-0000-4000-a000-000000000003',
+      '10000000-0000-4000-a000-000000000005',
+      '10000000-0000-4000-a000-000000000006',
+      '10000000-0000-4000-a000-000000000009',
+      '10000000-0000-4000-a000-000000000010',
+    ],
+    '10000000-0000-4000-a000-000000000003': [
+      '10000000-0000-4000-a000-000000000001',
+      '10000000-0000-4000-a000-000000000002',
+      '10000000-0000-4000-a000-000000000005',
+      '10000000-0000-4000-a000-000000000006',
+      '10000000-0000-4000-a000-000000000007',
+      '10000000-0000-4000-a000-000000000008',
+    ],
+    '10000000-0000-4000-a000-000000000004': [
+      '10000000-0000-4000-a000-000000000001',
+      '10000000-0000-4000-a000-000000000002',
+      '10000000-0000-4000-a000-000000000005',
+      '10000000-0000-4000-a000-000000000006',
+      '10000000-0000-4000-a000-000000000009',
+    ],
+    '10000000-0000-4000-a000-000000000005': [
+      '10000000-0000-4000-a000-000000000001',
+      '10000000-0000-4000-a000-000000000002',
+      '10000000-0000-4000-a000-000000000003',
+      '10000000-0000-4000-a000-000000000008',
+      '10000000-0000-4000-a000-000000000010',
+    ],
+    '10000000-0000-4000-a000-000000000006': [
+      '10000000-0000-4000-a000-000000000001',
+      '10000000-0000-4000-a000-000000000002',
+      '10000000-0000-4000-a000-000000000003',
+      '10000000-0000-4000-a000-000000000010',
+    ],
+    '10000000-0000-4000-a000-000000000007': [
+      '10000000-0000-4000-a000-000000000002',
+      '10000000-0000-4000-a000-000000000006',
+      '10000000-0000-4000-a000-000000000008',
+    ],
+    '10000000-0000-4000-a000-000000000008': [
+      '10000000-0000-4000-a000-000000000001',
+      '10000000-0000-4000-a000-000000000003',
+      '10000000-0000-4000-a000-000000000006',
+      '10000000-0000-4000-a000-000000000009',
+    ],
+    '10000000-0000-4000-a000-000000000009': [
+      '10000000-0000-4000-a000-000000000004',
+      '10000000-0000-4000-a000-000000000006',
+      '10000000-0000-4000-a000-000000000008',
+    ],
+    '10000000-0000-4000-a000-000000000010': [
+      '10000000-0000-4000-a000-000000000002',
+      '10000000-0000-4000-a000-000000000006',
+      '10000000-0000-4000-a000-000000000007',
+    ],
+  };
+
+  static const Map<String, List<String>> _offlineChefRecipeNames = {
+    '10000000-0000-4000-a000-000000000001': [
+      'thịt kho tộ',
+      'bún thịt nướng chả giò',
+      'canh bí xanh nấu tôm',
+      'cá hồi sốt mật ong',
+    ],
+    '10000000-0000-4000-a000-000000000002': [
+      'canh cần ô cá thác lác',
+      'canh cần ô nấu thịt bằm',
+      'cơm sườn trứng',
+      'trứng sốt cà chua',
+    ],
+    '10000000-0000-4000-a000-000000000003': [
+      'salad bơ trứng lòng đào',
+      'bún gà trộn thanh mát',
+      'cơm gà nướng chanh',
+      'cá nướng lá chuối',
+    ],
+    '10000000-0000-4000-a000-000000000004': [
+      'bánh pancake trái cây',
+      'bánh mì thịt nướng rau củ',
+      'bánh bắp kẹp thịt xé đậu đen',
+      'bánh bắp phô mai bò xé',
+    ],
+    '10000000-0000-4000-a000-000000000005': [
+      'canh cần ô đậu hũ nấm chay',
+      'đậu hũ sốt cà chua',
+      'cải xanh xào tỏi',
+      'súp nấm kem',
+    ],
+  };
+
+  Recipe? findLinkedRecipe(CommunityPost post) {
+    final lid = post.linkedRecipeId?.trim() ?? '';
+    if (lid.isNotEmpty) {
+      for (final r in recipes) {
+        if (r.id == lid) return r;
       }
+    }
+    final dish = _normToken(post.dishName ?? '');
+    if (dish.isEmpty) return null;
+    for (final r in recipes) {
+      if (_normToken(r.name) == dish) return r;
+    }
+    if (dish.length >= 4) {
+      for (final r in recipes) {
+        final rn = _normToken(r.name);
+        if (rn.contains(dish) || dish.contains(rn)) return r;
+      }
+    }
+    return null;
+  }
+
+  List<Recipe> findOfflineRecipesForUser(String userId) {
+    final mappedNames = _offlineChefRecipeNames[userId] ?? const <String>[];
+    return recipes.where((r) {
+      if (r.isPrivate) return false;
+      if (r.authorId == userId) return true;
+      return mappedNames.contains(r.name.trim().toLowerCase());
+    }).toList();
+  }
+
+  List<CommunityPost> findOfflinePostsForUser(String userId) {
+    final fromState = posts.where((p) => !p.isPrivate && p.authorId == userId).toList();
+    final persona = _offlineSeedCatalog.cast<SocialUserCard?>().firstWhere(
+          (u) => u?.id == userId,
+          orElse: () => null,
+        );
+    if (persona == null) return fromState;
+
+    final seedPosts = _buildOfflinePostsForPersona(persona);
+    final seenIds = fromState.map((e) => e.id).toSet();
+    final merged = List<CommunityPost>.from(fromState);
+    for (final sp in seedPosts) {
+      if (seenIds.add(sp.id)) merged.add(sp);
+    }
+    return merged;
+  }
+
+  List<CommunityPost> _buildOfflinePostsForPersona(SocialUserCard u) {
+    final specs = switch (u.id) {
+      '10000000-0000-4000-a000-000000000001' => [
+          (
+            'op-01',
+            'Thịt kho tộ đậm đà cho mâm cơm tối cuối tuần',
+            'Kho nhỏ lửa với nước dừa tươi để miếng thịt mềm tan, nước kho sánh vàng ôm lấy hạt cơm nóng. Ai thích ăn cay nhớ thêm vài lát ớt hiểm nhé.',
+            'Thịt kho tộ',
+            'assets/images/recipes/thit_kho_to.jpg',
+            26,
+          ),
+          (
+            'op-02',
+            'Bún thịt nướng chả giò thơm lừng vị sả ướp',
+            'Bí quyết để thịt nướng không bị khô là ướp thêm chút mật ong và dầu điều trước khi nướng áp chảo hoặc nồi chiên không dầu.',
+            'Bún thịt nướng chả giò',
+            'assets/images/recipes/bun_thit_nuong_cha_gio.jpg',
+            19,
+          ),
+          (
+            'op-03',
+            'Mẹo khử mùi cá nước ngọt và canh bí xanh nấu tôm ngọt tự nhiên',
+            'Chỉ cần bóp nhẹ cá hoặc tôm với ít gừng đập giập và muối hạt rồi tráng sạch, nồi canh sẽ trong veo và dậy hương hẳn.',
+            'Canh bí xanh nấu tôm',
+            'assets/images/recipes/real_canh_bi_xanh.jpg',
+            15,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000002' => [
+          (
+            'op-04',
+            'Canh cần ô cá thác lác thanh mát giải nhiệt chiều hè',
+            'Chả cá thác lác quết đều cùng hành thì là cho dai giòn, thả vào nước sôi vừa chín tới giúp tô canh ngọt thanh không ngấy.',
+            'Canh cần ô cá thác lác',
+            'assets/images/recipes/canh_can_o_ca_thac_lac.jpg',
+            21,
+          ),
+          (
+            'op-05',
+            'Gợi ý cơm sườn trứng đủ chất chỉ 30 phút buổi tối',
+            'Cắt sườn mỏng vừa ăn, áp chảo lửa vừa giữ độ mọng kết hợp trứng ốp la lòng đào cho cả nhà ăn ngon miệng.',
+            'Cơm sườn trứng',
+            'assets/images/recipes/com_suon_trung.jpg',
+            17,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000003' => [
+          (
+            'op-06',
+            'Salad bơ trứng lòng đào sốt chanh mật ong',
+            'Bơ sáp béo tự nhiên thay thế hoàn toàn sốt mayonnaise nhiều calo. Trứng luộc đúng 6 phút 30 giây sẽ giữ lòng đào dẻo mịn.',
+            'Salad bơ trứng lòng đào',
+            'assets/images/recipes/salad_bo_trung.jpg',
+            28,
+          ),
+          (
+            'op-07',
+            'Cơm gà nướng chanh thảo mộc cho ngày bận rộn',
+            'Ướp ức gà với vỏ chanh vàng bào mịn, tỏi băm và chút dầu ô liu giúp thịt mềm ẩm, giữ trọn đạm sạch cho bữa trưa.',
+            'Cơm gà nướng chanh',
+            'assets/images/recipes/com_ga_nuong_chanh.jpg',
+            16,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000004' => [
+          (
+            'op-08',
+            'Bánh pancake trái cây xốp nhẹ không cần lò nướng',
+            'Đánh nhẹ bột đến khi vừa quyện, không khuấy quá kỹ để giữ bánh tơi xốp và nổi bọt khí đều khi áp chảo chống dính.',
+            'Bánh pancake trái cây',
+            'assets/images/recipes/banh_pancake_trai_cay.jpg',
+            24,
+          ),
+          (
+            'op-09',
+            'Cách căn nhiệt chiên bánh mì thịt nướng giòn rụm',
+            'Làm nóng chảo vừa đủ trước khi cho bánh và phần nhân thịt xé vào, giữ độ giòn ngoài mềm trong đến tận bữa xế.',
+            'Bánh mì thịt nướng rau củ',
+            'assets/images/recipes/banh_mi_thit_nuong_rau_cu.jpg',
+            14,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000005' => [
+          (
+            'op-10',
+            'Canh cần ô đậu hũ nấm chay ngọt thanh từ rau củ',
+            'Ninh nhẹ nấm đông cô và củ cải tạo nước dùng ngọt hậu tự nhiên mà không cần nhiều hạt nêm.',
+            'Canh cần ô đậu hũ nấm chay',
+            'assets/images/recipes/canh_can_o_dau_hu_nam_chay.jpg',
+            22,
+          ),
+          (
+            'op-11',
+            'Đậu hũ sốt cà chua thấm vị đưa cơm ngày rằm',
+            'Thấm khô miếng đậu hũ rồi chiên vàng giòn vỏ ngoài, sốt cùng cà chua chín nhuyễn giúp gia vị bám đều.',
+            'Đậu hũ sốt cà chua',
+            'assets/images/recipes/dau_hu_sot_ca_chua.jpg',
+            18,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000006' => [
+          (
+            'op-12',
+            'Cuối tuần vào bếp nấu bún gà trộn thanh mát cho cả nhà',
+            'Lần đầu thử nêm sốt theo định lượng trong SmartCook mà ai ở nhà cũng khen vừa vị!',
+            'Bún gà trộn thanh mát',
+            'assets/images/recipes/real_bun_ga_tron.jpg',
+            12,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000007' => [
+          (
+            'op-13',
+            'Trải nghiệm nấu hủ tiếu cá hồi thanh ngọt buổi sáng',
+            'Sự kết hợp giữa cá hồi béo ngậy và nước dùng thanh nhẹ hóa ra cực kỳ hợp khẩu vị!',
+            'Hủ tiếu cá hồi',
+            'assets/images/recipes/hu_tieu_ca_hoi.jpg',
+            11,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000008' => [
+          (
+            'op-14',
+            'Thành phẩm đĩa trứng sốt cà chua đầu tiên của người mới học nấu',
+            'Nhờ hướng dẫn canh lửa vừa 5 phút nên phần sốt không bị khét mà trứng rất mềm thơm.',
+            'Trứng sốt cà chua',
+            'assets/images/recipes/trung_sot_ca_chua.jpg',
+            15,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000009' => [
+          (
+            'op-15',
+            'Bánh pancake trái cây ít đường cho bữa sáng cuối tuần',
+            'Thay đường trắng bằng chuối chín nghiền và chút mật ong, mùi thơm dịu mà không bị ngọt gắt.',
+            'Bánh pancake trái cây',
+            'assets/images/recipes/banh_pancake_trai_cay.jpg',
+            13,
+          ),
+        ],
+      '10000000-0000-4000-a000-000000000010' => [
+          (
+            'op-16',
+            'Tối nay nhà mình làm gà nướng bơ tỏi đổi vị',
+            'Cánh gà thấm vị bơ tỏi vàng ươm, ăn kèm salad giòn tan làm cả bàn ăn hết sạch trong tích tắc.',
+            'Gà nướng bơ tỏi',
+            'assets/images/recipes/ga_nuong_bo_toi.jpg',
+            14,
+          ),
+        ],
+      _ => const <(String, String, String, String, String, int)>[],
+    };
+
+    return specs
+        .map(
+          (item) => CommunityPost(
+            id: item.$1,
+            authorId: u.id,
+            author: u.fullName,
+            authorUsername: u.username,
+            authorAvatarUrl: u.avatarUrl,
+            authorRole: u.communityRole,
+            authorSpecialty: u.specialty,
+            authorRoleBadge: u.roleBadge,
+            authorIsDemo: u.isDemo,
+            isDemo: true,
+            title: item.$2,
+            text: item.$3,
+            dishName: item.$4,
+            imageUrl: item.$5,
+            likes: item.$6,
+            comments: 2,
+            followingAuthor: _followedUserIds.contains(u.id),
+            createdAt: DateTime.now().subtract(const Duration(days: 2)),
+          ),
+        )
+        .toList();
+  }
+
+  List<SocialUserCard> getOfflineFollowList(String userId, {required bool showFollowers}) {
+    final ids = <String>[];
+    if (showFollowers) {
+      ids.addAll(_offlineFollowersByUser[userId] ?? const <String>[]);
+    } else {
+      for (final entry in _offlineFollowersByUser.entries) {
+        if (entry.value.contains(userId)) {
+          ids.add(entry.key);
+        }
+      }
+    }
+    final result = <SocialUserCard>[];
+    for (final id in ids) {
+      final match = _offlineSeedCatalog.cast<SocialUserCard?>().firstWhere(
+            (u) => u?.id == id,
+            orElse: () => null,
+          );
+      if (match != null) {
+        match.isFollowing = _followedUserIds.contains(match.id);
+        match.isFollowedBy = _followedUserIds.contains(userId);
+        result.add(match);
+      }
+    }
+    if (showFollowers && _followedUserIds.contains(userId)) {
+      result.insert(
+        0,
+        SocialUserCard(
+          id: currentUserId ?? 'demo-user-me',
+          fullName: displayName,
+          username: myProfile?.username ?? 'ban_smartcook',
+          avatarUrl: myProfile?.avatarUrl ?? 'assets/images/avatars/chef_minh_anh.jpg',
+          bio: myProfile?.bio ?? 'Thành viên SmartCook',
+          isFollowing: false,
+          isFollowedBy: false,
+        ),
+      );
+    }
+    return result;
+  }
+
+  UserProfile? findOfflineUserProfile(String userId) {
+    for (final u in _offlineSeedCatalog) {
+      if (u.id == userId) {
+        final offlinePosts = findOfflinePostsForUser(userId);
+        final offlineRecipes = findOfflineRecipesForUser(userId);
+        final offlineFollowing = getOfflineFollowList(userId, showFollowers: false);
+        return UserProfile(
+          id: u.id,
+          fullName: u.fullName,
+          username: u.username,
+          avatarUrl: u.avatarUrl,
+          coverUrl: u.coverUrl,
+          bio: u.bio,
+          communityRole: u.communityRole,
+          specialty: u.specialty,
+          roleBadge: u.roleBadge,
+          specialtyGroup: u.specialtyGroup,
+          isDemo: u.isDemo,
+          postsCount: offlinePosts.length > u.postsCount ? offlinePosts.length : u.postsCount,
+          recipesCount: offlineRecipes.length > u.recipesCount ? offlineRecipes.length : u.recipesCount,
+          followersCount: u.followersCount,
+          followingCount: offlineFollowing.length,
+          isFollowing: _followedUserIds.contains(u.id),
+          createdAt: u.createdAt,
+        );
+      }
+    }
+    return null;
+  }
+
+  Future<void> loadSocialDiscovery({String role = 'all'}) async {
+    if (discoveryLoading && socialDiscoveryFilter == role) return;
+    socialDiscoveryFilter = role;
+    discoveryError = null;
+    if (!api.isConfigured) {
+      final filtered = _offlineSeedCatalog.where((u) {
+        u.isFollowing = _followedUserIds.contains(u.id);
+        return matchesSocialFilter(u, role);
+      }).toList();
+      suggestedUsers = filtered.where((u) => !u.isFollowing).toList();
+      newUsers = List<SocialUserCard>.from(filtered)
+        ..sort((a, b) => (b.createdAt ?? DateTime(2020)).compareTo(a.createdAt ?? DateTime(2020)));
+      discoveryLoading = false;
+      Future.microtask(notifyListeners);
+      return;
+    }
+
+    discoveryLoading = true;
+    Future.microtask(notifyListeners);
+    try {
+      final rawNew = await api.getNewestUsers(limit: 30, role: role);
+      final rawSug = await api.getSuggestedUsers(limit: 30, role: role);
+      newUsers = rawNew
+          .map((e) => SocialUserCard.fromJson(e as Map<String, dynamic>, baseUrl: api.baseUrl))
+          .toList();
+      suggestedUsers = rawSug
+          .map((e) => SocialUserCard.fromJson(e as Map<String, dynamic>, baseUrl: api.baseUrl))
+          .toList();
     } catch (e) {
       discoveryError = e.toString().replaceFirst('Exception: ', '');
     } finally {

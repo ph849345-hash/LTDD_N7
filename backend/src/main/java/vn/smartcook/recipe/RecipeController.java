@@ -1,14 +1,13 @@
 package vn.smartcook.recipe;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigDecimal;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.Normalizer;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
@@ -21,6 +20,8 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.auth.TaiKhoan;
 import vn.smartcook.auth.TaiKhoanRepository;
 import vn.smartcook.common.GeminiVisionService;
+import vn.smartcook.nutrition.HoSoSucKhoe;
+import vn.smartcook.nutrition.HoSoSucKhoeRepository;
 import vn.smartcook.personalization.DietaryTagClassifier;
 import vn.smartcook.personalization.SoThichAnUong;
 import vn.smartcook.personalization.SoThichAnUongRepository;
@@ -40,6 +41,24 @@ public class RecipeController {
     private final RecipeImageService recipeImageService;
     private final SoThichAnUongRepository prefRepo;
     private final ThanhVienGiaDinhRepository memberRepo;
+    private HoSoSucKhoeRepository healthProfileRepo;
+    private BaoCaoCongThucRepository reportRepo;
+    private ObjectMapper objectMapper = new ObjectMapper();
+
+    @Autowired(required = false)
+    public void setHealthProfileRepo(HoSoSucKhoeRepository healthProfileRepo) {
+        this.healthProfileRepo = healthProfileRepo;
+    }
+
+    @Autowired(required = false)
+    public void setReportRepo(BaoCaoCongThucRepository reportRepo) {
+        this.reportRepo = reportRepo;
+    }
+
+    @Autowired(required = false)
+    public void setObjectMapper(ObjectMapper objectMapper) {
+        if (objectMapper != null) this.objectMapper = objectMapper;
+    }
 
     public RecipeController(
             CongThucRepository recipeRepo,
@@ -134,6 +153,21 @@ public class RecipeController {
                     if (!nd.isEmpty()) requiredDiets.add(nd);
                 }
             }
+            if (healthProfileRepo != null) {
+                Optional<HoSoSucKhoe> hOpt = healthProfileRepo.findById(accountId);
+                if (hOpt.isPresent()) {
+                    HoSoSucKhoe h = hOpt.get();
+                    excludedTerms.addAll(DietaryTagClassifier.splitCsv(h.getAllergies()));
+                    excludedTerms.addAll(DietaryTagClassifier.splitCsv(h.getDislikes()));
+                    for (String d : DietaryTagClassifier.splitCsv(h.getDietModes())) {
+                        String nd = DietaryTagClassifier.normalizeDiet(d);
+                        if (!nd.isEmpty()) requiredDiets.add(nd);
+                    }
+                    if (h.isPregnantOrMedicalCondition()) {
+                        requiredAudiences.add(DietaryTagClassifier.AUDIENCE_PREGNANT);
+                    }
+                }
+            }
         }
 
         List<CongThuc> filtered = list.stream()
@@ -175,15 +209,100 @@ public class RecipeController {
     }
 
     /**
-     * Tìm & tạo thêm công thức phổ biến theo từ khóa bất kỳ bằng Gemini AI, lưu vào DB để dùng ngay.
+     * Bước 1 - Search-First: Tra cứu chính xác / biến thể / món tương tự trong thư viện SmartCook
+     * trước khi quyết định có cho phép người dùng nhấn nút tạo bản nháp bằng AI hay không.
      */
-    @PostMapping("/ai-search")
-    @Transactional
-    public Map<String, Object> aiSearchRecipes(
-            @RequestBody Map<String, Object> body,
+    @GetMapping("/discover")
+    public Map<String, Object> discoverRecipes(
+            @RequestParam String query,
+            @RequestParam(required = false) String category,
+            @RequestParam(required = false) String difficulty,
+            @RequestParam(required = false) String ingredient,
             HttpServletRequest request
     ) {
         UUID viewerId = getAccountId(request);
+        String normQ = normalize(query);
+        if (normQ.length() < 2) {
+            return Map.of(
+                    "query", str(query),
+                    "matchType", "NONE",
+                    "exactMatches", List.of(),
+                    "similarMatches", List.of(),
+                    "canGenerateWithAi", false,
+                    "message", "Vui lòng nhập ít nhất 2 ký tự để tìm công thức."
+            );
+        }
+
+        List<CongThuc> visible = recipeRepo.findAll().stream()
+                .filter(r -> isVisibleToViewer(r, viewerId))
+                .filter(r -> isEmptyOrAll(category) || normalize(r.getCategory()).equals(normalize(category)))
+                .filter(r -> isEmptyOrAll(difficulty) || matchesDifficulty(r.getDifficulty(), normalize(difficulty)))
+                .filter(r -> ingredient == null || ingredient.isBlank()
+                        || DietaryTagClassifier.matchesIngredientQuery(r, normalize(ingredient)))
+                .toList();
+
+        Set<UUID> favorites = viewerId != null
+                ? favoriteRepo.findByAccountId(viewerId).stream().map(YeuThichCongThuc::getRecipeId).collect(Collectors.toSet())
+                : Collections.emptySet();
+        Map<UUID, ReviewSummary> stats = loadReviewSummaries(visible);
+
+        List<CongThuc> exactEntities = new ArrayList<>();
+        List<CongThuc> similarEntities = new ArrayList<>();
+        List<String> queryTokens = Arrays.stream(normQ.split("\\s+"))
+                .filter(t -> t.length() >= 2 && !Set.of("mon", "cach", "lam", "nau").contains(t))
+                .toList();
+
+        for (CongThuc r : visible) {
+            String normName = normalize(r.getName());
+            String normDesc = normalize(r.getDescription());
+            if (normName.contains(normQ) || normQ.equals(normName)) {
+                exactEntities.add(r);
+                continue;
+            }
+            // Không tự coi món tương tự (ví dụ Bánh -> Bánh mì / Bánh bò) là chính xác món cần tìm
+            long hitCount = queryTokens.stream().filter(t -> normName.contains(t) || normDesc.contains(t)).count();
+            boolean anyIngMatch = r.getIngredients().stream().anyMatch(i -> normalize(i.getName()).contains(normQ));
+            if (hitCount > 0 || anyIngMatch) {
+                similarEntities.add(r);
+            }
+        }
+
+        List<Map<String, Object>> exactDtos = exactEntities.stream()
+                .map(r -> toDto(r, favorites.contains(r.getId()), viewerId, stats.get(r.getId())))
+                .toList();
+        List<Map<String, Object>> similarDtos = similarEntities.stream()
+                .limit(6)
+                .map(r -> toDto(r, favorites.contains(r.getId()), viewerId, stats.get(r.getId())))
+                .toList();
+
+        String matchType = !exactDtos.isEmpty() ? "EXACT" : (!similarDtos.isEmpty() ? "SIMILAR" : "NONE");
+        String message = switch (matchType) {
+            case "EXACT" -> "Tìm thấy " + exactDtos.size() + " công thức khớp với \"" + query.trim() + "\" trong thư viện SmartCook.";
+            case "SIMILAR" -> "Món \"" + query.trim() + "\" hiện chưa có công thức xác thực trong thư viện SmartCook. Dưới đây là "
+                    + similarDtos.size() + " món tương tự để tham khảo, hoặc bạn có thể yêu cầu AI tạo bản nháp.";
+            default -> "Món \"" + query.trim() + "\" hiện chưa có công thức xác thực trong thư viện SmartCook. Bạn có thể yêu cầu AI tạo bản nháp công thức để tham khảo.";
+        };
+
+        return Map.of(
+                "query", query.trim(),
+                "matchType", matchType,
+                "exactMatches", exactDtos,
+                "similarMatches", similarDtos,
+                "canGenerateWithAi", true,
+                "message", message
+        );
+    }
+
+    /**
+     * Tạo bản nháp công thức bằng Gemini AI (CHỈ trả về bản nháp đã kiểm duyệt chất lượng,
+     * KHÔNG tự động lưu vào thư viện công khai chung).
+     */
+    @PostMapping("/ai-search")
+    public ResponseEntity<Map<String, Object>> aiSearchRecipes(
+            @RequestBody Map<String, Object> body,
+            HttpServletRequest request
+    ) {
+        UUID viewerId = requireAccountId(request, "Vui lòng đăng nhập để sử dụng AI tạo công thức.");
         String query = str(body.get("query"));
         if (query.length() < 2) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng nhập từ khóa món ăn (ít nhất 2 ký tự).");
@@ -198,34 +317,15 @@ public class RecipeController {
         if (!requestedAudience.isEmpty()) {
             targetAudiencesForAi.add(requestedAudience);
         }
-        if (viewerId != null) {
-            prefRepo.findById(viewerId).ifPresent(pref -> {
-                excludedForAi.addAll(DietaryTagClassifier.splitCsv(pref.getAllergies()));
-                excludedForAi.addAll(DietaryTagClassifier.splitCsv(pref.getDislikes()));
-            });
-            for (ThanhVienGiaDinh tv : memberRepo.findByAccountIdOrderByCreatedAtAsc(viewerId)) {
-                String gt = DietaryTagClassifier.normalizeAudience(tv.getGroupType());
-                if (!gt.isEmpty() && !DietaryTagClassifier.AUDIENCE_ADULT.equals(gt)) {
-                    targetAudiencesForAi.add(switch (gt) {
-                        case DietaryTagClassifier.AUDIENCE_CHILDREN -> "Trẻ em";
-                        case DietaryTagClassifier.AUDIENCE_ELDERLY -> "Người lớn tuổi";
-                        case DietaryTagClassifier.AUDIENCE_PREGNANT -> "Phụ nữ mang thai";
-                        default -> gt;
-                    });
-                }
-                excludedForAi.addAll(DietaryTagClassifier.splitCsv(tv.getAllergies()));
-                excludedForAi.addAll(DietaryTagClassifier.splitCsv(tv.getDislikes()));
-            }
-        }
+        collectFamilyDietaryConstraints(viewerId, excludedForAi, targetAudiencesForAi);
 
-        List<CongThuc> existing = recipeRepo.findAll();
-        Set<String> existingNormNames = existing.stream()
-                .map(r -> normalize(r.getName()))
-                .collect(Collectors.toSet());
+        List<CongThuc> existing = recipeRepo.findAll().stream()
+                .filter(r -> isVisibleToViewer(r, viewerId))
+                .toList();
         List<String> existingNames = existing.stream().map(CongThuc::getName).toList();
 
-        List<GeminiVisionService.GeneratedRecipe> generated =
-                geminiVisionService.generateRecipesByQuery(
+        GeminiVisionService.AiRecipeGenerationResult genResult =
+                geminiVisionService.generateRecipesWithStatus(
                         query,
                         category,
                         difficulty,
@@ -234,149 +334,521 @@ public class RecipeController {
                         new ArrayList<>(excludedForAi),
                         new ArrayList<>(targetAudiencesForAi)
                 );
-        String sourceLabel = "Gemini AI";
-        if (generated.isEmpty()) {
-            // Fallback an toàn khi Gemini Free Tier bị quá tải 503 tạm thời
-            sourceLabel = "SmartCook AI Fallback";
-            String cat = (category != null && !category.isBlank() && !"Tất cả".equalsIgnoreCase(category))
-                    ? category : "Bữa tối";
-            String diff = (difficulty != null && !difficulty.isBlank() && !"Tất cả".equalsIgnoreCase(difficulty))
-                    ? difficulty : "Dễ";
-            String capQuery = Character.toUpperCase(query.charAt(0)) + query.substring(1);
-            generated = List.of(
-                    new GeminiVisionService.GeneratedRecipe(
-                            capQuery + " truyền thống",
-                            cat, 10, 20, diff, 55000, 2,
-                            "Công thức " + query + " hương vị truyền thống Việt Nam, dễ nấu tại nhà.",
-                            "Vietnamese " + query + " dish",
-                            List.of(
-                                    new GeminiVisionService.GeneratedRecipeIngredient(capQuery, 300, "g"),
-                                    new GeminiVisionService.GeneratedRecipeIngredient("Gừng tươi", 1, "nhánh"),
-                                    new GeminiVisionService.GeneratedRecipeIngredient("Rau ăn kèm", 50, "g"),
-                                    new GeminiVisionService.GeneratedRecipeIngredient("Gia vị thanh đạm", 2, "muỗng")
-                            ),
-                            List.of(
-                                    "Sơ chế sạch nguyên liệu chính và cắt miếng vừa ăn.",
-                                    "Chế biến nguyên liệu trên lửa vừa với gừng tươi và nêm gia vị vừa miệng.",
-                                    "Hoàn thành món ăn, bày ra đĩa/tô và thưởng thức nóng."
-                            )
-                    ),
-                    new GeminiVisionService.GeneratedRecipe(
-                            capQuery + " kiểu nhà làm nhanh gọn",
-                            cat, 8, 15, "Dễ", 45000, 2,
-                            "Phiên bản " + query + " tiết kiệm thời gian nhưng vẫn đậm đà, phù hợp bữa ăn hằng ngày.",
-                            query + " food bowl",
-                            List.of(
-                                    new GeminiVisionService.GeneratedRecipeIngredient(capQuery, 250, "g"),
-                                    new GeminiVisionService.GeneratedRecipeIngredient("Rau ăn kèm", 100, "g"),
-                                    new GeminiVisionService.GeneratedRecipeIngredient("Gia vị cơ bản", 1, "phần")
-                            ),
-                            List.of(
-                                    "Rửa sạch và sơ chế nhanh các nguyên liệu.",
-                                    "Nấu chín trên lửa vừa khoảng 15 phút, điều chỉnh độ mặn ngọt theo khẩu vị gia đình.",
-                                    "Bày ra đĩa/tô và dùng nóng cùng cơm hoặc bún."
-                            )
-                    )
-            );
+
+        if (!genResult.success()) {
+            String errCode = genResult.errorCode() != null ? genResult.errorCode() : "MODEL_UNAVAILABLE";
+            if ("INSUFFICIENT_RELIABLE_INFO".equals(errCode)) {
+                Map<String, Object> emptyResp = new LinkedHashMap<>();
+                emptyResp.put("status", "INSUFFICIENT_RELIABLE_INFO");
+                emptyResp.put("errorCode", errCode);
+                emptyResp.put("retryable", true);
+                emptyResp.put("recipes", List.of());
+                emptyResp.put("drafts", List.of());
+                emptyResp.put("addedCount", 0);
+                emptyResp.put("generatedCount", 0);
+                emptyResp.put("savedToPublic", false);
+                emptyResp.put("message", genResult.errorMessage());
+                return ResponseEntity.ok(emptyResp);
+            }
+
+            HttpStatus httpStatus = switch (errCode) {
+                case "API_KEY_MISSING", "API_KEY_INVALID" -> HttpStatus.SERVICE_UNAVAILABLE;
+                case "QUOTA_EXCEEDED" -> HttpStatus.TOO_MANY_REQUESTS;
+                case "TIMEOUT" -> HttpStatus.GATEWAY_TIMEOUT;
+                case "VALIDATION_FAILED", "INVALID_JSON" -> HttpStatus.UNPROCESSABLE_ENTITY;
+                default -> HttpStatus.BAD_GATEWAY;
+            };
+            Map<String, Object> errResp = new LinkedHashMap<>();
+            errResp.put("status", "ERROR");
+            errResp.put("errorCode", errCode);
+            errResp.put("retryable", !"API_KEY_MISSING".equals(errCode) && !"API_KEY_INVALID".equals(errCode));
+            errResp.put("recipes", List.of());
+            errResp.put("drafts", List.of());
+            errResp.put("addedCount", 0);
+            errResp.put("generatedCount", 0);
+            errResp.put("savedToPublic", false);
+            errResp.put("message", genResult.errorMessage());
+            return ResponseEntity.status(httpStatus).body(errResp);
         }
 
-        List<GeminiVisionService.GeneratedRecipe> toSave = new ArrayList<>();
-        for (GeminiVisionService.GeneratedRecipe gr : generated) {
+        List<Map<String, Object>> draftDtos = new ArrayList<>();
+        Set<String> seenDraftNames = new LinkedHashSet<>();
+        for (GeminiVisionService.GeneratedRecipe gr : genResult.recipes()) {
             String normName = normalize(gr.name());
-            if (normName.isEmpty() || existingNormNames.contains(normName)) continue;
-            existingNormNames.add(normName);
-            toSave.add(gr);
+            if (normName.isEmpty() || !seenDraftNames.add(normName)) continue;
+            var valResult = AiRecipeValidator.validate(gr, query, ingredient, new ArrayList<>(excludedForAi));
+            if (!valResult.valid()) continue;
+            draftDtos.add(toAiDraftDto(gr, valResult));
         }
 
-        // Tải ảnh thực tế song song cho tất cả món AI vừa tạo (tổng ngân sách chờ tối đa 12 giây)
-        List<CompletableFuture<String>> photoFutures = toSave.stream()
-                .map(gr -> CompletableFuture.supplyAsync(() ->
-                        recipeImageService.fetchAndSaveDishImage(gr.name(), gr.imageSearchQuery())))
-                .toList();
+        if (draftDtos.isEmpty()) {
+            Map<String, Object> emptyResp = new LinkedHashMap<>();
+            emptyResp.put("status", "INSUFFICIENT_RELIABLE_INFO");
+            emptyResp.put("errorCode", "VALIDATION_FAILED");
+            emptyResp.put("retryable", true);
+            emptyResp.put("recipes", List.of());
+            emptyResp.put("drafts", List.of());
+            emptyResp.put("addedCount", 0);
+            emptyResp.put("generatedCount", 0);
+            emptyResp.put("savedToPublic", false);
+            emptyResp.put("message", "Không tìm thấy bản nháp AI nào đạt chuẩn đối chiếu nguyên liệu và bước nấu cho \"" + query + "\".");
+            return ResponseEntity.ok(emptyResp);
+        }
 
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
-        List<Map<String, Object>> savedDtos = new ArrayList<>();
-        for (int i = 0; i < toSave.size(); i++) {
-            GeminiVisionService.GeneratedRecipe gr = toSave.get(i);
-            String realPhotoUrl = null;
-            try {
-                long remainingMs = Math.max(100L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
-                realPhotoUrl = photoFutures.get(i).get(remainingMs, TimeUnit.MILLISECONDS);
-            } catch (Exception ignored) {
-                photoFutures.get(i).cancel(true);
+        String sourceLabel = genResult.modelUsed() != null && !genResult.modelUsed().isBlank()
+                ? "Gemini AI (" + genResult.modelUsed() + ")"
+                : "Gemini AI";
+        Map<String, Object> okResp = new LinkedHashMap<>();
+        okResp.put("status", "SUCCESS");
+        okResp.put("errorCode", "NONE");
+        okResp.put("retryable", false);
+        okResp.put("recipes", draftDtos);
+        okResp.put("drafts", draftDtos);
+        okResp.put("addedCount", 0);
+        okResp.put("generatedCount", draftDtos.size());
+        okResp.put("savedToPublic", false);
+        okResp.put("source", sourceLabel);
+        okResp.put("message", "Đã tạo " + draftDtos.size() + " bản nháp công thức cho \"" + query + "\" (AI đề xuất – Cần kiểm tra).");
+        return ResponseEntity.ok(okResp);
+    }
+
+    /**
+     * Người dùng yêu cầu AI điều chỉnh bản nháp (bớt ngọt, thay nguyên liệu, đổi khẩu phần...) trước khi lưu.
+     */
+    @PostMapping("/ai-adjust")
+    public ResponseEntity<Map<String, Object>> adjustAiDraft(
+            @RequestBody Map<String, Object> body,
+            HttpServletRequest request
+    ) {
+        UUID viewerId = requireAccountId(request, "Vui lòng đăng nhập để điều chỉnh công thức AI.");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> currentDraft = body.get("draft") instanceof Map<?, ?> m
+                ? (Map<String, Object>) m
+                : null;
+        String instruction = str(body.get("instruction"));
+        if (currentDraft == null || instruction.length() < 2) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng cung cấp bản nháp và yêu cầu điều chỉnh cụ thể.");
+        }
+
+        Set<String> excludedForAi = new LinkedHashSet<>();
+        collectFamilyDietaryConstraints(viewerId, excludedForAi, new LinkedHashSet<>());
+
+        GeminiVisionService.AiRecipeGenerationResult res = geminiVisionService.adjustAiRecipeDraft(
+                currentDraft, instruction, new ArrayList<>(excludedForAi));
+        if (!res.success() || res.recipes().isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of(
+                    "status", "ERROR",
+                    "errorCode", res.errorCode(),
+                    "message", res.errorMessage()
+            ));
+        }
+        GeminiVisionService.GeneratedRecipe updated = res.recipes().get(0);
+        String dishName = str(currentDraft.get("name"));
+        var valResult = AiRecipeValidator.validate(updated, dishName.isEmpty() ? updated.name() : dishName, null, new ArrayList<>(excludedForAi));
+        if (!valResult.valid()) {
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of(
+                    "status", "ERROR",
+                    "errorCode", "VALIDATION_FAILED",
+                    "message", "Bản điều chỉnh chưa đạt chuẩn: " + valResult.summaryText()
+            ));
+        }
+        Map<String, Object> updatedDto = toAiDraftDto(updated, valResult);
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "draft", updatedDto,
+                "message", "Đã điều chỉnh bản nháp \"" + updated.name() + "\" theo yêu cầu của bạn."
+        ));
+    }
+
+    /**
+     * Lưu bản nháp AI (hoặc bản nháp đã chỉnh sửa) vào kho cá nhân của người dùng (privacy = private),
+     * KHÔNG tự động công khai vào thư viện chung.
+     */
+    @PostMapping("/ai-save")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Transactional
+    public Map<String, Object> saveAiDraftToPersonalLibrary(
+            @RequestBody Map<String, Object> body,
+            HttpServletRequest request
+    ) {
+        UUID accountId = requireAccountId(request, "Vui lòng đăng nhập để lưu công thức vào kho cá nhân.");
+        TaiKhoan owner = accountRepo.findById(accountId)
+                .filter(TaiKhoan::isActive)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản."));
+
+        String name = str(body.get("name"));
+        if (name.length() < 2 || name.length() > 200) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tên món ăn phải từ 2 đến 200 ký tự.");
+        }
+        String category = str(body.get("category"));
+        if (category.isEmpty()) category = "Bữa tối";
+        String difficulty = str(body.get("difficulty"));
+        if (difficulty.isEmpty()) difficulty = "Dễ";
+        int prepMinutes = clampInt(body.get("prepMinutes"), 10, 0, 300);
+        int cookMinutes = clampInt(body.get("cookMinutes"), 15, 1, 480);
+        int minutes = Math.max(1, prepMinutes + cookMinutes);
+        int cost = clampInt(body.get("cost"), 0, 0, 50_000_000);
+        int servings = clampInt(body.get("servings"), 2, 1, 20);
+        String description = str(body.get("description"));
+        if (description.isEmpty()) description = "Công thức AI lưu trong bộ sưu tập cá nhân.";
+        if (description.length() > 1000) description = description.substring(0, 1000);
+
+        List<GeminiVisionService.GeneratedRecipeIngredient> valIngs = new ArrayList<>();
+        CongThuc recipe = new CongThuc();
+        recipe.setAuthor(owner);
+        recipe.setName(name);
+        recipe.setCategory(category);
+        recipe.setPrepMinutes(prepMinutes);
+        recipe.setMinutes(minutes);
+        recipe.setDifficulty(difficulty);
+        recipe.setCost(cost);
+        recipe.setServings(servings);
+        recipe.setDescription(description);
+        // Không gắn ảnh chưa xác minh; giữ chế độ cá nhân PRIVATE
+        recipe.setImageUrl(null);
+        recipe.setThumbnailUrl(null);
+        recipe.setVerificationStatus("PENDING");
+        recipe.setPrivacy("private");
+        recipe.setRecipeSource("AI_PERSONAL");
+        recipe.setContentVerificationStatus("AI_UNVERIFIED");
+
+        List<NguyenLieuCongThuc> ingEntities = new ArrayList<>();
+        if (body.get("ingredients") instanceof List<?> rawIngs) {
+            for (Object item : rawIngs) {
+                if (item instanceof Map<?, ?> m) {
+                    String ingName = str(m.get("name"));
+                    if (ingName.isEmpty()) continue;
+                    double amt = m.get("amount") instanceof Number num ? num.doubleValue() : 0.0;
+                    if (amt <= 0) {
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                                "Định lượng của \"" + ingName + "\" phải lớn hơn 0.");
+                    }
+                    String unit = str(m.get("unit"));
+                    if (unit.isEmpty()) unit = "phần";
+                    String role = str(m.get("role"));
+
+                    valIngs.add(new GeminiVisionService.GeneratedRecipeIngredient(ingName, amt, unit, role));
+                    NguyenLieuCongThuc nl = new NguyenLieuCongThuc();
+                    nl.setRecipe(recipe);
+                    nl.setName(ingName.length() > 150 ? ingName.substring(0, 150) : ingName);
+                    nl.setAmount(BigDecimal.valueOf(amt));
+                    nl.setUnit(unit.length() > 30 ? unit.substring(0, 30) : unit);
+                    ingEntities.add(nl);
+                }
             }
+        }
 
-            CongThuc entity = new CongThuc();
-            entity.setName(gr.name().length() > 200 ? gr.name().substring(0, 200) : gr.name());
-            entity.setCategory(gr.category());
-            entity.setPrepMinutes(gr.prepMinutes());
-            entity.setMinutes(Math.max(1, gr.prepMinutes() + gr.cookMinutes()));
-            entity.setDifficulty(gr.difficulty());
-            entity.setCost(gr.cost());
-            entity.setServings(gr.servings());
-            entity.setDescription(gr.description().length() > 1000 ? gr.description().substring(0, 1000) : gr.description());
-            entity.setImageUrl(realPhotoUrl);
-            entity.setPrivacy("public");
-
-            List<NguyenLieuCongThuc> ings = new ArrayList<>();
-            for (GeminiVisionService.GeneratedRecipeIngredient ing : gr.ingredients()) {
-                NguyenLieuCongThuc nl = new NguyenLieuCongThuc();
-                nl.setRecipe(entity);
-                nl.setName(ing.name().length() > 150 ? ing.name().substring(0, 150) : ing.name());
-                nl.setAmount(BigDecimal.valueOf(ing.amount()));
-                nl.setUnit(ing.unit().length() > 30 ? ing.unit().substring(0, 30) : ing.unit());
-                ings.add(nl);
-            }
-            entity.setIngredients(ings);
-
-            List<BuocNau> steps = new ArrayList<>();
+        List<BuocNau> stepEntities = new ArrayList<>();
+        List<String> valSteps = new ArrayList<>();
+        if (body.get("steps") instanceof List<?> rawSteps) {
             int idx = 1;
-            int stepCount = Math.max(1, gr.steps().size());
-            for (String s : gr.steps()) {
-                BuocNau b = new BuocNau();
-                b.setRecipe(entity);
-                b.setStepNumber(idx);
-                b.setTitle("Bước " + idx);
-                b.setContent(s.length() > 2000 ? s.substring(0, 2000) : s);
-                b.setMinutes(Math.max(1, gr.cookMinutes() / stepCount));
-                steps.add(b);
+            int stepCount = Math.max(1, rawSteps.size());
+            for (Object s : rawSteps) {
+                String content = str(s);
+                if (content.isEmpty()) continue;
+                valSteps.add(content);
+                BuocNau step = new BuocNau();
+                step.setRecipe(recipe);
+                step.setStepNumber(idx);
+                step.setTitle("Bước " + idx);
+                step.setContent(content.length() > 2000 ? content.substring(0, 2000) : content);
+                step.setMinutes(Math.max(1, cookMinutes / stepCount));
+                stepEntities.add(step);
                 idx++;
             }
-            entity.setSteps(steps);
+        }
 
-            CongThuc saved = recipeRepo.save(entity);
-            savedDtos.add(toDto(saved, false, viewerId, ReviewSummary.EMPTY));
+        var check = AiRecipeValidator.validate(
+                new GeminiVisionService.GeneratedRecipe(
+                        name, category, prepMinutes, cookMinutes, difficulty, cost, servings,
+                        description, "", valIngs, valSteps),
+                name,
+                null,
+                List.of()
+        );
+        if (!check.valid()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Công thức chưa đạt chuẩn để lưu: " + check.summaryText());
+        }
+
+        recipe.setIngredients(ingEntities);
+        recipe.setSteps(stepEntities);
+        applyOptionalMetadataToEntity(recipe, body);
+
+        CongThuc saved = recipeRepo.save(recipe);
+
+        String colIdStr = str(body.get("collectionId"));
+        if (!colIdStr.isEmpty()) {
+            try {
+                UUID colId = UUID.fromString(colIdStr);
+                collectionRepo.findByIdAndAccountId(colId, accountId).ifPresent(col -> {
+                    if (!collectionItemRepo.existsByCollectionIdAndRecipeId(col.getId(), saved.getId())) {
+                        collectionItemRepo.save(new BoSuuTapMonAn(col.getId(), saved.getId()));
+                    }
+                });
+            } catch (IllegalArgumentException ignored) { }
         }
 
         return Map.of(
-                "recipes", savedDtos,
-                "addedCount", savedDtos.size(),
-                "source", sourceLabel,
-                "message", savedDtos.isEmpty()
-                        ? "Các công thức gợi ý đã có sẵn trong danh sách của bạn."
-                        : "Đã thêm " + savedDtos.size() + " công thức mới cho \"" + query + "\" (" + sourceLabel + ")!"
+                "status", "CREATED",
+                "recipe", toDto(saved, false, accountId, ReviewSummary.EMPTY),
+                "message", "Đã lưu công thức AI vào kho cá nhân của bạn."
         );
+    }
+
+    /**
+     * Người dùng báo cáo công thức hoặc bản nháp AI chưa chính xác.
+     */
+    @PostMapping("/report")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Transactional
+    public Map<String, Object> reportInaccurateRecipe(
+            @RequestBody Map<String, Object> body,
+            HttpServletRequest request
+    ) {
+        UUID viewerId = getAccountId(request);
+        String dishName = str(body.get("dishName"));
+        if (dishName.isEmpty()) dishName = str(body.get("name"));
+        String reason = str(body.get("reason"));
+        if (dishName.isEmpty() || reason.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng chọn lý do báo cáo và tên món.");
+        }
+        String details = str(body.get("details"));
+        String source = str(body.get("recipeSource"));
+        if (source.isEmpty()) source = "AI_GENERATED";
+
+        UUID recipeUuid = null;
+        String rawId = str(body.get("recipeId"));
+        if (!rawId.isEmpty() && !rawId.startsWith("ai-draft-")) {
+            try {
+                recipeUuid = UUID.fromString(rawId);
+            } catch (IllegalArgumentException ignored) { }
+        }
+
+        String reportId = UUID.randomUUID().toString();
+        if (reportRepo != null) {
+            BaoCaoCongThuc report = new BaoCaoCongThuc();
+            report.setRecipeId(recipeUuid);
+            report.setAccountId(viewerId);
+            report.setDishName(dishName.length() > 200 ? dishName.substring(0, 200) : dishName);
+            report.setRecipeSource(source.length() > 30 ? source.substring(0, 30) : source);
+            report.setReason(reason.length() > 120 ? reason.substring(0, 120) : reason);
+            report.setDetails(details.length() > 1500 ? details.substring(0, 1500) : details);
+            if (body.get("snapshot") != null) {
+                try {
+                    report.setSnapshotJson(objectMapper.writeValueAsString(body.get("snapshot")));
+                } catch (Exception ignored) { }
+            }
+            report = reportRepo.save(report);
+            reportId = report.getId().toString();
+        }
+        return Map.of(
+                "reported", true,
+                "reportId", reportId,
+                "message", "SmartCook đã ghi nhận báo cáo để rà soát và cải thiện độ chính xác công thức."
+        );
+    }
+
+    private void collectFamilyDietaryConstraints(
+            UUID viewerId,
+            Set<String> excludedForAi,
+            Set<String> targetAudiencesForAi
+    ) {
+        if (viewerId == null) return;
+        prefRepo.findById(viewerId).ifPresent(pref -> {
+            excludedForAi.addAll(DietaryTagClassifier.splitCsv(pref.getAllergies()));
+            excludedForAi.addAll(DietaryTagClassifier.splitCsv(pref.getDislikes()));
+        });
+        for (ThanhVienGiaDinh tv : memberRepo.findByAccountIdOrderByCreatedAtAsc(viewerId)) {
+            String gt = DietaryTagClassifier.normalizeAudience(tv.getGroupType());
+            if (!gt.isEmpty() && !DietaryTagClassifier.AUDIENCE_ADULT.equals(gt)) {
+                targetAudiencesForAi.add(switch (gt) {
+                    case DietaryTagClassifier.AUDIENCE_CHILDREN -> "Trẻ em";
+                    case DietaryTagClassifier.AUDIENCE_ELDERLY -> "Người lớn tuổi";
+                    case DietaryTagClassifier.AUDIENCE_PREGNANT -> "Phụ nữ mang thai";
+                    default -> gt;
+                });
+            }
+            excludedForAi.addAll(DietaryTagClassifier.splitCsv(tv.getAllergies()));
+            excludedForAi.addAll(DietaryTagClassifier.splitCsv(tv.getDislikes()));
+        }
+        if (healthProfileRepo != null) {
+            healthProfileRepo.findById(viewerId).ifPresent(h -> {
+                excludedForAi.addAll(DietaryTagClassifier.splitCsv(h.getAllergies()));
+                excludedForAi.addAll(DietaryTagClassifier.splitCsv(h.getDislikes()));
+                if (h.isPregnantOrMedicalCondition()) {
+                    targetAudiencesForAi.add("Phụ nữ mang thai");
+                }
+            });
+        }
+    }
+
+    private Map<String, Object> toAiDraftDto(
+            GeminiVisionService.GeneratedRecipe gr,
+            AiRecipeValidator.ValidationResult validation
+    ) {
+        CongThuc temp = new CongThuc();
+        temp.setId(UUID.randomUUID());
+        temp.setName(gr.name());
+        temp.setCategory(gr.category());
+        temp.setPrepMinutes(gr.prepMinutes());
+        temp.setMinutes(Math.max(1, gr.prepMinutes() + gr.cookMinutes()));
+        temp.setDifficulty(gr.difficulty());
+        temp.setCost(gr.cost());
+        temp.setServings(gr.servings());
+        temp.setDescription(gr.description());
+        temp.setPrivacy("private");
+        temp.setRecipeSource("AI_GENERATED");
+        temp.setContentVerificationStatus("AI_UNVERIFIED");
+        temp.setVerificationStatus("PENDING");
+
+        List<NguyenLieuCongThuc> ings = new ArrayList<>();
+        List<Map<String, Object>> ingDtos = new ArrayList<>();
+        for (GeminiVisionService.GeneratedRecipeIngredient ing : gr.ingredients()) {
+            NguyenLieuCongThuc nl = new NguyenLieuCongThuc();
+            nl.setRecipe(temp);
+            nl.setName(ing.name());
+            nl.setAmount(BigDecimal.valueOf(ing.amount()));
+            nl.setUnit(ing.unit());
+            ings.add(nl);
+
+            Map<String, Object> im = new LinkedHashMap<>();
+            im.put("name", ing.name());
+            im.put("amount", ing.amount());
+            im.put("unit", ing.unit());
+            im.put("role", ing.role() != null ? ing.role() : "");
+            ingDtos.add(im);
+        }
+        temp.setIngredients(ings);
+
+        List<BuocNau> stepEntities = new ArrayList<>();
+        int idx = 1;
+        int stepCount = Math.max(1, gr.steps().size());
+        for (String s : gr.steps()) {
+            BuocNau b = new BuocNau();
+            b.setRecipe(temp);
+            b.setStepNumber(idx);
+            b.setTitle("Bước " + idx);
+            b.setContent(s);
+            b.setMinutes(Math.max(1, gr.cookMinutes() / stepCount));
+            stepEntities.add(b);
+            idx++;
+        }
+        temp.setSteps(stepEntities);
+
+        Map<String, Object> dto = new LinkedHashMap<>();
+        dto.put("id", "ai-draft-" + temp.getId());
+        dto.put("name", gr.name());
+        dto.put("category", gr.category());
+        dto.put("minutes", temp.getMinutes());
+        dto.put("prepMinutes", gr.prepMinutes());
+        dto.put("cookMinutes", gr.cookMinutes());
+        dto.put("difficulty", gr.difficulty());
+        dto.put("cost", gr.cost());
+        dto.put("servings", gr.servings());
+        dto.put("description", gr.description());
+        dto.put("saved", false);
+        dto.put("rating", 0.0);
+        dto.put("reviewCount", 0);
+        dto.put("dietaryTags", DietaryTagClassifier.computeDietaryTags(temp));
+        dto.put("suitableFor", DietaryTagClassifier.computeSuitableAudiences(temp));
+        dto.put("imageUrl", null);
+        dto.put("thumbnailUrl", null);
+        dto.put("imageType", null);
+        dto.put("verificationStatus", "PENDING");
+        dto.put("imageSource", null);
+        dto.put("licenseInformation", null);
+        dto.put("isAiGeneratedImage", false);
+        dto.put("recipeSource", "AI_GENERATED");
+        dto.put("contentVerificationStatus", "AI_UNVERIFIED");
+        dto.put("isAiDraft", true);
+        dto.put("authorId", null);
+        dto.put("authorName", "SmartCook AI (Bản nháp)");
+        dto.put("authorAvatarUrl", null);
+        dto.put("isOwner", true);
+        dto.put("privacyKey", "private");
+        dto.put("privacy", "Bản nháp AI (Chưa lưu)");
+        dto.put("createdAt", null);
+        dto.put("ingredients", ingDtos);
+        dto.put("steps", gr.steps());
+
+        List<Integer> stepDurations = new ArrayList<>();
+        List<Map<String, Object>> detailedSteps = new ArrayList<>();
+        if (gr.detailedSteps() != null && !gr.detailedSteps().isEmpty()) {
+            for (var ds : gr.detailedSteps()) {
+                stepDurations.add(Math.max(1, ds.minutes()));
+                Map<String, Object> sm = new LinkedHashMap<>();
+                sm.put("action", ds.action());
+                sm.put("instruction", ds.instruction());
+                sm.put("ingredientsUsed", ds.ingredientsUsed() != null ? ds.ingredientsUsed() : List.of());
+                sm.put("minutes", ds.minutes());
+                sm.put("doneCue", ds.doneCue());
+                detailedSteps.add(sm);
+            }
+        } else {
+            for (int i = 0; i < gr.steps().size(); i++) {
+                stepDurations.add(Math.max(1, gr.cookMinutes() / stepCount));
+            }
+        }
+        dto.put("stepDurations", stepDurations);
+        dto.put("detailedSteps", detailedSteps);
+        dto.put("tools", gr.tools() != null ? gr.tools() : List.of());
+        dto.put("tips", gr.tips() != null ? gr.tips() : List.of());
+        dto.put("safetyNotes", gr.safetyNotes() != null ? gr.safetyNotes() : "");
+        dto.put("regionVariantsNote", gr.regionVariantsNote() != null ? gr.regionVariantsNote() : "");
+        if (gr.nutritionEstimate() != null) {
+            dto.put("nutritionEstimate", Map.of(
+                    "calories", gr.nutritionEstimate().calories(),
+                    "protein", gr.nutritionEstimate().protein(),
+                    "carbs", gr.nutritionEstimate().carbs(),
+                    "fat", gr.nutritionEstimate().fat(),
+                    "isEstimate", true,
+                    "note", gr.nutritionEstimate().note()
+            ));
+        } else {
+            dto.put("nutritionEstimate", null);
+        }
+        dto.put("validationSummary", validation.summaryText());
+        dto.put("validationWarnings", validation.warnings());
+        return dto;
+    }
+
+    private void applyOptionalMetadataToEntity(CongThuc recipe, Map<String, Object> body) {
+        try {
+            if (body.get("tools") instanceof List<?> toolsList && !toolsList.isEmpty()) {
+                recipe.setToolsJson(objectMapper.writeValueAsString(toolsList));
+            }
+            if (body.get("tips") instanceof List<?> tipsList && !tipsList.isEmpty()) {
+                List<String> lines = tipsList.stream().map(RecipeController::str).filter(s -> !s.isEmpty()).toList();
+                String joined = String.join("\n", lines);
+                recipe.setTips(joined.length() > 2000 ? joined.substring(0, 2000) : joined);
+            } else if (body.get("tips") instanceof String s && !s.isBlank()) {
+                recipe.setTips(s.trim().length() > 2000 ? s.trim().substring(0, 2000) : s.trim());
+            }
+            String safety = str(body.get("safetyNotes"));
+            if (!safety.isEmpty()) {
+                recipe.setSafetyNotes(safety.length() > 1000 ? safety.substring(0, 1000) : safety);
+            }
+            String variants = str(body.get("regionVariantsNote"));
+            if (!variants.isEmpty()) {
+                recipe.setRegionVariantsNote(variants.length() > 1000 ? variants.substring(0, 1000) : variants);
+            }
+            if (body.get("nutritionEstimate") instanceof Map<?, ?> nMap) {
+                recipe.setNutritionEstimateJson(objectMapper.writeValueAsString(nMap));
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private static boolean isEmptyOrAll(String val) {
+        String n = normalize(val);
+        return n.isEmpty() || "tat ca".equals(n);
     }
 
     @GetMapping("/images/{filename:.+}")
     public ResponseEntity<Resource> serveRecipeImage(@PathVariable String filename) {
         Path file = recipeImageService.resolveStoredImage(filename)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy ảnh món ăn."));
-        String lower = filename.toLowerCase(Locale.ROOT);
-        String contentType;
-        if (lower.endsWith(".webp")) {
-            contentType = "image/webp";
-        } else if (lower.endsWith(".png")) {
-            contentType = "image/png";
-        } else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
-            contentType = "image/jpeg";
-        } else {
-            contentType = "image/jpeg";
-            try {
-                String probed = Files.probeContentType(file);
-                if (probed != null && !probed.isBlank()) contentType = probed;
-            } catch (Exception ignored) {}
-        }
+        String contentType = RecipeImageService.resolveImageContentType(file, filename);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(contentType))
                 .cacheControl(CacheControl.maxAge(java.time.Duration.ofDays(1)).cachePublic())
@@ -421,12 +893,7 @@ public class RecipeController {
             collections = List.of(collectionRepo.save(def));
         }
 
-        List<UUID> colIds = collections.stream().map(BoSuuTapCongThuc::getId).toList();
-        Map<UUID, List<String>> itemsByCol = new HashMap<>();
-        for (BoSuuTapMonAn link : collectionItemRepo.findByCollectionIdIn(colIds)) {
-            itemsByCol.computeIfAbsent(link.getCollectionId(), k -> new ArrayList<>())
-                    .add(link.getRecipeId().toString());
-        }
+        Map<UUID, List<String>> itemsByCol = loadCollectionItemsMap(collections);
 
         List<Map<String, Object>> dtos = collections.stream()
                 .map(col -> toCollectionDto(col, itemsByCol.getOrDefault(col.getId(), List.of())))
@@ -441,12 +908,7 @@ public class RecipeController {
     public Map<String, Object> listPublicCollections() {
         List<BoSuuTapCongThuc> cols = collectionRepo.findByIsPublicTrueOrderByCreatedAtDesc();
         if (cols.isEmpty()) return Map.of("collections", List.of(), "total", 0);
-        List<UUID> colIds = cols.stream().map(BoSuuTapCongThuc::getId).toList();
-        Map<UUID, List<String>> itemsByCol = new HashMap<>();
-        for (BoSuuTapMonAn link : collectionItemRepo.findByCollectionIdIn(colIds)) {
-            itemsByCol.computeIfAbsent(link.getCollectionId(), k -> new ArrayList<>())
-                    .add(link.getRecipeId().toString());
-        }
+        Map<UUID, List<String>> itemsByCol = loadCollectionItemsMap(cols);
         Map<UUID, String> authorNames = new HashMap<>();
         Set<UUID> ownerIds = cols.stream().map(BoSuuTapCongThuc::getAccountId).collect(Collectors.toSet());
         for (TaiKhoan tk : accountRepo.findAllById(ownerIds)) {
@@ -458,6 +920,17 @@ public class RecipeController {
             return m;
         }).toList();
         return Map.of("collections", dtos, "total", dtos.size());
+    }
+
+    private Map<UUID, List<String>> loadCollectionItemsMap(List<BoSuuTapCongThuc> collections) {
+        List<UUID> colIds = collections.stream().map(BoSuuTapCongThuc::getId).toList();
+        Map<UUID, List<String>> itemsByCol = new HashMap<>();
+        if (colIds.isEmpty()) return itemsByCol;
+        for (BoSuuTapMonAn link : collectionItemRepo.findByCollectionIdIn(colIds)) {
+            itemsByCol.computeIfAbsent(link.getCollectionId(), k -> new ArrayList<>())
+                    .add(link.getRecipeId().toString());
+        }
+        return itemsByCol;
     }
 
     /**
@@ -684,17 +1157,29 @@ public class RecipeController {
         boolean isUpdate = review.getId() != null;
         review.setRating(stars);
         review.setComment(comment);
+        if (body.get("cookedTested") instanceof Boolean b) {
+            review.setCookedTested(b);
+        }
+        if (body.get("accuracyRating") instanceof Number n) {
+            review.setAccuracyRating(Math.max(1, Math.min(5, n.intValue())));
+        }
+        String feasibility = str(body.get("feasibilityNote"));
+        if (!feasibility.isEmpty()) {
+            review.setFeasibilityNote(feasibility.length() > 60 ? feasibility.substring(0, 60) : feasibility);
+        }
         review = reviewRepo.save(review);
 
         List<DanhGiaCongThuc> all = reviewRepo.findByRecipeIdOrderByUpdatedAtDesc(id);
         ReviewSummary summary = summarizeReviews(all);
 
-        return Map.of(
-                "review", toReviewDto(review, accountId),
-                "rating", summary.averageRating(),
-                "reviewCount", summary.count(),
-                "message", isUpdate ? "Đã cập nhật đánh giá của bạn!" : "Cảm ơn bạn đã đánh giá món ăn!"
-        );
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("review", toReviewDto(review, accountId));
+        resp.put("rating", summary.averageRating());
+        resp.put("reviewCount", summary.count());
+        resp.put("cookedTestedCount", summary.cookedTestedCount());
+        resp.put("accuracyRating", summary.accuracyAverage());
+        resp.put("message", isUpdate ? "Đã cập nhật đánh giá của bạn!" : "Cảm ơn bạn đã đánh giá món ăn!");
+        return resp;
     }
 
     /**
@@ -781,6 +1266,8 @@ public class RecipeController {
         recipe.setDescription(description);
         recipe.setImageUrl(imageUrl);
         recipe.setPrivacy(privacy);
+        recipe.setRecipeSource("USER_SHARED");
+        recipe.setContentVerificationStatus("private".equals(privacy) ? "VERIFIED" : "PENDING_MODERATION");
 
         List<NguyenLieuCongThuc> ingEntities = new ArrayList<>();
         if (body.get("ingredients") instanceof List<?> rawIngs) {
@@ -871,8 +1358,8 @@ public class RecipeController {
         }
     }
 
-    private record ReviewSummary(double averageRating, int count) {
-        static final ReviewSummary EMPTY = new ReviewSummary(4.8, 0);
+    private record ReviewSummary(double averageRating, int count, int cookedTestedCount, Double accuracyAverage) {
+        static final ReviewSummary EMPTY = new ReviewSummary(4.8, 0, 0, null);
     }
 
     private Map<UUID, ReviewSummary> loadReviewSummaries(List<CongThuc> recipes) {
@@ -895,11 +1382,20 @@ public class RecipeController {
     private static ReviewSummary summarizeReviews(List<DanhGiaCongThuc> reviews) {
         if (reviews == null || reviews.isEmpty()) return ReviewSummary.EMPTY;
         double sum = 0;
+        int cookedCount = 0;
+        double accSum = 0;
+        int accCount = 0;
         for (DanhGiaCongThuc rv : reviews) {
             sum += rv.getRating();
+            if (rv.isCookedTested()) cookedCount++;
+            if (rv.getAccuracyRating() != null) {
+                accSum += rv.getAccuracyRating();
+                accCount++;
+            }
         }
         double avg = Math.round((sum / reviews.size()) * 10.0) / 10.0;
-        return new ReviewSummary(avg, reviews.size());
+        Double accAvg = accCount > 0 ? Math.round((accSum / accCount) * 10.0) / 10.0 : null;
+        return new ReviewSummary(avg, reviews.size(), cookedCount, accAvg);
     }
 
     private static Map<String, Object> toReviewDto(DanhGiaCongThuc rv, UUID viewerId) {
@@ -912,6 +1408,9 @@ public class RecipeController {
         m.put("authorAvatarUrl", acc != null ? acc.getAvatarUrl() : null);
         m.put("rating", rv.getRating());
         m.put("comment", rv.getComment() != null ? rv.getComment() : "");
+        m.put("cookedTested", rv.isCookedTested());
+        m.put("accuracyRating", rv.getAccuracyRating());
+        m.put("feasibilityNote", rv.getFeasibilityNote());
         m.put("isOwner", acc != null && viewerId != null && viewerId.equals(acc.getId()));
         m.put("createdAt", rv.getCreatedAt() != null ? rv.getCreatedAt().toString() : null);
         m.put("updatedAt", rv.getUpdatedAt() != null ? rv.getUpdatedAt().toString() : null);
@@ -931,7 +1430,9 @@ public class RecipeController {
     }
 
     private static boolean isVisibleToViewer(CongThuc r, UUID viewerId) {
-        if (r.getAuthor() == null) return true;
+        if (r.getAuthor() == null) {
+            return !"AI_UNVERIFIED".equalsIgnoreCase(r.getContentVerificationStatus());
+        }
         if (!"private".equalsIgnoreCase(r.getPrivacy())) return true;
         return viewerId != null && viewerId.equals(r.getAuthor().getId());
     }
@@ -994,9 +1495,55 @@ public class RecipeController {
         map.put("saved", saved);
         map.put("rating", rs.averageRating());
         map.put("reviewCount", rs.count());
+        map.put("cookedTestedCount", rs.cookedTestedCount());
+        map.put("accuracyRating", rs.accuracyAverage());
         map.put("dietaryTags", DietaryTagClassifier.computeDietaryTags(r));
         map.put("suitableFor", DietaryTagClassifier.computeSuitableAudiences(r));
-        map.put("imageUrl", r.getImageUrl() != null ? r.getImageUrl() : "assets/images/food_hero.png");
+        map.put("recipeSource", r.getRecipeSource() != null ? r.getRecipeSource() : "VERIFIED_LIBRARY");
+        map.put("contentVerificationStatus", r.getContentVerificationStatus() != null ? r.getContentVerificationStatus() : "VERIFIED");
+        map.put("isAiDraft", false);
+        map.put("tips", r.getTips() != null && !r.getTips().isBlank()
+                ? Arrays.stream(r.getTips().split("\\r?\\n")).map(String::trim).filter(s -> !s.isEmpty()).toList()
+                : List.of());
+        map.put("safetyNotes", r.getSafetyNotes() != null ? r.getSafetyNotes() : "");
+        map.put("regionVariantsNote", r.getRegionVariantsNote() != null ? r.getRegionVariantsNote() : "");
+        List<String> toolsList = List.of();
+        if (r.getToolsJson() != null && !r.getToolsJson().isBlank()) {
+            try {
+                toolsList = objectMapper.readValue(r.getToolsJson(), new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+            } catch (Exception ignored) { }
+        }
+        map.put("tools", toolsList);
+        Map<String, Object> nutriMap = null;
+        if (r.getNutritionEstimateJson() != null && !r.getNutritionEstimateJson().isBlank()) {
+            try {
+                nutriMap = objectMapper.readValue(r.getNutritionEstimateJson(), new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            } catch (Exception ignored) { }
+        }
+        map.put("nutritionEstimate", nutriMap);
+        String rawImg = r.getImageUrl();
+        boolean isLegacyHero = rawImg != null
+                && (rawImg.endsWith("food_hero.png") || rawImg.endsWith("home_hero.png"));
+        boolean isBrokenOrRejected = "BROKEN".equalsIgnoreCase(r.getVerificationStatus())
+                || "REJECTED".equalsIgnoreCase(r.getVerificationStatus())
+                || "EXPIRED".equalsIgnoreCase(r.getVerificationStatus());
+        String effectiveImageUrl = (rawImg != null && !rawImg.isBlank() && !isLegacyHero && !isBrokenOrRejected)
+                ? rawImg
+                : null;
+        String effectiveStatus = r.getVerificationStatus() != null && !r.getVerificationStatus().isBlank()
+                ? r.getVerificationStatus()
+                : (effectiveImageUrl != null ? "PENDING" : "PENDING");
+        String effectiveType = r.getImageType();
+
+        map.put("imageUrl", effectiveImageUrl);
+        map.put("thumbnailUrl", effectiveImageUrl != null
+                ? (r.getThumbnailUrl() != null ? r.getThumbnailUrl() : effectiveImageUrl)
+                : null);
+        map.put("imageType", effectiveType);
+        map.put("verificationStatus", effectiveStatus);
+        map.put("imageSource", r.getImageSource());
+        map.put("licenseInformation", r.getLicenseInformation());
+        map.put("isAiGeneratedImage", "AI_GENERATED".equalsIgnoreCase(effectiveType));
         map.put("authorId", author != null ? author.getId().toString() : null);
         map.put("authorName", author != null ? author.getFullName() : "SmartCook");
         map.put("authorAvatarUrl", author != null ? author.getAvatarUrl() : null);
@@ -1016,6 +1563,8 @@ public class RecipeController {
 
         List<String> stepList = r.getSteps().stream().map(BuocNau::getContent).toList();
         map.put("steps", stepList);
+        List<Integer> stepDurations = r.getSteps().stream().map(BuocNau::getMinutes).toList();
+        map.put("stepDurations", stepDurations);
         return map;
     }
 

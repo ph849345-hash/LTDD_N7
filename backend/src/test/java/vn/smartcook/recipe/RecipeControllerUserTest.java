@@ -283,24 +283,51 @@ class RecipeControllerUserTest {
     }
 
     @Test
-    void aiSearchRecipesGeneratesAndSavesPopularDishesForAnyKeyword() throws Exception {
+    void aiSearchRecipesGeneratesValidatedDraftsAndSavesOnlyViaPersonalAiSave() throws Exception {
+        UUID uid = UUID.randomUUID();
+        String token = "ai-search-tok";
+        when(sessionRepo.findByTokenHashAndRevokedFalseAndExpiresAtAfter(eq(AuthService.sha256(token)), any()))
+                .thenReturn(Optional.of(new PhienDangNhap(AuthService.sha256(token), uid, LocalDateTime.now().plusHours(2))));
+
+        TaiKhoan owner = new TaiKhoan();
+        owner.setId(uid);
+        owner.setFullName("Nguyễn Thảo Hiền");
+        owner.setActive(true);
+        when(accountRepo.findById(uid)).thenReturn(Optional.of(owner));
+
+        // Chặn gọi khi chưa đăng nhập
+        mockMvc.perform(post("/api/recipes/ai-search")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("query", "Bánh mì"))))
+                .andExpect(status().isUnauthorized());
+
         when(recipeRepo.findAll()).thenReturn(List.of());
-        when(geminiVisionService.generateRecipesByQuery(eq("Bánh mì"), any(), any(), any(), any(), any(), any()))
-                .thenReturn(List.of(new GeminiVisionService.GeneratedRecipe(
-                        "Bánh mì phá lấu nước dừa",
-                        "Bữa sáng",
-                        15,
-                        30,
-                        "Trung bình",
-                        65000,
-                        2,
-                        "Bánh mì chấm phá lấu thơm béo chuẩn vị Sài Gòn.",
-                        "Vietnamese banh mi pha lau",
-                        List.of(new GeminiVisionService.GeneratedRecipeIngredient("Bánh mì", 2, "ổ")),
-                        List.of("Sơ chế nguyên liệu", "Nấu nước dừa cùng ngũ vị hương")
-                )));
-        when(recipeImageService.fetchAndSaveDishImage(any(), any()))
-                .thenReturn("/api/recipes/images/ai-banh-mi.jpg");
+        when(geminiVisionService.generateRecipesWithStatus(eq("Bánh mì"), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new GeminiVisionService.AiRecipeGenerationResult(
+                        true,
+                        "NONE",
+                        "",
+                        "gemini-3.5-flash-lite",
+                        List.of(new GeminiVisionService.GeneratedRecipe(
+                                "Bánh mì phá lấu nước dừa",
+                                "Bữa sáng",
+                                15,
+                                30,
+                                "Trung bình",
+                                65000,
+                                2,
+                                "Bánh mì chấm phá lấu thơm béo chuẩn vị Sài Gòn.",
+                                "Vietnamese banh mi pha lau",
+                                List.of(
+                                        new GeminiVisionService.GeneratedRecipeIngredient("Bánh mì giòn", 2, "ổ"),
+                                        new GeminiVisionService.GeneratedRecipeIngredient("Nước cốt dừa", 200, "ml")
+                                ),
+                                List.of(
+                                        "Ướp nguyên liệu rồi đun cùng 200ml nước cốt dừa trên lửa nhỏ khoảng 25 phút cho đến khi sệt thơm.",
+                                        "Nướng giòn 2 ổ bánh mì và dọn kèm nước chấm phá lấu nóng."
+                                )
+                        ))
+                ));
         when(recipeRepo.save(any(CongThuc.class))).thenAnswer(inv -> {
             CongThuc c = inv.getArgument(0);
             if (c.getId() == null) c.setId(UUID.randomUUID());
@@ -308,6 +335,7 @@ class RecipeControllerUserTest {
         });
 
         mockMvc.perform(post("/api/recipes/ai-search")
+                        .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "query", "Bánh mì",
@@ -315,9 +343,43 @@ class RecipeControllerUserTest {
                                 "difficulty", "Tất cả"
                         ))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.addedCount").value(1))
+                .andExpect(jsonPath("$.addedCount").value(0))
+                .andExpect(jsonPath("$.generatedCount").value(1))
+                .andExpect(jsonPath("$.savedToPublic").value(false))
                 .andExpect(jsonPath("$.recipes[0].name").value("Bánh mì phá lấu nước dừa"))
+                .andExpect(jsonPath("$.recipes[0].isAiDraft").value(true))
+                .andExpect(jsonPath("$.recipes[0].contentVerificationStatus").value("AI_UNVERIFIED"))
                 .andExpect(jsonPath("$.recipes[0].prepMinutes").value(15))
                 .andExpect(jsonPath("$.recipes[0].cookMinutes").value(30));
+
+        // Tuyệt đối chưa lưu vào DB khi mới tạo bản nháp
+        verify(recipeRepo, never()).save(any(CongThuc.class));
+
+        // Chỉ lưu vào kho cá nhân (privacy = private) khi người dùng bấm lưu bản nháp
+        mockMvc.perform(post("/api/recipes/ai-save")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "name", "Bánh mì phá lấu nước dừa",
+                                "category", "Bữa sáng",
+                                "prepMinutes", 15,
+                                "cookMinutes", 30,
+                                "difficulty", "Trung bình",
+                                "servings", 2,
+                                "ingredients", List.of(
+                                        Map.of("name", "Bánh mì giòn", "amount", 2, "unit", "ổ"),
+                                        Map.of("name", "Nước cốt dừa", "amount", 200, "unit", "ml")
+                                ),
+                                "steps", List.of(
+                                        "Đun 200ml nước cốt dừa với gia vị khoảng 25 phút cho sệt thơm.",
+                                        "Nướng nóng 2 ổ bánh mì và thưởng thức ngay."
+                                )
+                        ))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.recipe.privacyKey").value("private"))
+                .andExpect(jsonPath("$.recipe.recipeSource").value("AI_PERSONAL"))
+                .andExpect(jsonPath("$.recipe.contentVerificationStatus").value("AI_UNVERIFIED"));
+
+        verify(recipeRepo, times(1)).save(any(CongThuc.class));
     }
 }

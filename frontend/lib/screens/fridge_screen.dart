@@ -8,6 +8,8 @@ import '../services/image_capture.dart';
 import '../services/nutrition_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
+import '../widgets/horizontal_bar.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
 import '../widgets/smartcook_media_cache.dart';
 import 'health_profile_screen.dart';
@@ -183,10 +185,12 @@ class _FridgeScreenState extends State<FridgeScreen> {
 
   Future<void> _decreaseItem(FridgeItem item) async {
     if (item.quantity > 1) {
+      final previousQty = item.quantity;
       item.quantity = double.parse((item.quantity - 1).toStringAsFixed(2));
       try {
         await widget.state.updateFridgeItem(item);
       } catch (e) {
+        item.quantity = previousQty;
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
@@ -195,19 +199,18 @@ class _FridgeScreenState extends State<FridgeScreen> {
       }
       return;
     }
-    final remove = await showDialog<bool>(
+    final remove = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Xóa nguyên liệu đã dùng hết?'),
-        content: Text('Số lượng "${item.name}" sẽ về 0. Bạn có muốn xóa khỏi tủ lạnh không?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Xóa', style: TextStyle(color: ctx.scColors.error)),
-          ),
-        ],
-      ),
+      icon: 'trash',
+      title: 'Xóa nguyên liệu đã dùng hết?',
+      content: Text('Số lượng "${item.name}" sẽ về 0. Bạn có muốn xóa khỏi tủ lạnh không?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Xóa', style: TextStyle(color: context.scColors.error)),
+        ),
+      ],
     );
     if (remove == true && mounted) {
       await widget.state.removeFridgeItem(item.id);
@@ -215,10 +218,12 @@ class _FridgeScreenState extends State<FridgeScreen> {
   }
 
   Future<void> _increaseItem(FridgeItem item) async {
+    final previousQty = item.quantity;
     item.quantity = double.parse((item.quantity + 1).toStringAsFixed(2));
     try {
       await widget.state.updateFridgeItem(item);
     } catch (e) {
+      item.quantity = previousQty;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
@@ -230,28 +235,32 @@ class _FridgeScreenState extends State<FridgeScreen> {
   Future<void> _scanImage() async {
     final c = context.scColors;
     final t = context.scText;
-    final source = await showModalBottomSheet<ImageSource>(
+    final source = await SmartCookBottomSheet.show<ImageSource>(
       context: context,
-      backgroundColor: c.surface,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          child: Wrap(
-            children: [
-              ListTile(
-                leading: SmartCookSvgIcon('camera', color: c.primary),
-                title: Text('Chụp ảnh tủ lạnh bằng Camera', style: t.label),
-                onTap: () => Navigator.pop(ctx, ImageSource.camera),
-              ),
-              ListTile(
-                leading: SmartCookSvgIcon('image', color: c.primary),
-                title: Text('Chọn ảnh từ thư viện', style: t.label),
-                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-              ),
-            ],
+      wrapWithGlassFrame: true,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+            child: Text(
+              'Mẹo quét chuẩn: mở sáng đèn tủ lạnh, chụp rõ từng ngăn hoặc mở túi để AI phân biệt đồ tươi, đồ sắp hỏng và đồ cần bỏ.',
+              style: t.caption,
+            ),
           ),
-        ),
+          ListTile(
+            leading: SmartCookSvgIcon('camera', color: c.primary),
+            title: Text('Chụp ảnh tủ lạnh bằng Camera', style: t.label),
+            onTap: () => Navigator.pop(ctx, ImageSource.camera),
+          ),
+          ListTile(
+            leading: SmartCookSvgIcon('image', color: c.primary),
+            title: Text('Chọn ảnh từ thư viện', style: t.label),
+            onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+          ),
+        ],
       ),
     );
 
@@ -260,25 +269,41 @@ class _FridgeScreenState extends State<FridgeScreen> {
       context,
       picker,
       source: source,
-      imageQuality: 82,
-      maxWidth: 1600,
+      imageQuality: 90,
+      maxWidth: 1920,
     );
     if (picked == null || !mounted) return;
 
-    showDialog(
+    showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        content: Row(
+      barrierColor: Colors.black.withValues(alpha: c.isDark ? 0.66 : 0.46),
+      builder: (dCtx) {
+        final dc = dCtx.scColors;
+        final dt = dCtx.scText;
+        final inner = Row(
           children: [
-            CircularProgressIndicator(strokeWidth: 2.5, color: c.primary),
+            CircularProgressIndicator(strokeWidth: 2.5, color: dc.primary),
             const SizedBox(width: 18),
             Expanded(
-              child: Text('AI đang nhận diện nguyên liệu...', style: t.bodyMedium),
+              child: Text('AI đang nhận diện nguyên liệu...', style: dt.bodyMedium),
             ),
           ],
-        ),
-      ),
+        );
+        if (!dCtx.scGlass.enabled) {
+          return AlertDialog(content: inner);
+        }
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          child: LiquidGlassBox(
+            level: LiquidGlassLevel.modal,
+            borderRadius: BorderRadius.circular(24),
+            padding: const EdgeInsets.all(22),
+            child: inner,
+          ),
+        );
+      },
     );
 
     try {
@@ -316,24 +341,12 @@ class _FridgeScreenState extends State<FridgeScreen> {
         final c = sCtx.scColors;
         final t = sCtx.scText;
         return StatefulBuilder(
-          builder: (sCtx, setPicker) => Container(
-            height: MediaQuery.sizeOf(sCtx).height * 0.72,
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-            ),
+          builder: (sCtx, setPicker) => SmartCookGlassSheetContainer(
+            maxHeightFactor: 0.72,
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Center(
-                  child: Container(
-                    width: 42,
-                    height: 4,
-                    decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(4)),
-                  ),
-                ),
-                const SizedBox(height: 14),
                 Text('Chọn thực phẩm chuẩn dinh dưỡng (USDA)', style: t.h3),
                 const SizedBox(height: 10),
                 Row(
@@ -419,7 +432,12 @@ class _FridgeScreenState extends State<FridgeScreen> {
   }
 
   void _showConfirmationSheet(List<FridgeItem> items) {
-    final list = List<FridgeItem>.from(items);
+    final list = List<FridgeItem>.from(items)
+      ..sort((a, b) {
+        int rank(FridgeItem it) => it.isNearlySpoiled || it.isExpiringSoon ? 0 : (it.isSpoiled ? 2 : 1);
+        return rank(a).compareTo(rank(b));
+      });
+    final selectedFlags = List<bool>.generate(list.length, (i) => !list[i].isSpoiled);
     // Đảm bảo dữ liệu offline Demo vẫn có thông tin USDA thực tế trên 100g
     for (final it in list) {
       if (!it.hasNutritionData && !widget.state.api.isConfigured) {
@@ -452,28 +470,23 @@ class _FridgeScreenState extends State<FridgeScreen> {
         final t = ctx.scText;
         return StatefulBuilder(
           builder: (ctx, setSheet) {
-            final totalSheetKcal = list.fold<double>(
+            final selectedItems = <FridgeItem>[
+              for (int k = 0; k < list.length; k++)
+                if (selectedFlags[k]) list[k],
+            ];
+            final totalSheetKcal = selectedItems.fold<double>(
               0,
               (sum, e) => sum + (e.totalCalories ?? 0),
             );
-            return Container(
-              height: MediaQuery.sizeOf(ctx).height * 0.86,
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-              ),
+            final freshCount = list.where((e) => !e.isSpoiled && !e.isNearlySpoiled && !e.isExpiringSoon).length;
+            final nearCount = list.where((e) => !e.isSpoiled && (e.isNearlySpoiled || e.isExpiringSoon)).length;
+            final spoiledCount = list.where((e) => e.isSpoiled).length;
+            return SmartCookGlassSheetContainer(
+              maxHeightFactor: 0.86,
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Center(
-                    child: Container(
-                      width: 44,
-                      height: 5,
-                      decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(5)),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
                   Row(
                     children: [
                       Container(
@@ -495,6 +508,31 @@ class _FridgeScreenState extends State<FridgeScreen> {
                     ],
                   ),
                   const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (freshCount > 0)
+                        ScTag(
+                          '$freshCount tươi ngon',
+                          color: c.success.withValues(alpha: 0.14),
+                          textColor: c.success,
+                        ),
+                      if (nearCount > 0)
+                        ScTag(
+                          '$nearCount sắp hỏng • nấu sớm',
+                          color: c.warning.withValues(alpha: 0.16),
+                          textColor: c.warning,
+                        ),
+                      if (spoiledCount > 0)
+                        ScTag(
+                          '$spoiledCount có dấu hiệu hỏng',
+                          color: c.error.withValues(alpha: 0.14),
+                          textColor: c.error,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(10),
@@ -504,7 +542,7 @@ class _FridgeScreenState extends State<FridgeScreen> {
                       border: Border.all(color: c.warning.withValues(alpha: 0.4)),
                     ),
                     child: Text(
-                      'Lưu ý: AI chỉ nhận diện tên nguyên liệu & gia vị từ ảnh, không đo chính xác khối lượng thực tế. Bạn có thể nhập gram thực tế, đổi thực phẩm chuẩn USDA hoặc xóa mục thừa.',
+                      'Món nghi đã hỏng được bỏ chọn sẵn để bạn loại bỏ; món sắp hỏng cần ưu tiên dùng hôm nay. Hãy kiểm tra khối lượng (g) để tính đúng calo.',
                       style: t.caption.copyWith(color: c.textPrimary),
                     ),
                   ),
@@ -525,18 +563,29 @@ class _FridgeScreenState extends State<FridgeScreen> {
                             : '';
                         return SmartCookCard(
                           padding: const EdgeInsets.all(12),
-                          backgroundColor: c.background,
+                          backgroundColor: item.isSpoiled
+                              ? c.error.withValues(alpha: 0.06)
+                              : (item.isNearlySpoiled ? c.warning.withValues(alpha: 0.06) : c.background),
+                          borderColor: item.isSpoiled
+                              ? c.error.withValues(alpha: 0.45)
+                              : (item.isNearlySpoiled ? c.warning.withValues(alpha: 0.45) : null),
                           borderRadius: SmartCookRadius.md,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Row(
                                 children: [
+                                  Checkbox(
+                                    value: selectedFlags[i],
+                                    visualDensity: VisualDensity.compact,
+                                    activeColor: item.isSpoiled ? c.error : c.primary,
+                                    onChanged: (v) => setSheet(() => selectedFlags[i] = v ?? false),
+                                  ),
                                   SmartCookFoodImage(
                                     imagePath: item.resolvedImageUrl,
                                     title: item.name,
-                                    width: 48,
-                                    height: 48,
+                                    width: 44,
+                                    height: 44,
                                     borderRadius: 12,
                                     compact: true,
                                     fallbackIcon: 'ingredient',
@@ -557,15 +606,24 @@ class _FridgeScreenState extends State<FridgeScreen> {
                                               ),
                                             ),
                                             ScTag(
-                                              item.cookingState == 'chin' ? 'Đã chín' : 'Sống',
-                                              color: c.primarySoft,
-                                              textColor: c.isDark ? c.primary : c.primaryDeep,
+                                              item.isSpoiled
+                                                  ? 'Hỏng - bỏ'
+                                                  : (item.isNearlySpoiled ? 'Sắp hỏng' : 'Tươi'),
+                                              color: (item.isSpoiled
+                                                      ? c.error
+                                                      : (item.isNearlySpoiled ? c.warning : c.success))
+                                                  .withValues(alpha: 0.16),
+                                              textColor: item.isSpoiled
+                                                  ? c.error
+                                                  : (item.isNearlySpoiled ? c.warning : c.success),
                                             ),
                                           ],
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          '$qtyText ${item.unit} • Hạn: ${item.expiry.day}/${item.expiry.month}',
+                                          item.isSpoiled
+                                              ? 'Không nên ăn • Nên loại bỏ khỏi tủ'
+                                              : '$qtyText ${item.unit} • Hạn: ${item.expiry.day}/${item.expiry.month}',
                                           style: t.caption,
                                         ),
                                       ],
@@ -601,10 +659,29 @@ class _FridgeScreenState extends State<FridgeScreen> {
                                     constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
                                     padding: EdgeInsets.zero,
                                     icon: SmartCookSvgIcon('close', size: 16, color: c.error),
-                                    onPressed: () => setSheet(() => list.removeAt(i)),
+                                    onPressed: () => setSheet(() {
+                                      list.removeAt(i);
+                                      selectedFlags.removeAt(i);
+                                    }),
                                   ),
                                 ],
                               ),
+                              if (item.freshnessNote != null && item.freshnessNote!.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  item.isSpoiled
+                                      ? 'Cảnh báo: ${item.freshnessNote}'
+                                      : 'Tình trạng: ${item.freshnessNote}',
+                                  style: t.caption.copyWith(
+                                    color: item.isSpoiled
+                                        ? c.error
+                                        : (item.isNearlySpoiled ? c.warning : c.textSecondary),
+                                    fontWeight: item.isSpoiled || item.isNearlySpoiled
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 8),
                               if (item.hasNutritionData) ...[
                                 Text(
@@ -712,7 +789,7 @@ class _FridgeScreenState extends State<FridgeScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text('Tổng calo dự kiến (${list.length} nguyên liệu):', style: t.caption),
+                          Text('Tổng calo dự kiến (${selectedItems.length} món đã chọn):', style: t.caption),
                           Text(
                             '${totalSheetKcal.round()} kcal',
                             style: t.label.copyWith(color: c.primary),
@@ -721,16 +798,18 @@ class _FridgeScreenState extends State<FridgeScreen> {
                       ),
                     ),
                   SmartCookButton(
-                    label: 'Xác nhận & Lưu ${list.length} nguyên liệu',
+                    label: selectedItems.isEmpty
+                        ? 'Chọn ít nhất 1 món để lưu'
+                        : 'Xác nhận & Lưu ${selectedItems.length} món vào Tủ lạnh',
                     icon: 'check',
-                    onPressed: list.isEmpty
+                    onPressed: selectedItems.isEmpty
                         ? null
                         : () async {
                             Navigator.pop(ctx);
-                            await widget.state.saveConfirmedIngredients(list);
+                            await widget.state.saveConfirmedIngredients(selectedItems);
                             if (mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Đã lưu ${list.length} nguyên liệu cùng dữ liệu dinh dưỡng vào tủ lạnh!')),
+                                SnackBar(content: Text('Đã lưu ${selectedItems.length} món vào Tủ lạnh thông minh!')),
                               );
                             }
                           },
@@ -780,6 +859,7 @@ class _FridgeScreenState extends State<FridgeScreen> {
     final filterChips = ['Tất cả', 'Sắp hết hạn', ..._allCategories];
 
     return SafeArea(
+      bottom: false,
       child: CustomScrollView(
         physics: const BouncingScrollPhysics(),
         slivers: [
@@ -791,19 +871,14 @@ class _FridgeScreenState extends State<FridgeScreen> {
                 subtitle: 'Quản lý nguyên liệu, hạn sử dụng & gợi ý nấu ngay',
                 trailing: Tooltip(
                   message: 'Thêm nguyên liệu thủ công',
-                  child: InkWell(
+                  child: LiquidGlassBox(
+                    level: LiquidGlassLevel.floating,
+                    width: 42,
+                    height: 42,
+                    borderRadius: BorderRadius.circular(21),
                     onTap: () => _openIngredientForm(),
-                    borderRadius: BorderRadius.circular(14),
-                    child: Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: c.primarySoft,
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Center(
-                        child: SmartCookSvgIcon('plus', color: c.primary, size: 20),
-                      ),
+                    child: Center(
+                      child: SmartCookSvgIcon('plus', color: c.primary, size: 20),
                     ),
                   ),
                 ),
@@ -914,39 +989,23 @@ class _FridgeScreenState extends State<FridgeScreen> {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 22),
             sliver: SliverToBoxAdapter(
-              child: SizedBox(
-                height: 38,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: filterChips.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 8),
-                  itemBuilder: (_, i) {
-                    final cat = filterChips[i];
-                    final active = selectedFilter == cat;
-                    return InkWell(
+              child: SmartCookHorizontalStrip(
+                key: const ValueKey('fridge-category-filters'),
+                height: 40,
+                spacing: 8,
+                selectedIndex: filterChips.indexOf(selectedFilter),
+                itemCount: filterChips.length,
+                itemBuilder: (_, i) {
+                  final cat = filterChips[i];
+                  final active = selectedFilter == cat;
+                  return Center(
+                    child: SmartCookGlassChip(
+                      label: cat,
+                      selected: active,
                       onTap: () => setState(() => selectedFilter = cat),
-                      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                      child: AnimatedContainer(
-                        duration: context.scMotion.ms(180),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: active ? c.primary : c.surface,
-                          borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                          border: Border.all(color: active ? c.primary : c.divider),
-                        ),
-                        child: Center(
-                          child: Text(
-                            cat,
-                            style: t.caption.copyWith(
-                              color: active ? c.buttonPrimaryFg : c.textSecondary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -1130,7 +1189,7 @@ class _FridgeScreenState extends State<FridgeScreen> {
                 ),
               ),
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(22, 4, 22, 30),
+                padding: const EdgeInsets.fromLTRB(22, 4, 22, 96),
                 sliver: SliverList.separated(
                   itemCount: _suggestions.take(5).length,
                   separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -1210,9 +1269,9 @@ class _FridgeScreenState extends State<FridgeScreen> {
               ),
             ]
             else
-              const SliverToBoxAdapter(child: SizedBox(height: 28)),
+              const SliverToBoxAdapter(child: SizedBox(height: 96)),
           ] else
-            const SliverToBoxAdapter(child: SizedBox(height: 24)),
+            const SliverToBoxAdapter(child: SizedBox(height: 96)),
         ],
       ),
     );
@@ -1411,28 +1470,19 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
     final t = context.scText;
     final isEdit = widget.editing != null;
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SingleChildScrollView(
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 44,
-                  height: 4,
-                  decoration: BoxDecoration(color: c.divider, borderRadius: BorderRadius.circular(5)),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(isEdit ? 'Chỉnh sửa nguyên liệu' : 'Thêm nguyên liệu mới', style: t.h2),
+    return SmartCookGlassSheetContainer(
+      maxHeightFactor: 0.90,
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(isEdit ? 'Chỉnh sửa nguyên liệu' : 'Thêm nguyên liệu mới', style: t.h2),
               const SizedBox(height: 10),
               // Xem trước ảnh + tùy chọn chụp/chọn ảnh thật
               Container(
@@ -1571,12 +1621,7 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
                         const SizedBox(height: 7),
                         PopupMenuButton<String>(
                           tooltip: 'Chọn đơn vị tính',
-                          color: c.surface,
                           constraints: const BoxConstraints(maxHeight: 320, minWidth: 220),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                            side: BorderSide(color: c.divider),
-                          ),
                           onSelected: (val) {
                             setState(() {
                               _userChangedUnit = true;
@@ -1789,48 +1834,50 @@ class _IngredientFormSheetState extends State<_IngredientFormSheet> {
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
-              SmartCookButton(
-                label: isEdit ? 'Lưu thay đổi' : 'Lưu vào tủ lạnh',
-                icon: 'check',
-                onPressed: () {
-                  final cleanName = _nameCtrl.text.trim();
-                  if (cleanName.isEmpty) return;
-                  final parsedQty = double.tryParse(_qtyCtrl.text.replaceAll(',', '.')) ?? 1.0;
-                  final safeQty = parsedQty > 0 ? parsedQty : 1.0;
-                  final parsedWeight = double.tryParse(_weightCtrl.text.replaceAll(',', '.').trim());
-                  Navigator.pop(
-                    context,
-                    _IngredientFormResult(
-                      item: FridgeItem(
-                        id: widget.editing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
-                        name: cleanName,
-                        quantity: safeQty,
-                        unit: _effectiveUnit,
-                        category: _category,
-                        addedDate: _purchasedDate,
-                        expiry: _expiryDate,
-                        imageUrl: _clearCustomImage ? null : widget.editing?.imageUrl,
-                        foodId: widget.editing?.foodId,
-                        weightGrams: (parsedWeight != null && parsedWeight > 0) ? parsedWeight : null,
-                        cookingState: _cookingState,
-                        caloriesPer100g: widget.editing?.caloriesPer100g,
-                        proteinPer100g: widget.editing?.proteinPer100g,
-                        carbPer100g: widget.editing?.carbPer100g,
-                        fatPer100g: widget.editing?.fatPer100g,
-                        fiberPer100g: widget.editing?.fiberPer100g,
-                        sugarPer100g: widget.editing?.sugarPer100g,
-                        sodiumMgPer100g: widget.editing?.sodiumMgPer100g,
-                      ),
-                      imageFile: _pickedImage,
-                      clearImage: _clearCustomImage,
-                    ),
-                  );
-                },
+                ],
               ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(height: 12),
+          SmartCookButton(
+            label: isEdit ? 'Lưu thay đổi' : 'Lưu vào tủ lạnh',
+            icon: 'check',
+            onPressed: () {
+              final cleanName = _nameCtrl.text.trim();
+              if (cleanName.isEmpty) return;
+              final parsedQty = double.tryParse(_qtyCtrl.text.replaceAll(',', '.')) ?? 1.0;
+              final safeQty = parsedQty > 0 ? parsedQty : 1.0;
+              final parsedWeight = double.tryParse(_weightCtrl.text.replaceAll(',', '.').trim());
+              Navigator.pop(
+                context,
+                _IngredientFormResult(
+                  item: FridgeItem(
+                    id: widget.editing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+                    name: cleanName,
+                    quantity: safeQty,
+                    unit: _effectiveUnit,
+                    category: _category,
+                    addedDate: _purchasedDate,
+                    expiry: _expiryDate,
+                    imageUrl: _clearCustomImage ? null : widget.editing?.imageUrl,
+                    foodId: widget.editing?.foodId,
+                    weightGrams: (parsedWeight != null && parsedWeight > 0) ? parsedWeight : null,
+                    cookingState: _cookingState,
+                    caloriesPer100g: widget.editing?.caloriesPer100g,
+                    proteinPer100g: widget.editing?.proteinPer100g,
+                    carbPer100g: widget.editing?.carbPer100g,
+                    fatPer100g: widget.editing?.fatPer100g,
+                    fiberPer100g: widget.editing?.fiberPer100g,
+                    sugarPer100g: widget.editing?.sugarPer100g,
+                    sodiumMgPer100g: widget.editing?.sodiumMgPer100g,
+                  ),
+                  imageFile: _pickedImage,
+                  clearImage: _clearCustomImage,
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }

@@ -30,6 +30,7 @@ public class LuotXemTin {
 
     @Embeddable
     public static class StoryViewId implements Serializable {
+        private static final long serialVersionUID = 1L;
         @Column(name = "tin_id", nullable = false)
         private UUID storyId;
 

@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import '../core/dietary_matcher.dart';
+import '../models/app_models.dart';
 import '../models/nutrition_models.dart';
 import 'api_service.dart';
 
 /// Client REST API cho phân hệ Dinh dưỡng & Hồ sơ sức khỏe (`/api/nutrition/**`).
-/// Hỗ trợ lưu tạm trên bộ nhớ khi ứng dụng chạy Demo Mode offline (không cấu hình API_BASE_URL).
+/// Hỗ trợ lưu tạm trên SharedPreferences khi ứng dụng chạy Demo Mode offline (không cấu hình API_BASE_URL).
 class NutritionApi {
   NutritionApi(this.api, {http.Client? client}) : _client = client ?? http.Client();
 
@@ -12,18 +15,70 @@ class NutritionApi {
   final http.Client _client;
 
   static const Duration _timeout = Duration(seconds: 12);
+  static const String _demoPrefsKey = 'smartcook_demo_health_v2';
 
   // Dữ liệu tạm chỉ dùng trong Demo Mode offline khi chưa kết nối Backend
   static HealthProfileData? _demoProfile;
+  static double? _demoStartWeightKg;
   static final List<WeightHistoryEntry> _demoHistory = [];
+  static final List<ActivityLogEntry> _demoActivities = [];
   static final List<FoodDiaryEntry> _demoDiary = [];
   static final Set<String> _demoDeductedSessions = {};
+  static bool _demoLoaded = false;
 
   static void resetDemoCache() {
     _demoProfile = null;
+    _demoStartWeightKg = null;
     _demoHistory.clear();
+    _demoActivities.clear();
     _demoDiary.clear();
     _demoDeductedSessions.clear();
+    _demoLoaded = false;
+  }
+
+  Future<void> _ensureDemoLoaded() async {
+    if (api.isConfigured || _demoLoaded) return;
+    _demoLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_demoPrefsKey);
+      if (raw == null || raw.isEmpty) return;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      if (map['profile'] is Map<String, dynamic>) {
+        _demoProfile = HealthProfileData.fromJson(map['profile'] as Map<String, dynamic>);
+      }
+      _demoStartWeightKg = (map['startWeightKg'] as num?)?.toDouble();
+      if (map['history'] is List) {
+        _demoHistory
+          ..clear()
+          ..addAll((map['history'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(WeightHistoryEntry.fromJson));
+      }
+      if (map['activities'] is List) {
+        _demoActivities
+          ..clear()
+          ..addAll((map['activities'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(ActivityLogEntry.fromJson));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveDemoPrefs() async {
+    if (api.isConfigured) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _demoPrefsKey,
+        jsonEncode({
+          if (_demoProfile != null) 'profile': _demoProfile!.toJson(),
+          if (_demoStartWeightKg != null) 'startWeightKg': _demoStartWeightKg,
+          'history': _demoHistory.map((e) => e.toJson()).toList(),
+          'activities': _demoActivities.map((e) => e.toJson()).toList(),
+        }),
+      );
+    } catch (_) {}
   }
 
   Map<String, String> _headers() => {
@@ -48,6 +103,7 @@ class NutritionApi {
 
   Future<HealthOverviewData> getHealthOverview() async {
     if (!api.isConfigured) {
+      await _ensureDemoLoaded();
       return _buildDemoOverview(null);
     }
     final resp = await _client
@@ -74,12 +130,24 @@ class NutritionApi {
     String? healthNote,
   }) async {
     if (!api.isConfigured) {
+      await _ensureDemoLoaded();
       if ((age < 18 || pregnantOrMedicalCondition) && weightGoal == 'giam_can') {
         throw Exception(
           'Không tự động áp dụng mục tiêu giảm cân cho trẻ dưới 18 tuổi, phụ nữ mang thai hoặc người có bệnh lý đặc biệt.',
         );
       }
-      final bmi = BmiEvaluation.compute(weightKg: weightKg, heightCm: heightCm, age: age);
+      final bmi = BmiEvaluation.compute(
+        weightKg: weightKg,
+        heightCm: heightCm,
+        age: age,
+        pregnantOrMedicalCondition: pregnantOrMedicalCondition,
+      );
+      final goalChanged = _demoProfile == null ||
+          _demoProfile!.weightGoal != weightGoal ||
+          _demoProfile!.targetWeightKg != targetWeightKg;
+      if (_demoStartWeightKg == null || goalChanged) {
+        _demoStartWeightKg = weightKg;
+      }
       _demoProfile = HealthProfileData(
         accountId: 'demo-user',
         age: age,
@@ -116,6 +184,7 @@ class NutritionApi {
       } else {
         _demoHistory.add(entry);
       }
+      await _saveDemoPrefs();
       return _buildDemoOverview('Đã lưu hồ sơ sức khỏe (Chế độ Demo).');
     }
 
@@ -178,6 +247,7 @@ class NutritionApi {
     String? note,
   }) async {
     if (!api.isConfigured) {
+      await _ensureDemoLoaded();
       if (weightKg <= 0 || weightKg > 400) {
         throw Exception('Cân nặng phải lớn hơn 0 kg.');
       }
@@ -220,6 +290,7 @@ class NutritionApi {
           updatedAt: DateTime.now(),
         );
       }
+      await _saveDemoPrefs();
       return _buildDemoOverview('Đã ghi nhận mốc cân nặng mới (Chế độ Demo).');
     }
 
@@ -244,7 +315,9 @@ class NutritionApi {
 
   Future<HealthOverviewData> deleteWeightEntry(String entryId) async {
     if (!api.isConfigured) {
+      await _ensureDemoLoaded();
       _demoHistory.removeWhere((e) => e.id == entryId);
+      await _saveDemoPrefs();
       return _buildDemoOverview('Đã xóa mốc cân nặng.');
     }
     final resp = await _client
@@ -257,6 +330,149 @@ class NutritionApi {
       _throwHttpError(resp, 'Không thể xóa mốc cân nặng.');
     }
     return HealthOverviewData.fromJson(_decode(resp));
+  }
+
+  Future<List<WeightHistoryEntry>> getWeightHistory({String period = 'all'}) async {
+    if (!api.isConfigured) {
+      await _ensureDemoLoaded();
+      return _filterWeights(_buildDemoOverview(null).weightHistory, period);
+    }
+    final uri = Uri.parse('${api.baseUrl}/api/nutrition/weight-history')
+        .replace(queryParameters: {'period': period});
+    final resp = await _client.get(uri, headers: _headers()).timeout(_timeout);
+    if (resp.statusCode >= 400) {
+      _throwHttpError(resp, 'Không thể tải lịch sử cân nặng.');
+    }
+    final body = _decode(resp);
+    return ((body['entries'] as List<dynamic>?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(WeightHistoryEntry.fromJson)
+        .toList();
+  }
+
+  Future<(List<ActivityLogEntry>, ActivityLogSummary)> listActivities({
+    String period = '30d',
+  }) async {
+    if (!api.isConfigured) {
+      await _ensureDemoLoaded();
+      final cutoff = _periodCutoff(period);
+      final list = _demoActivities
+          .where((a) => cutoff == null || !a.activityDate.isBefore(cutoff))
+          .toList()
+        ..sort((a, b) => b.activityDate.compareTo(a.activityDate));
+      return (list, _summarizeDemoActivities(list));
+    }
+    final uri = Uri.parse('${api.baseUrl}/api/nutrition/activities')
+        .replace(queryParameters: {'period': period});
+    final resp = await _client.get(uri, headers: _headers()).timeout(_timeout);
+    if (resp.statusCode >= 400) {
+      _throwHttpError(resp, 'Không thể tải nhật ký hoạt động.');
+    }
+    final body = _decode(resp);
+    final list = ((body['activities'] as List<dynamic>?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(ActivityLogEntry.fromJson)
+        .toList();
+    final sum = ActivityLogSummary.fromJson(body['summary'] as Map<String, dynamic>?);
+    return (list, sum);
+  }
+
+  Future<(List<ActivityLogEntry>, ActivityLogSummary, String?)> addActivity({
+    required String activityType,
+    required DateTime activityDate,
+    required int durationMinutes,
+    required String intensity,
+    String? note,
+    String period = '30d',
+  }) async {
+    if (!api.isConfigured) {
+      await _ensureDemoLoaded();
+      final wKg = _demoProfile?.weightKg ?? 60.0;
+      final kcal = _estimateActivityKcal(activityType, intensity, durationMinutes, wKg);
+      _demoActivities.add(ActivityLogEntry(
+        id: 'demo-act-${DateTime.now().microsecondsSinceEpoch}',
+        activityType: activityType,
+        activityLabel: _labelOf(kActivityLogTypes, activityType, 'Hoạt động khác'),
+        activityDate: DateTime(activityDate.year, activityDate.month, activityDate.day),
+        durationMinutes: durationMinutes,
+        intensity: intensity,
+        intensityLabel: _labelOf(kActivityIntensities, intensity, 'Trung bình'),
+        estimatedCaloriesKcal: kcal,
+        isEstimate: true,
+        note: (note != null && note.trim().isNotEmpty) ? note.trim() : null,
+        createdAt: DateTime.now(),
+      ));
+      await _saveDemoPrefs();
+      final (list, sum) = await listActivities(period: period);
+      return (list, sum, 'Đã ghi nhận hoạt động ($durationMinutes phút).');
+    }
+    final uri = Uri.parse('${api.baseUrl}/api/nutrition/activities')
+        .replace(queryParameters: {'period': period});
+    final resp = await _client
+        .post(
+          uri,
+          headers: _headers(),
+          body: jsonEncode({
+            'activityType': activityType,
+            'activityDate': _formatDate(activityDate),
+            'durationMinutes': durationMinutes,
+            'intensity': intensity,
+            if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+          }),
+        )
+        .timeout(_timeout);
+    if (resp.statusCode >= 400) {
+      _throwHttpError(resp, 'Không thể lưu nhật ký hoạt động.');
+    }
+    final body = _decode(resp);
+    final list = ((body['activities'] as List<dynamic>?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(ActivityLogEntry.fromJson)
+        .toList();
+    final sum = ActivityLogSummary.fromJson(body['summary'] as Map<String, dynamic>?);
+    return (list, sum, body['message']?.toString());
+  }
+
+  Future<(List<ActivityLogEntry>, ActivityLogSummary)> deleteActivity(
+    String activityId, {
+    String period = '30d',
+  }) async {
+    if (!api.isConfigured) {
+      await _ensureDemoLoaded();
+      _demoActivities.removeWhere((a) => a.id == activityId);
+      await _saveDemoPrefs();
+      return listActivities(period: period);
+    }
+    final uri = Uri.parse('${api.baseUrl}/api/nutrition/activities/$activityId')
+        .replace(queryParameters: {'period': period});
+    final resp = await _client.delete(uri, headers: _headers()).timeout(_timeout);
+    if (resp.statusCode >= 400) {
+      _throwHttpError(resp, 'Không thể xóa nhật ký hoạt động.');
+    }
+    final body = _decode(resp);
+    final list = ((body['activities'] as List<dynamic>?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(ActivityLogEntry.fromJson)
+        .toList();
+    final sum = ActivityLogSummary.fromJson(body['summary'] as Map<String, dynamic>?);
+    return (list, sum);
+  }
+
+  Future<HealthReportData> getHealthReport({
+    String period = '30d',
+    List<Recipe> fallbackRecipes = const [],
+  }) async {
+    if (!api.isConfigured) {
+      await _ensureDemoLoaded();
+      return _buildDemoHealthReport(period, fallbackRecipes);
+    }
+    final uri = Uri.parse('${api.baseUrl}/api/nutrition/health-report')
+        .replace(queryParameters: {'period': period});
+    final resp = await _client.get(uri, headers: _headers()).timeout(_timeout);
+    if (resp.statusCode >= 400) {
+      _throwHttpError(resp, 'Không thể tải báo cáo sức khỏe.');
+    }
+    return HealthReportData.fromJson(_decode(resp), baseUrl: api.baseUrl);
   }
 
   HealthOverviewData _buildDemoOverview(String? message) {
@@ -278,25 +494,16 @@ class NutritionApi {
         createdAt: e.createdAt,
       ));
     }
-    WeightSummary summary = WeightSummary.empty;
-    if (withDeltas.isNotEmpty) {
-      final start = withDeltas.first.weightKg;
-      final latest = withDeltas.last.weightKg;
-      final minW = withDeltas.map((e) => e.weightKg).reduce((a, b) => a < b ? a : b);
-      final maxW = withDeltas.map((e) => e.weightKg).reduce((a, b) => a > b ? a : b);
-      summary = WeightSummary(
-        totalEntries: withDeltas.length,
-        startWeightKg: start,
-        latestWeightKg: latest,
-        totalChangeKg: ((latest - start) * 10).round() / 10.0,
-        minWeightKg: minW,
-        maxWeightKg: maxW,
-      );
-    }
+    final summary = _summarizeWeights(withDeltas);
     final p = _demoProfile;
     final bmi = p == null
         ? null
-        : BmiEvaluation.compute(weightKg: p.weightKg, heightCm: p.heightCm, age: p.age);
+        : BmiEvaluation.compute(
+            weightKg: p.weightKg,
+            heightCm: p.heightCm,
+            age: p.age,
+            pregnantOrMedicalCondition: p.pregnantOrMedicalCondition,
+          );
     return HealthOverviewData(
       configured: p != null,
       profile: p,
@@ -305,6 +512,309 @@ class NutritionApi {
       weightSummary: summary,
       message: message,
     );
+  }
+
+  WeightSummary _summarizeWeights(List<WeightHistoryEntry> list) {
+    if (list.isEmpty) return WeightSummary.empty;
+    final start = list.first.weightKg;
+    final latest = list.last.weightKg;
+    final minW = list.map((e) => e.weightKg).reduce((a, b) => a < b ? a : b);
+    final maxW = list.map((e) => e.weightKg).reduce((a, b) => a > b ? a : b);
+    return WeightSummary(
+      totalEntries: list.length,
+      startWeightKg: start,
+      latestWeightKg: latest,
+      totalChangeKg: ((latest - start) * 10).round() / 10.0,
+      minWeightKg: minW,
+      maxWeightKg: maxW,
+    );
+  }
+
+  List<WeightHistoryEntry> _filterWeights(List<WeightHistoryEntry> all, String period) {
+    final cutoff = _periodCutoff(period);
+    if (cutoff == null) return all;
+    final filtered = all.where((e) => !e.recordedDate.isBefore(cutoff)).toList();
+    final out = <WeightHistoryEntry>[];
+    double? prev;
+    for (final e in filtered) {
+      final delta = prev == null ? null : ((e.weightKg - prev) * 10).round() / 10.0;
+      prev = e.weightKg;
+      out.add(WeightHistoryEntry(
+        id: e.id,
+        recordedDate: e.recordedDate,
+        weightKg: e.weightKg,
+        heightCm: e.heightCm,
+        bmi: e.bmi,
+        deltaFromPreviousKg: delta,
+        note: e.note,
+        createdAt: e.createdAt,
+      ));
+    }
+    return out;
+  }
+
+  HealthReportData _buildDemoHealthReport(String period, List<Recipe> catalog) {
+    final ov = _buildDemoOverview(null);
+    final filteredW = _filterWeights(ov.weightHistory, period);
+    final cutoff = _periodCutoff(period);
+    final acts = _demoActivities
+        .where((a) => cutoff == null || !a.activityDate.isBefore(cutoff))
+        .toList()
+      ..sort((a, b) => b.activityDate.compareTo(a.activityDate));
+    final actSum = _summarizeDemoActivities(acts);
+    final p = ov.profile;
+    if (!ov.configured || p == null) {
+      return HealthReportData(
+        configured: false,
+        period: period,
+        periodLabel: _labelOf(kChartPeriodOptions, period, '30 ngày'),
+        fromDate: cutoff,
+        toDate: DateTime.now(),
+        filteredWeightSummary: _summarizeWeights(filteredW),
+        filteredWeightHistory: filteredW,
+        activities: acts,
+        activitySummary: actSum,
+      );
+    }
+
+    final restricted = p.age < 18 || p.pregnantOrMedicalCondition;
+    final safetyNotice = p.age < 18
+        ? 'Hồ sơ dưới 18 tuổi: không tự động áp dụng chế độ giảm cân hay thâm hụt calo người trưởng thành.'
+        : (p.pregnantOrMedicalCondition
+            ? 'Đã bật chế độ Thai kỳ / Bệnh lý đặc biệt: hệ thống loại bỏ món kiêng cữ và giữ dinh dưỡng an toàn.'
+            : null);
+
+    final gOffset = switch (p.gender) { 'nam' => 5.0, 'nu' => -161.0, _ => -78.0 };
+    final bmr = (10.0 * p.weightKg + 6.25 * p.heightCm - 5.0 * p.age + gOffset).clamp(800.0, 5000.0);
+    final factor = switch (p.activityLevel) {
+      'van_dong_nhe' => 1.375,
+      'van_dong_vua' => 1.55,
+      'van_dong_nhieu' => 1.725,
+      _ => 1.2,
+    };
+    final tdee = bmr * factor;
+    final int recCal;
+    final double pR;
+    final double fR;
+    if (restricted) {
+      recCal = p.age < 18 ? 1800 : 2100;
+      pR = 0.16;
+      fR = 0.30;
+    } else {
+      final rawTarget = switch (p.weightGoal) {
+        'giam_can' => (tdee - 300.0).clamp(p.gender == 'nu' ? 1300.0 : 1500.0, 5000.0),
+        'tang_can' => tdee + 300.0,
+        _ => tdee,
+      };
+      recCal = (rawTarget / 10.0).round() * 10;
+      pR = p.dietModes.contains('giau_protein') ? 0.25 : 0.18;
+      fR = p.dietModes.contains('it_chat_beo') ? 0.22 : 0.27;
+    }
+    final cR = (1.0 - pR - fR).clamp(0.35, 0.70);
+
+    final startW = _demoStartWeightKg ??
+        (ov.weightHistory.isNotEmpty ? ov.weightHistory.first.weightKg : p.weightKg);
+    double progressPct = 0.0;
+    String goalGuidance = 'Bạn chưa đặt cân nặng mục tiêu.';
+    double? remDelta;
+    bool reached = false;
+    if (p.targetWeightKg != null) {
+      remDelta = ((p.targetWeightKg! - p.weightKg) * 10).round() / 10.0;
+      reached = remDelta.abs() <= 0.3;
+      if (reached) {
+        progressPct = 100.0;
+        goalGuidance = 'Bạn đã chạm hoặc rất gần cân nặng mục tiêu (${p.targetWeightKg!.toStringAsFixed(1)} kg).';
+      } else if (p.weightGoal == 'giam_can' && p.targetWeightKg! < startW) {
+        progressPct = (((startW - p.weightKg) / (startW - p.targetWeightKg!)) * 100)
+            .clamp(0.0, 100.0);
+        goalGuidance = 'Còn ${remDelta.abs().toStringAsFixed(1)} kg để đạt ${p.targetWeightKg!.toStringAsFixed(1)} kg. Hãy giảm chậm và bền vững.';
+      } else if (p.weightGoal == 'tang_can' && p.targetWeightKg! > startW) {
+        progressPct = (((p.weightKg - startW) / (p.targetWeightKg! - startW)) * 100)
+            .clamp(0.0, 100.0);
+        goalGuidance = 'Còn ${remDelta.abs().toStringAsFixed(1)} kg để đạt ${p.targetWeightKg!.toStringAsFixed(1)} kg.';
+      } else {
+        progressPct = (100.0 - remDelta.abs() * 10.0).clamp(0.0, 100.0);
+        goalGuidance = 'Độ lệch hiện tại so với mục tiêu: ${remDelta.abs().toStringAsFixed(1)} kg.';
+      }
+    }
+
+    final menu = _buildDemoPersonalizedMenu(p, catalog);
+
+    return HealthReportData(
+      configured: true,
+      period: period,
+      periodLabel: _labelOf(kChartPeriodOptions, period, '30 ngày'),
+      fromDate: cutoff,
+      toDate: DateTime.now(),
+      bmi: ov.bmi,
+      profile: p,
+      filteredWeightSummary: _summarizeWeights(filteredW),
+      filteredWeightHistory: filteredW,
+      goalProgress: WeightGoalProgress(
+        weightGoal: p.weightGoal,
+        weightGoalLabel: p.weightGoalLabel,
+        startWeightKg: startW,
+        currentWeightKg: p.weightKg,
+        targetWeightKg: p.targetWeightKg,
+        remainingDeltaKg: remDelta,
+        progressPercent: (progressPct * 10).round() / 10.0,
+        targetReached: reached,
+        guidance: goalGuidance,
+      ),
+      bmrKcal: (bmr * 10).round() / 10.0,
+      tdeeKcal: (tdee * 10).round() / 10.0,
+      recommendedDailyCalories: recCal,
+      recommendedProteinG: ((recCal * pR / 4.0) * 10).round() / 10.0,
+      recommendedCarbG: ((recCal * cR / 4.0) * 10).round() / 10.0,
+      recommendedFatG: ((recCal * fR / 9.0) * 10).round() / 10.0,
+      calorieNote: restricted && safetyNotice != null
+          ? safetyNotice
+          : 'BMR ước tính ${bmr.round()} kcal • TDEE ước tính ${tdee.round()} kcal/ngày.',
+      activities: acts,
+      activitySummary: actSum,
+      dailyMenu: menu,
+      safetyRestrictionActive: restricted,
+      safetyNotice: safetyNotice,
+    );
+  }
+
+  List<PersonalizedMealSuggestion> _buildDemoPersonalizedMenu(
+    HealthProfileData p,
+    List<Recipe> catalog,
+  ) {
+    if (catalog.isEmpty) return const [];
+    final excluded = p.allergies;
+    final reqAudiences = <String>{
+      if (p.pregnantOrMedicalCondition) DietaryMatcher.audiencePregnant,
+      if (p.age < 18) DietaryMatcher.audienceChildren,
+    };
+    final reqDiets = <String>{
+      if (p.dietModes.contains('an_chay')) DietaryMatcher.dietVegetarian,
+    };
+    final safe = catalog.where((r) {
+      if (r.isPrivate) return false;
+      return DietaryMatcher.matchesFamilyProfile(
+        r,
+        requiredAudiences: reqAudiences,
+        requiredDiets: reqDiets,
+        excludedTerms: excluded,
+      );
+    }).toList();
+    if (safe.isEmpty) return const [];
+
+    const slots = [
+      ('sang', 'Bữa sáng', ['Sáng', 'Cháo', 'Phở', 'Bún', 'Trứng', 'Salad']),
+      ('trua', 'Bữa trưa', ['Trưa', 'Cơm', 'Canh', 'Cá', 'Gà', 'Thịt']),
+      ('toi', 'Bữa tối', ['Tối', 'Canh', 'Hấp', 'Luộc', 'Salad', 'Súp']),
+      ('phu', 'Bữa phụ', ['Ăn vặt', 'Salad', 'Gỏi', 'Sinh tố', 'Trái cây']),
+    ];
+
+    final used = <String>{};
+    final out = <PersonalizedMealSuggestion>[];
+    for (final s in slots) {
+      Recipe? pick;
+      int bestScore = -9999;
+      for (final r in safe) {
+        if (used.contains(r.id)) continue;
+        var sc = 0;
+        if ((r.verificationStatus ?? '').toUpperCase() == 'VERIFIED' &&
+            r.imageUrl.trim().isNotEmpty) {
+          sc += 65;
+        } else {
+          sc -= 20;
+        }
+        if (DietaryMatcher.findConflictingTerms(r, p.dislikes).isNotEmpty) sc -= 80;
+        for (final kw in s.$3) {
+          if (r.name.toLowerCase().contains(kw.toLowerCase()) ||
+              r.category.toLowerCase().contains(kw.toLowerCase())) {
+            sc += 20;
+            break;
+          }
+        }
+        if (sc > bestScore) {
+          bestScore = sc;
+          pick = r;
+        }
+      }
+      if (pick == null) continue;
+      used.add(pick.id);
+      final verStatus = pick.verificationStatus ?? 'PENDING';
+      final hasImg = verStatus.toUpperCase() == 'VERIFIED' &&
+          pick.imageUrl.trim().isNotEmpty;
+      MacroValues totalEst = MacroValues.zero;
+      for (final ing in pick.ingredients) {
+        final matched = LocalUsdaNutritionHelper.match(ing.name);
+        if (matched != null) {
+          final grams = LocalUsdaNutritionHelper.estimateGrams(ing.amount, ing.unit, matched);
+          totalEst = totalEst + matched.per100g.scale(grams / 100.0);
+        }
+      }
+      final perServing = totalEst.scale(1.0 / (pick.servings > 0 ? pick.servings : 1));
+      final cal = perServing.calories > 0 ? perServing.calories : null;
+      final resolvedRawImg = pick.displayThumbnailUrl.isNotEmpty
+          ? pick.displayThumbnailUrl
+          : pick.imageUrl;
+      final effectiveMenuImg = hasImg
+          ? (api.resolveMediaUrl(resolvedRawImg) ?? resolvedRawImg)
+          : null;
+      out.add(PersonalizedMealSuggestion(
+        recipeId: pick.id,
+        mealType: s.$1,
+        mealLabel: s.$2,
+        dishName: pick.name,
+        category: pick.category,
+        minutes: pick.minutes,
+        imageUrl: effectiveMenuImg,
+        verificationStatus: verStatus,
+        estimatedCalories: cal,
+        estimatedProtein: cal != null ? perServing.protein : null,
+        estimatedCarb: cal != null ? perServing.carb : null,
+        estimatedFat: cal != null ? perServing.fat : null,
+        ingredientsPreview: pick.ingredients.take(5).map((e) => e.name).toList(),
+        hasVerifiedImage: hasImg,
+        reason: '${p.weightGoalLabel}${p.pregnantOrMedicalCondition ? ' • An toàn thai kỳ' : ''}'
+            '${p.allergies.isNotEmpty ? ' • Không chứa dị ứng' : ''}'
+            '${!hasImg ? ' • Chưa có ảnh xác thực' : ''}',
+      ));
+    }
+    return out;
+  }
+
+  ActivityLogSummary _summarizeDemoActivities(List<ActivityLogEntry> list) {
+    final mins = list.fold<int>(0, (s, a) => s + a.durationMinutes);
+    final kcal = list.fold<double>(0.0, (s, a) => s + a.estimatedCaloriesKcal);
+    return ActivityLogSummary(
+      totalSessions: list.length,
+      totalMinutes: mins,
+      totalEstimatedCaloriesKcal: (kcal * 10).round() / 10.0,
+      estimateDisclaimer: ActivityLogSummary.empty.estimateDisclaimer,
+    );
+  }
+
+  static double _estimateActivityKcal(String type, String intensity, int mins, double weightKg) {
+    final baseMet = switch (type) {
+      'chay_bo' => 8.0,
+      'dap_xe' => 6.0,
+      'tap_gym' => 5.0,
+      'yoga' => 3.0,
+      'di_bo' => 3.5,
+      _ => 4.0,
+    };
+    final mult = switch (intensity) { 'nhe' => 0.80, 'cao' => 1.25, _ => 1.0 };
+    return ((baseMet * mult * weightKg.clamp(25.0, 250.0) * (mins / 60.0)) * 10).round() / 10.0;
+  }
+
+  static DateTime? _periodCutoff(String period) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return switch (period) {
+      '7d' => today.subtract(const Duration(days: 6)),
+      '30d' => today.subtract(const Duration(days: 29)),
+      '3m' => DateTime(today.year, today.month - 3, today.day),
+      '6m' => DateTime(today.year, today.month - 6, today.day),
+      '1y' => DateTime(today.year - 1, today.month, today.day),
+      _ => null,
+    };
   }
 
   static String _formatDate(DateTime d) {
@@ -508,7 +1018,7 @@ class NutritionApi {
       }
       final body = _decode(resp);
       return (
-        result: CompleteCookingResult.fromJson(body),
+        result: CompleteCookingResult.fromJson(body, baseUrl: api.baseUrl),
         rawFridgeItems: body['fridgeItems'] as List<dynamic>?,
       );
     }
@@ -624,7 +1134,7 @@ class NutritionApi {
     );
     final resp = await _client.get(uri, headers: _headers()).timeout(_timeout);
     if (resp.statusCode >= 400) _throwHttpError(resp, 'Không tải được nhật ký dinh dưỡng.');
-    return DailyFoodDiary.fromJson(_decode(resp));
+    return DailyFoodDiary.fromJson(_decode(resp), baseUrl: api.baseUrl);
   }
 
   Future<void> deleteDiaryEntry(String entryId) async {
@@ -681,7 +1191,153 @@ class NutritionApi {
         .timeout(_timeout);
     if (resp.statusCode >= 400) _throwHttpError(resp, 'Không thể thêm vào nhật ký dinh dưỡng.');
     final body = _decode(resp);
-    return FoodDiaryEntry.fromJson(body['entry'] as Map<String, dynamic>);
+    return FoodDiaryEntry.fromJson(body['entry'] as Map<String, dynamic>, baseUrl: api.baseUrl);
+  }
+
+  Future<FoodDiaryEntry> updateDiaryEntry({
+    required String entryId,
+    String? mealType,
+    double? servingMultiplier,
+    double? weightGrams,
+    String? note,
+  }) async {
+    if (!api.isConfigured) {
+      final idx = _demoDiary.indexWhere((e) => e.id == entryId);
+      if (idx < 0) throw Exception('Không tìm thấy mục nhật ký.');
+      final old = _demoDiary[idx];
+      final ratio = (servingMultiplier != null && servingMultiplier > 0 && old.servingMultiplier > 0)
+          ? (servingMultiplier / old.servingMultiplier)
+          : 1.0;
+      final updated = FoodDiaryEntry(
+        id: old.id,
+        mealDate: old.mealDate,
+        mealType: mealType ?? old.mealType,
+        mealLabel: mealLabelOf(mealType ?? old.mealType),
+        dishName: old.dishName,
+        source: old.source,
+        recipeId: old.recipeId,
+        cookingSessionId: old.cookingSessionId,
+        imageUrl: old.imageUrl,
+        servingMultiplier: servingMultiplier ?? old.servingMultiplier,
+        weightGrams: weightGrams ?? old.weightGrams,
+        nutrition: old.nutrition.scale(ratio),
+        note: note ?? old.note,
+      );
+      _demoDiary[idx] = updated;
+      return updated;
+    }
+
+    final resp = await _client
+        .patch(
+          Uri.parse('${api.baseUrl}/api/nutrition/diary/$entryId'),
+          headers: _headers(),
+          body: jsonEncode({
+            if (mealType != null) 'mealType': mealType,
+            if (servingMultiplier != null) 'servingMultiplier': servingMultiplier,
+            if (weightGrams != null) 'weightGrams': weightGrams,
+            if (note != null) 'note': note,
+          }),
+        )
+        .timeout(_timeout);
+    if (resp.statusCode >= 400) _throwHttpError(resp, 'Không thể cập nhật mục nhật ký.');
+    final body = _decode(resp);
+    return FoodDiaryEntry.fromJson(body['entry'] as Map<String, dynamic>, baseUrl: api.baseUrl);
+  }
+
+  Future<Map<String, dynamic>> getWeeklyDiarySummary({DateTime? endDate}) async {
+    final end = endDate ?? DateTime.now();
+    if (!api.isConfigured) {
+      final days = <Map<String, dynamic>>[];
+      MacroValues weekTotal = MacroValues.zero;
+      int activeDays = 0;
+      for (int i = 6; i >= 0; i--) {
+        final d = end.subtract(Duration(days: i));
+        final entries = _demoDiary.where((e) =>
+            e.mealDate.year == d.year && e.mealDate.month == d.month && e.mealDate.day == d.day).toList();
+        MacroValues daySum = MacroValues.zero;
+        for (final e in entries) {
+          daySum = daySum + e.nutrition;
+        }
+        if (entries.isNotEmpty) activeDays++;
+        weekTotal = weekTotal + daySum;
+        days.add({
+          'date': _formatDate(d),
+          'calories': daySum.calories,
+          'protein': daySum.protein,
+          'carb': daySum.carb,
+          'fat': daySum.fat,
+          'entriesCount': entries.length,
+        });
+      }
+      return {
+        'activeDays': activeDays,
+        'weekTotal': weekTotal.toJson(),
+        'dailyAverage': weekTotal.scale(1.0 / (activeDays > 0 ? activeDays : 1)).toJson(),
+        'days': days,
+      };
+    }
+
+    final uri = Uri.parse('${api.baseUrl}/api/nutrition/diary/summary').replace(
+      queryParameters: {'endDate': _formatDate(end)},
+    );
+    final resp = await _client.get(uri, headers: _headers()).timeout(_timeout);
+    if (resp.statusCode >= 400) _throwHttpError(resp, 'Không tải được thống kê tuần.');
+    return _decode(resp);
+  }
+
+  Future<DailyNutritionGoal> getDailyGoal() async {
+    if (!api.isConfigured) {
+      await _ensureDemoLoaded();
+      final rep = _buildDemoHealthReport('30d', const []);
+      return DailyNutritionGoal(
+        dailyCalories: rep.recommendedDailyCalories,
+        proteinG: rep.recommendedProteinG,
+        carbG: rep.recommendedCarbG,
+        fatG: rep.recommendedFatG,
+        guidanceNote: rep.calorieNote,
+      );
+    }
+    final resp = await _client
+        .get(Uri.parse('${api.baseUrl}/api/nutrition/goal'), headers: _headers())
+        .timeout(_timeout);
+    if (resp.statusCode >= 400) _throwHttpError(resp, 'Không tải được mục tiêu dinh dưỡng.');
+    final body = _decode(resp);
+    return DailyNutritionGoal.fromJson(body['goal'] as Map<String, dynamic>?);
+  }
+
+  Future<DailyNutritionGoal> updateDailyGoal({
+    required bool autoCalculated,
+    int? dailyCalories,
+    double? proteinG,
+    double? carbG,
+    double? fatG,
+  }) async {
+    if (!api.isConfigured) {
+      return DailyNutritionGoal(
+        dailyCalories: dailyCalories ?? 2000,
+        proteinG: proteinG ?? 75,
+        carbG: carbG ?? 250,
+        fatG: fatG ?? 65,
+        autoCalculated: autoCalculated,
+        guidanceNote: 'Mục tiêu dinh dưỡng (Chế độ Demo).',
+      );
+    }
+    final resp = await _client
+        .put(
+          Uri.parse('${api.baseUrl}/api/nutrition/goal'),
+          headers: _headers(),
+          body: jsonEncode({
+            'autoCalculated': autoCalculated,
+            if (dailyCalories != null) 'dailyCalories': dailyCalories,
+            if (proteinG != null) 'proteinG': proteinG,
+            if (carbG != null) 'carbG': carbG,
+            if (fatG != null) 'fatG': fatG,
+          }),
+        )
+        .timeout(_timeout);
+    if (resp.statusCode >= 400) _throwHttpError(resp, 'Không thể lưu mục tiêu dinh dưỡng.');
+    final body = _decode(resp);
+    return DailyNutritionGoal.fromJson(body['goal'] as Map<String, dynamic>);
   }
 
   static String mealLabelOf(String key) => switch (key) {

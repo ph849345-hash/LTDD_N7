@@ -2,16 +2,22 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../core/app_theme.dart';
+import '../core/meal_planner.dart';
+import '../models/app_models.dart';
 import '../models/nutrition_models.dart';
 import '../services/nutrition_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
+import '../widgets/health_dashboard_widgets.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
+import 'family_personalization_screen.dart';
 import 'food_diary_screen.dart';
+import 'recipe_screen.dart';
 
-/// Màn hình 1: Hồ sơ sức khỏe cá nhân (tuổi, giới tính, chiều cao, cân nặng, mức vận động,
-/// mục tiêu, chế độ ăn uống, dị ứng, nguyên liệu không thích) kèm lối vào Kết quả BMI & Biểu đồ cân nặng.
+/// Màn hình Hồ sơ sức khỏe & Health Dashboard cá nhân (8 phân khu trực quan, Liquid Glass,
+/// đồng bộ BMI, biểu đồ cân nặng/BMI, nhật ký vận động, mục tiêu cân nặng & gợi ý món ăn).
 class HealthProfileScreen extends StatefulWidget {
   const HealthProfileScreen({
     super.key,
@@ -28,6 +34,8 @@ class HealthProfileScreen extends StatefulWidget {
 
 class _HealthProfileScreenState extends State<HealthProfileScreen> {
   late final NutritionApi _nutritionApi;
+  final GlobalKey _historySectionKey = GlobalKey();
+  final GlobalKey _bodySectionKey = GlobalKey();
 
   final _ageCtrl = TextEditingController();
   final _heightCtrl = TextEditingController();
@@ -44,6 +52,22 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
   final List<String> _allergies = [];
   final List<String> _dislikes = [];
   bool _pregnantOrMedical = false;
+
+  // Trạng thái Health Dashboard mở rộng
+  String _chartPeriod = '30d';
+  List<WeightHistoryEntry> _chartWeights = [];
+  List<ActivityLogEntry> _activities = [];
+  ActivityLogSummary _activitySummary = ActivityLogSummary.empty;
+  HealthReportData? _report;
+  bool _loadingPeriod = false;
+
+  // Đóng/mở gọn gàng các phần ít sửa thường xuyên
+  bool _bodyExpanded = true;
+  bool _activityExpanded = true;
+  bool _dietExpanded = true;
+  bool _allergyExpanded = true;
+  bool _showAllActivities = false;
+  bool _showDietDetails = false;
 
   HealthOverviewData? _overview;
   bool _loading = true;
@@ -75,6 +99,34 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
   bool get _isChildOrSpecial =>
       (_parsedAge != null && _parsedAge! < 18) || _pregnantOrMedical;
 
+  /// Tính tức thì chỉ số BMI theo dữ liệu đang nhập (nếu hợp lệ) để người dùng thấy ngay phản hồi.
+  BmiEvaluation? get _livePreviewBmi {
+    final age = int.tryParse(_ageCtrl.text.trim());
+    final height = _parseDecimal(_heightCtrl.text);
+    final weight = _parseDecimal(_weightCtrl.text);
+    if (age == null ||
+        height == null ||
+        weight == null ||
+        age < 1 ||
+        age > 120 ||
+        height < 30 ||
+        height > 260 ||
+        weight < 2 ||
+        weight > 400) {
+      return _overview?.bmi;
+    }
+    try {
+      return BmiEvaluation.compute(
+        weightKg: weight,
+        heightCm: height,
+        age: age,
+        pregnantOrMedicalCondition: _pregnantOrMedical,
+      );
+    } catch (_) {
+      return _overview?.bmi;
+    }
+  }
+
   Future<void> _loadData() async {
     setState(() {
       _loading = true;
@@ -84,6 +136,7 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
       final data = await _nutritionApi.getHealthOverview();
       if (!mounted) return;
       _applyOverview(data);
+      await _loadDashboardExtras();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -93,8 +146,63 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
     }
   }
 
+  Future<void> _loadDashboardExtras() async {
+    try {
+      final results = await Future.wait([
+        _nutritionApi.getWeightHistory(period: _chartPeriod),
+        _nutritionApi.listActivities(period: _chartPeriod),
+        _nutritionApi.getHealthReport(
+          period: _chartPeriod,
+          fallbackRecipes: widget.state.recipes,
+        ),
+      ]);
+      if (!mounted) return;
+      final weights = results[0] as List<WeightHistoryEntry>;
+      final (acts, actSum) = results[1] as (List<ActivityLogEntry>, ActivityLogSummary);
+      final rep = results[2] as HealthReportData;
+      setState(() {
+        _chartWeights = weights;
+        _activities = acts;
+        _activitySummary = actSum;
+        _report = rep;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _selectChartPeriod(String nextPeriod) async {
+    setState(() {
+      _chartPeriod = nextPeriod;
+      _loadingPeriod = true;
+    });
+    try {
+      final results = await Future.wait([
+        _nutritionApi.getWeightHistory(period: nextPeriod),
+        _nutritionApi.listActivities(period: nextPeriod),
+        _nutritionApi.getHealthReport(
+          period: nextPeriod,
+          fallbackRecipes: widget.state.recipes,
+        ),
+      ]);
+      if (!mounted) return;
+      final weights = results[0] as List<WeightHistoryEntry>;
+      final (acts, actSum) = results[1] as (List<ActivityLogEntry>, ActivityLogSummary);
+      final rep = results[2] as HealthReportData;
+      setState(() {
+        _chartWeights = weights;
+        _activities = acts;
+        _activitySummary = actSum;
+        _report = rep;
+        _loadingPeriod = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingPeriod = false);
+    }
+  }
+
   void _applyOverview(HealthOverviewData data) {
     _overview = data;
+    _chartWeights = data.weightHistory;
+    widget.state.applyHealthOverview(data);
     final p = data.profile;
     if (p != null) {
       _ageCtrl.text = '${p.age}';
@@ -246,10 +354,10 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
       _applyOverview(updated);
       setState(() => _saving = false);
 
-      // Đồng bộ lại sở thích & dị ứng ở AppState để bộ lọc công thức/thực đơn cập nhật ngay
       try {
         await widget.state.refreshPersonalization();
       } catch (_) {}
+      await _loadDashboardExtras();
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -284,6 +392,7 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
     );
     if (refreshed != null && mounted) {
       _applyOverview(refreshed);
+      await _loadDashboardExtras();
     } else if (mounted) {
       await _loadData();
     }
@@ -293,14 +402,180 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
     final res = await showAddWeightSheet(
       context: context,
       nutritionApi: _nutritionApi,
-      initialWeightKg: _overview?.profile?.weightKg,
+      initialWeightKg: _overview?.profile?.weightKg ?? _parseDecimal(_weightCtrl.text),
     );
     if (res != null && mounted) {
       _applyOverview(res);
+      await _loadDashboardExtras();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(res.message ?? 'Đã cập nhật cân nặng mới.')),
       );
     }
+  }
+
+  Future<void> _deleteWeightFromCard(WeightHistoryEntry entry) async {
+    try {
+      final res = await _nutritionApi.deleteWeightEntry(entry.id);
+      if (!mounted) return;
+      _applyOverview(res);
+      await _loadDashboardExtras();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.message ?? 'Đã xóa mốc cân nặng.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    }
+  }
+
+  Future<void> _addActivity() async {
+    await showAddActivitySheet(
+      context: context,
+      nutritionApi: _nutritionApi,
+      period: _chartPeriod,
+      onSaved: (list, summary, msg) {
+        if (!mounted) return;
+        setState(() {
+          _activities = list;
+          _activitySummary = summary;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg ?? 'Đã ghi nhận hoạt động.')),
+        );
+        _loadDashboardExtras();
+      },
+    );
+  }
+
+  Future<void> _deleteActivity(ActivityLogEntry item) async {
+    try {
+      final (list, summary) = await _nutritionApi.deleteActivity(item.id, period: _chartPeriod);
+      if (!mounted) return;
+      setState(() {
+        _activities = list;
+        _activitySummary = summary;
+      });
+      await _loadDashboardExtras();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    }
+  }
+
+  Future<void> _openDetailedReport() async {
+    final rep = _report ??
+        await _nutritionApi.getHealthReport(
+          period: _chartPeriod,
+          fallbackRecipes: widget.state.recipes,
+        );
+    if (!mounted) return;
+    await showDetailedHealthReportSheet(
+      context: context,
+      report: rep,
+      onLoadPeriod: (p) => _nutritionApi.getHealthReport(
+        period: p,
+        fallbackRecipes: widget.state.recipes,
+      ),
+    );
+  }
+
+  void _scrollToSection(GlobalKey key) {
+    final ctx = key.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: context.scMotion.ms(320),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  Recipe? _findRecipeBySuggestion(PersonalizedMealSuggestion item) {
+    for (final r in widget.state.recipes) {
+      if (r.id == item.recipeId || r.name.toLowerCase() == item.dishName.toLowerCase()) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  void _openSuggestedRecipe(PersonalizedMealSuggestion item) {
+    final recipe = _findRecipeBySuggestion(item);
+    if (recipe == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không tìm thấy chi tiết món "${item.dishName}".')),
+      );
+      return;
+    }
+    Navigator.push(
+      context,
+      smartCookPageRoute(
+        context,
+        RecipeDetailScreen(state: widget.state, recipe: recipe),
+      ),
+    );
+  }
+
+  Future<void> _addSuggestedMealToPlan(PersonalizedMealSuggestion item) async {
+    final recipe = _findRecipeBySuggestion(item);
+    if (recipe == null) return;
+    final slot = switch (item.mealType) {
+      'sang' => MealSlot.breakfast,
+      'toi' => MealSlot.dinner,
+      _ => MealSlot.lunch,
+    };
+    await widget.state.addSingleRecipeToMealPlan(recipe, slot: slot);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Đã thêm "${recipe.name}" vào Thực đơn tuần!')),
+    );
+  }
+
+  WeightGoalProgress _computeLocalGoalProgress() {
+    if (_report?.goalProgress != null) return _report!.goalProgress!;
+    final currentW = _parseDecimal(_weightCtrl.text) ?? _overview?.profile?.weightKg ?? 56.0;
+    final targetW = _parseDecimal(_targetWeightCtrl.text) ?? _overview?.profile?.targetWeightKg;
+    final startW = _overview?.weightHistory.isNotEmpty == true
+        ? _overview!.weightHistory.first.weightKg
+        : currentW;
+    double? rem;
+    double pct = 0;
+    bool reached = false;
+    String guide = 'Bạn chưa đặt cân nặng mục tiêu.';
+    if (targetW != null) {
+      rem = ((targetW - currentW) * 10).round() / 10.0;
+      reached = rem.abs() <= 0.3;
+      if (reached) {
+        pct = 100;
+        guide = 'Bạn đang rất gần hoặc đã đạt mức cân nặng mục tiêu.';
+      } else if (_weightGoal == 'giam_can' && targetW < startW) {
+        pct = (((startW - currentW) / (startW - targetW)) * 100).clamp(0.0, 100.0);
+        guide = 'Còn ${rem.abs().toStringAsFixed(1)} kg để chạm mốc ${targetW.toStringAsFixed(1)} kg.';
+      } else if (_weightGoal == 'tang_can' && targetW > startW) {
+        pct = (((currentW - startW) / (targetW - startW)) * 100).clamp(0.0, 100.0);
+        guide = 'Còn thiếu ${rem.abs().toStringAsFixed(1)} kg để đạt ${targetW.toStringAsFixed(1)} kg.';
+      } else {
+        pct = (100.0 - rem.abs() * 10.0).clamp(0.0, 100.0);
+        guide = 'Độ lệch hiện tại so với mục tiêu: ${rem.abs().toStringAsFixed(1)} kg.';
+      }
+    }
+    return WeightGoalProgress(
+      weightGoal: _weightGoal,
+      weightGoalLabel: kWeightGoals.firstWhere((g) => g.key == _weightGoal, orElse: () => kWeightGoals[2]).label,
+      startWeightKg: startW,
+      currentWeightKg: currentW,
+      targetWeightKg: targetW,
+      remainingDeltaKg: rem,
+      progressPercent: pct,
+      targetReached: reached,
+      guidance: guide,
+    );
   }
 
   @override
@@ -308,7 +583,15 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
     final c = context.scColors;
     final t = context.scText;
     final overview = _overview;
-    final bmi = overview?.bmi;
+    final liveBmi = _livePreviewBmi;
+    final conflictMsg = detectGoalAndDietConflict(
+      weightGoal: _weightGoal,
+      dietModes: _dietModes.toList(),
+      weightKg: _parseDecimal(_weightCtrl.text),
+      targetWeightKg: _parseDecimal(_targetWeightCtrl.text),
+      age: _parsedAge,
+      pregnantOrMedical: _pregnantOrMedical,
+    );
 
     return DecorativeScaffold(
       appBar: AppBar(
@@ -316,10 +599,15 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
           onPressed: () => Navigator.pop(context),
           icon: const SmartCookSvgIcon('back'),
         ),
-        title: const Text('Hồ sơ sức khỏe'),
+        title: const Text(
+          'Hồ sơ sức khỏe',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
             tooltip: 'Nhật ký dinh dưỡng',
+            visualDensity: VisualDensity.compact,
             onPressed: () => Navigator.push(
               context,
               smartCookPageRoute(
@@ -327,14 +615,21 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                 FoodDiaryScreen(state: widget.state, nutritionApi: _nutritionApi),
               ),
             ),
-            icon: SmartCookSvgIcon('calendar', size: 20, color: c.primary),
+            icon: SmartCookSvgIcon('calendar', size: 19, color: c.primary),
           ),
-          if (overview != null && overview.configured && bmi != null)
+          if (overview != null && overview.configured && overview.bmi != null)
             IconButton(
               tooltip: 'Kết quả BMI & Biểu đồ cân nặng',
+              visualDensity: VisualDensity.compact,
               onPressed: _openBmiScreen,
-              icon: SmartCookSvgIcon('chart', size: 22, color: c.primary),
+              icon: SmartCookSvgIcon('chart', size: 20, color: c.primary),
             ),
+          IconButton(
+            tooltip: 'Báo cáo phân tích sức khỏe',
+            visualDensity: VisualDensity.compact,
+            onPressed: _openDetailedReport,
+            icon: SmartCookSvgIcon('award', size: 19, color: c.primary),
+          ),
         ],
       ),
       body: _loading
@@ -357,19 +652,30 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                   onRefresh: _loadData,
                   child: ListView(
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 36),
+                    padding: const EdgeInsets.fromLTRB(18, 10, 18, 40),
                     children: [
-                      if (overview != null && overview.configured && bmi != null) ...[
-                        _BmiOverviewBannerCard(
-                          overview: overview,
-                          onOpenBmiDetail: _openBmiScreen,
-                          onLogWeight: _quickAddWeight,
+                      // 1. TỔNG QUAN BMI (HERO HEALTH CARD)
+                      if (liveBmi != null) ...[
+                        BmiHeroDashboardCard(
+                          bmi: liveBmi,
+                          weightKg: _parseDecimal(_weightCtrl.text) ?? overview?.profile?.weightKg ?? 56.0,
+                          heightCm: _parseDecimal(_heightCtrl.text) ?? overview?.profile?.heightCm ?? 165.0,
+                          targetWeightKg: _parseDecimal(_targetWeightCtrl.text) ?? overview?.profile?.targetWeightKg,
+                          isLiveDraft: overview == null || !overview.configured,
+                          onShowAnalysis: () => showBmiAnalysisSheet(context, liveBmi),
+                          onUpdateWeight: _quickAddWeight,
+                          onShowHistory: () {
+                            if (overview != null && overview.configured) {
+                              _openBmiScreen();
+                            } else {
+                              _scrollToSection(_historySectionKey);
+                            }
+                          },
                         ),
-                        const SizedBox(height: 18),
                       ] else ...[
                         SmartCookCard(
                           padding: const EdgeInsets.all(16),
-                          borderRadius: SmartCookRadius.lg,
+                          borderRadius: SmartCookRadius.xl,
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -389,10 +695,10 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text('Thiết lập hồ sơ sức khỏe', style: t.h3),
+                                    Text('Health Dashboard SmartCook', style: t.h3),
                                     const SizedBox(height: 4),
                                     Text(
-                                      'Nhập chỉ số cơ thể, mức vận động, chế độ ăn và dị ứng để tính BMI, theo dõi cân nặng và cá nhân hóa món ăn trong SmartCook.',
+                                      'Nhập tuổi, chiều cao, cân nặng, mức vận động và dị ứng bên dưới để tính BMI tức thì, theo dõi tiến trình và nhận thực đơn phù hợp.',
                                       style: t.bodySmall.copyWith(color: c.textSecondary),
                                     ),
                                   ],
@@ -401,218 +707,357 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 16),
                       ],
+                      const SizedBox(height: 16),
 
-                      const SectionTitle('1. Thông tin cơ thể'),
-                      const SizedBox(height: 10),
-                      SmartCookCard(
-                        padding: const EdgeInsets.all(16),
-                        borderRadius: SmartCookRadius.lg,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: SmartCookTextField(
-                                    controller: _ageCtrl,
-                                    label: 'Tuổi',
-                                    hint: 'VD: 22',
-                                    keyboardType: TextInputType.number,
-                                    onChanged: (_) => setState(() {
-                                      if (_isChildOrSpecial && _weightGoal == 'giam_can') {
-                                        _weightGoal = 'lanh_manh';
-                                      }
-                                    }),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: SmartCookTextField(
-                                    controller: _heightCtrl,
-                                    label: 'Chiều cao (cm)',
-                                    hint: 'VD: 165',
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: SmartCookTextField(
-                                    controller: _weightCtrl,
-                                    label: 'Cân nặng (kg)',
-                                    hint: 'VD: 56.5',
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: SmartCookTextField(
-                                    controller: _targetWeightCtrl,
-                                    label: 'Mục tiêu (kg, tùy chọn)',
-                                    hint: 'VD: 54',
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 14),
-                            Text('Giới tính', style: t.label),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: kHealthGenders.map((g) {
-                                final selected = _gender == g.key;
-                                return ChoiceChip(
-                                  label: Text(
-                                    g.label,
-                                    style: t.caption.copyWith(
-                                      color: selected ? c.buttonPrimaryFg : c.textPrimary,
-                                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                                    ),
-                                  ),
-                                  selected: selected,
-                                  selectedColor: c.primary,
-                                  checkmarkColor: c.buttonPrimaryFg,
-                                  backgroundColor: c.isDark ? c.surfaceSecondary : c.surface,
-                                  side: BorderSide(
-                                    color: selected
-                                        ? c.primary
-                                        : (c.isDark ? c.primary.withValues(alpha: 0.42) : c.divider),
-                                  ),
-                                  onSelected: (_) => setState(() => _gender = g.key),
-                                );
-                              }).toList(),
-                            ),
-                            const SizedBox(height: 12),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(SmartCookRadius.sm),
-                              onTap: () => setState(() {
-                                _pregnantOrMedical = !_pregnantOrMedical;
-                                if (_pregnantOrMedical && _weightGoal == 'giam_can') {
-                                  _weightGoal = 'lanh_manh';
-                                }
-                              }),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 4),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text('Đang mang thai hoặc có bệnh lý đặc biệt', style: t.label),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            'Hệ thống sẽ không đề xuất mục tiêu giảm cân hay chế độ ăn điều trị tự động.',
-                                            style: t.caption.copyWith(color: c.textSecondary),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Switch.adaptive(
-                                      value: _pregnantOrMedical,
-                                      activeTrackColor: c.primary,
-                                      onChanged: (v) => setState(() {
-                                        _pregnantOrMedical = v;
-                                        if (v && _weightGoal == 'giam_can') {
+                      // 2. LỊCH SỬ CÂN NẶNG & BIỂU ĐỒ BMI
+                      KeyedSubtree(
+                        key: _historySectionKey,
+                        child: WeightBmiHistoryCard(
+                          entries: _chartWeights,
+                          selectedPeriod: _chartPeriod,
+                          onSelectPeriod: _selectChartPeriod,
+                          onAddWeight: _quickAddWeight,
+                          onDeleteEntry: _deleteWeightFromCard,
+                          onOpenFullHistory: (overview != null && overview.configured)
+                              ? _openBmiScreen
+                              : null,
+                          targetWeightKg: _parseDecimal(_targetWeightCtrl.text) ?? overview?.profile?.targetWeightKg,
+                          loadingPeriod: _loadingPeriod,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+
+                      // 3. THÔNG TIN CƠ THỂ
+                      KeyedSubtree(
+                        key: _bodySectionKey,
+                        child: _CollapsibleSectionCard(
+                          title: 'Thông tin cơ thể',
+                          icon: 'user',
+                          summary: '${_ageCtrl.text.isEmpty ? '?' : _ageCtrl.text} tuổi • '
+                              '${_heightCtrl.text.isEmpty ? '?' : _heightCtrl.text} cm • '
+                              '${_weightCtrl.text.isEmpty ? '?' : _weightCtrl.text} kg',
+                          expanded: _bodyExpanded,
+                          onToggle: () => setState(() => _bodyExpanded = !_bodyExpanded),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: SmartCookTextField(
+                                      controller: _ageCtrl,
+                                      label: 'Tuổi',
+                                      hint: 'VD: 22',
+                                      keyboardType: TextInputType.number,
+                                      onChanged: (_) => setState(() {
+                                        if (_isChildOrSpecial && _weightGoal == 'giam_can') {
                                           _weightGoal = 'lanh_manh';
                                         }
                                       }),
                                     ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            if (_isChildOrSpecial) ...[
-                              const SizedBox(height: 6),
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: c.warning.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(SmartCookRadius.sm),
-                                  border: Border.all(color: c.warning.withValues(alpha: 0.4)),
-                                ),
-                                child: Text(
-                                  (_parsedAge != null && _parsedAge! < 18)
-                                      ? 'Lưu ý an toàn: Không áp dụng phân loại BMI người trưởng thành và không đặt mục tiêu giảm cân tự động cho trẻ dưới 18 tuổi.'
-                                      : 'Lưu ý an toàn: Với phụ nữ mang thai hoặc người có bệnh lý đặc biệt, không áp dụng mục tiêu giảm cân tự động — vui lòng tham khảo bác sĩ.',
-                                  style: t.caption.copyWith(color: c.textPrimary),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-
-                      const SizedBox(height: 18),
-                      const SectionTitle('2. Mức độ vận động'),
-                      const SizedBox(height: 10),
-                      SmartCookCard(
-                        padding: const EdgeInsets.all(12),
-                        borderRadius: SmartCookRadius.lg,
-                        child: Column(
-                          children: kActivityLevels.map((item) {
-                            final selected = _activityLevel == item.key;
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(SmartCookRadius.md),
-                                onTap: () => setState(() => _activityLevel = item.key),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                  decoration: BoxDecoration(
-                                    color: selected ? c.primarySoft : c.surfaceSecondary,
-                                    borderRadius: BorderRadius.circular(SmartCookRadius.md),
-                                    border: Border.all(
-                                      color: selected ? c.primary : c.divider,
-                                      width: selected ? 1.4 : 1,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: SmartCookTextField(
+                                      controller: _heightCtrl,
+                                      label: 'Chiều cao (cm)',
+                                      hint: 'VD: 165',
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      onChanged: (_) => setState(() {}),
                                     ),
                                   ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: SmartCookTextField(
+                                      controller: _weightCtrl,
+                                      label: 'Cân nặng (kg)',
+                                      hint: 'VD: 56.5',
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      onChanged: (_) => setState(() {}),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: SmartCookTextField(
+                                      controller: _targetWeightCtrl,
+                                      label: 'Mục tiêu (kg, tùy chọn)',
+                                      hint: 'VD: 54',
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      onChanged: (_) => setState(() {}),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              Text('Giới tính', style: t.label),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: kHealthGenders.map((g) {
+                                  final selected = _gender == g.key;
+                                  return ChoiceChip(
+                                    label: Text(g.label),
+                                    selected: selected,
+                                    onSelected: (_) => setState(() => _gender = g.key),
+                                  );
+                                }).toList(),
+                              ),
+                              const SizedBox(height: 12),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(SmartCookRadius.sm),
+                                onTap: () => setState(() {
+                                  _pregnantOrMedical = !_pregnantOrMedical;
+                                  if (_pregnantOrMedical && _weightGoal == 'giam_can') {
+                                    _weightGoal = 'lanh_manh';
+                                  }
+                                }),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 4),
                                   child: Row(
                                     children: [
                                       Expanded(
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text(
-                                              item.label,
-                                              style: t.label.copyWith(
-                                                color: selected ? (c.isDark ? c.primary : c.primaryDeep) : c.textPrimary,
-                                              ),
-                                            ),
+                                            Text('Đang mang thai hoặc có bệnh lý đặc biệt', style: t.label),
                                             const SizedBox(height: 2),
                                             Text(
-                                              item.subtitle,
+                                              'Tự động chặn mục tiêu giảm cân & chế độ ăn kiêng điều trị.',
                                               style: t.caption.copyWith(color: c.textSecondary),
                                             ),
                                           ],
                                         ),
                                       ),
-                                      if (selected)
-                                        SmartCookSvgIcon('check', size: 18, color: c.primary),
+                                      const SizedBox(width: 8),
+                                      Switch.adaptive(
+                                        value: _pregnantOrMedical,
+                                        activeTrackColor: c.primary,
+                                        onChanged: (v) => setState(() {
+                                          _pregnantOrMedical = v;
+                                          if (v && _weightGoal == 'giam_can') {
+                                            _weightGoal = 'lanh_manh';
+                                          }
+                                        }),
+                                      ),
                                     ],
                                   ),
                                 ),
                               ),
-                            );
-                          }).toList(),
+                              if (_isChildOrSpecial) ...[
+                                const SizedBox(height: 6),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: c.warning.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(SmartCookRadius.sm),
+                                    border: Border.all(color: c.warning.withValues(alpha: 0.4)),
+                                  ),
+                                  child: Text(
+                                    (_parsedAge != null && _parsedAge! < 18)
+                                        ? 'Lưu ý an toàn: Không áp dụng ngưỡng BMI người trưởng thành hay giảm cân tự động cho người dưới 18 tuổi.'
+                                        : 'Lưu ý an toàn: Không áp dụng mục tiêu giảm cân tự động khi đang mang thai hoặc có bệnh lý đặc biệt.',
+                                    style: t.caption.copyWith(color: c.textPrimary),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ),
+                      const SizedBox(height: 16),
 
-                      const SizedBox(height: 18),
-                      const SectionTitle('3. Mục tiêu & Chế độ ăn uống'),
-                      const SizedBox(height: 10),
-                      SmartCookCard(
-                        padding: const EdgeInsets.all(16),
-                        borderRadius: SmartCookRadius.lg,
+                      // 4. TIẾN TRÌNH MỤC TIÊU CÂN NẶNG
+                      GoalWeightProgressCard(
+                        progress: _computeLocalGoalProgress(),
+                        onEditGoal: () {
+                          setState(() => _bodyExpanded = true);
+                          _scrollToSection(_bodySectionKey);
+                        },
+                      ),
+                      const SizedBox(height: 16),
+
+                      // 5. MỨC ĐỘ VẬN ĐỘNG & NHẬT KÝ HOẠT ĐỘNG
+                      _CollapsibleSectionCard(
+                        title: 'Vận động & Nhật ký tập luyện',
+                        icon: 'clock',
+                        summary:
+                            '${kActivityLevels.firstWhere((e) => e.key == _activityLevel, orElse: () => kActivityLevels[0]).label} • ${_activitySummary.totalSessions} buổi',
+                        expanded: _activityExpanded,
+                        onToggle: () => setState(() => _activityExpanded = !_activityExpanded),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Mức độ vận động nền', style: t.label),
+                            const SizedBox(height: 8),
+                            for (final item in kActivityLevels)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(SmartCookRadius.md),
+                                  onTap: () => setState(() => _activityLevel = item.key),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                    decoration: BoxDecoration(
+                                      color: _activityLevel == item.key
+                                          ? c.primarySoft.withValues(alpha: context.scGlass.enabled ? 0.68 : 1.0)
+                                          : c.surfaceSecondary.withValues(alpha: context.scGlass.enabled ? 0.50 : 1.0),
+                                      borderRadius: BorderRadius.circular(SmartCookRadius.md),
+                                      border: Border.all(
+                                        color: _activityLevel == item.key ? c.primary : c.divider,
+                                        width: _activityLevel == item.key ? 1.4 : 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                item.label,
+                                                style: t.label.copyWith(
+                                                  color: _activityLevel == item.key
+                                                      ? (c.isDark ? c.primary : c.primaryDeep)
+                                                      : c.textPrimary,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(item.subtitle, style: t.caption.copyWith(color: c.textSecondary)),
+                                            ],
+                                          ),
+                                        ),
+                                        if (_activityLevel == item.key)
+                                          SmartCookSvgIcon('check', size: 18, color: c.primary),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text('Nhật ký hoạt động (${_activitySummary.totalMinutes} phút)', style: t.label),
+                                ),
+                                SmartCookButton(
+                                  label: '+ Ghi hoạt động',
+                                  secondary: true,
+                                  expand: false,
+                                  height: 36,
+                                  onPressed: _addActivity,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              _activitySummary.estimateDisclaimer,
+                              style: t.caption.copyWith(fontSize: 10.5, color: c.textSecondary),
+                            ),
+                            const SizedBox(height: 8),
+                            if (_activities.isEmpty)
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: c.surfaceSecondary.withValues(alpha: context.scGlass.enabled ? 0.50 : 1.0),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  'Chưa có buổi tập nào được ghi nhận. Nhấn "+ Ghi hoạt động" để lưu thủ công.',
+                                  style: t.caption.copyWith(color: c.textSecondary),
+                                ),
+                              )
+                            else ...[
+                              for (final act in (_showAllActivities ? _activities : _activities.take(2)))
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                                    decoration: BoxDecoration(
+                                      color: c.surfaceSecondary.withValues(alpha: context.scGlass.enabled ? 0.52 : 1.0),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                '${act.activityLabel} • ${act.durationMinutes} phút (${act.intensityLabel})',
+                                                style: t.label.copyWith(fontSize: 13),
+                                              ),
+                                              Text(
+                                                '${DateFormat('dd/MM/yyyy').format(act.activityDate)} • ~${act.estimatedCaloriesKcal.round()} kcal ước tính'
+                                                '${act.note != null && act.note!.isNotEmpty ? ' • ${act.note}' : ''}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: t.caption.copyWith(color: c.textSecondary),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => _deleteActivity(act),
+                                          icon: SmartCookSvgIcon('trash', size: 15, color: c.textSecondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              if (_activities.length > 2)
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton.icon(
+                                    onPressed: () =>
+                                        setState(() => _showAllActivities = !_showAllActivities),
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    icon: Icon(
+                                      _showAllActivities
+                                          ? Icons.keyboard_arrow_up_rounded
+                                          : Icons.keyboard_arrow_down_rounded,
+                                      size: 16,
+                                      color: c.primary,
+                                    ),
+                                    label: Text(
+                                      _showAllActivities
+                                          ? 'Thu gọn nhật ký'
+                                          : 'Xem thêm ${_activities.length - 2} buổi tập',
+                                      style: t.caption.copyWith(
+                                        color: c.primary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+
+                      // 6. MỤC TIÊU DINH DƯỠNG & CHẾ ĐỘ ĂN
+                      _CollapsibleSectionCard(
+                        title: 'Mục tiêu dinh dưỡng & Chế độ ăn',
+                        icon: 'fire',
+                        summary: _report != null && _report!.configured
+                            ? '${_report!.recommendedDailyCalories} kcal/ngày • ${_dietModes.length} chế độ'
+                            : '${_dietModes.length} chế độ đã chọn',
+                        expanded: _dietExpanded,
+                        onToggle: () => setState(() => _dietExpanded = !_dietExpanded),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -625,33 +1070,13 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                 final blocked = _isChildOrSpecial && g.key == 'giam_can';
                                 final selected = _weightGoal == g.key;
                                 return ChoiceChip(
-                                  label: Text(
-                                    g.label,
-                                    style: t.caption.copyWith(
-                                      color: blocked
-                                          ? c.textSecondary.withValues(alpha: 0.5)
-                                          : (selected ? c.buttonPrimaryFg : c.textPrimary),
-                                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                                    ),
-                                  ),
+                                  label: Text(g.label),
                                   selected: selected,
-                                  selectedColor: c.primary,
-                                  checkmarkColor: c.buttonPrimaryFg,
-                                  backgroundColor: c.isDark ? c.surfaceSecondary : c.surface,
-                                  side: BorderSide(
-                                    color: blocked
-                                        ? c.divider.withValues(alpha: 0.45)
-                                        : (selected
-                                            ? c.primary
-                                            : (c.isDark ? c.primary.withValues(alpha: 0.42) : c.divider)),
-                                  ),
-                                  onSelected: blocked
-                                      ? null
-                                      : (_) => setState(() => _weightGoal = g.key),
+                                  onSelected: blocked ? null : (_) => setState(() => _weightGoal = g.key),
                                 );
                               }).toList(),
                             ),
-                            const SizedBox(height: 16),
+                            const SizedBox(height: 14),
                             Text('Chế độ ăn uống (chọn một hoặc nhiều)', style: t.label),
                             const SizedBox(height: 8),
                             Wrap(
@@ -660,22 +1085,8 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                               children: kHealthDietModes.map((d) {
                                 final selected = _dietModes.contains(d.key);
                                 return FilterChip(
-                                  label: Text(
-                                    d.label,
-                                    style: t.caption.copyWith(
-                                      color: selected ? c.buttonPrimaryFg : c.textPrimary,
-                                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                                    ),
-                                  ),
+                                  label: Text(d.label),
                                   selected: selected,
-                                  selectedColor: c.primary,
-                                  checkmarkColor: c.buttonPrimaryFg,
-                                  backgroundColor: c.isDark ? c.surfaceSecondary : c.surface,
-                                  side: BorderSide(
-                                    color: selected
-                                        ? c.primary
-                                        : (c.isDark ? c.primary.withValues(alpha: 0.42) : c.divider),
-                                  ),
                                   onSelected: (on) {
                                     setState(() {
                                       if (on) {
@@ -689,43 +1100,159 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                 );
                               }).toList(),
                             ),
+                            const SizedBox(height: 10),
+                            if (_report != null && _report!.configured)
+                              Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: c.primarySoft.withValues(alpha: context.scGlass.enabled ? 0.45 : 1.0),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  'Tham khảo/ngày: ${_report!.recommendedDailyCalories} kcal '
+                                  '(Đạm ${_report!.recommendedProteinG.round()}g • Carb ${_report!.recommendedCarbG.round()}g • Béo ${_report!.recommendedFatG.round()}g)',
+                                  style: t.caption.copyWith(
+                                    color: c.isDark ? c.primary : c.primaryDeep,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => setState(() => _showDietDetails = !_showDietDetails),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        _showDietDetails
+                                            ? 'Thu gọn mô tả chế độ ăn'
+                                            : 'Xem chi tiết chế độ ăn & gợi ý',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: t.caption.copyWith(
+                                          color: c.primary,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Icon(
+                                      _showDietDetails
+                                          ? Icons.keyboard_arrow_up_rounded
+                                          : Icons.keyboard_arrow_down_rounded,
+                                      size: 16,
+                                      color: c.primary,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (_showDietDetails)
+                              Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(top: 6),
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: c.surfaceSecondary.withValues(alpha: context.scGlass.enabled ? 0.54 : 1.0),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    for (final d in _dietModes)
+                                      Padding(
+                                        padding: const EdgeInsets.only(bottom: 4),
+                                        child: Text(
+                                          '• ${healthDietDescription(d)}',
+                                          style: t.caption.copyWith(color: c.textSecondary),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            if (conflictMsg != null) ...[
+                              const SizedBox(height: 8),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: c.warning.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: c.warning.withValues(alpha: 0.45)),
+                                ),
+                                child: Text(
+                                  '⚠️ $conflictMsg',
+                                  style: t.caption.copyWith(color: c.textPrimary, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
+                      const SizedBox(height: 16),
 
-                      const SizedBox(height: 18),
-                      const SectionTitle('4. Dị ứng & Nguyên liệu không thích'),
-                      const SizedBox(height: 10),
-                      SmartCookCard(
-                        padding: const EdgeInsets.all(16),
-                        borderRadius: SmartCookRadius.lg,
+                      // 7. DỊ ỨNG & NGUYÊN LIỆU KHÔNG THÍCH
+                      _CollapsibleSectionCard(
+                        title: 'Dị ứng & Nguyên liệu không thích',
+                        icon: 'shield',
+                        summary: _allergies.isEmpty && _dislikes.isEmpty
+                            ? 'Chưa khai báo dị ứng'
+                            : 'Loại trừ ${_allergies.length} dị ứng • Ẩn ${_dislikes.length} không thích',
+                        expanded: _allergyExpanded,
+                        onToggle: () => setState(() => _allergyExpanded = !_allergyExpanded),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Nguyên liệu dị ứng (tự đồng bộ bộ lọc món ăn)', style: t.label),
-                            const SizedBox(height: 8),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: c.error.withValues(alpha: 0.09),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: c.error.withValues(alpha: 0.25)),
+                              ),
+                              child: Text(
+                                'Dị ứng được loại trừ tuyệt đối trên Tìm kiếm, Gợi ý món, Trợ lý AI và Thực đơn. Hãy lưu ý nguy cơ nhiễm chéo gia vị thực tế trong bếp.',
+                                style: t.caption.copyWith(color: c.textPrimary),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(child: Text('Nguyên liệu dị ứng', style: t.label)),
+                                TextButton(
+                                  onPressed: () => Navigator.push(
+                                    context,
+                                    smartCookPageRoute(
+                                      context,
+                                      FamilyPersonalizationScreen(state: widget.state),
+                                    ),
+                                  ).then((_) => _loadData()),
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                                  ),
+                                  child: Text(
+                                    'Hồ sơ gia đình',
+                                    style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
                             Wrap(
                               spacing: 6,
                               runSpacing: 6,
                               children: kQuickAllergySuggestions.map((item) {
                                 final selected = _allergies.any((e) => e.toLowerCase() == item.toLowerCase());
                                 return FilterChip(
-                                  label: Text(
-                                    item,
-                                    style: t.caption.copyWith(
-                                      color: selected ? c.buttonPrimaryFg : c.textPrimary,
-                                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                                    ),
-                                  ),
+                                  label: Text(item),
                                   selected: selected,
-                                  selectedColor: c.primary,
-                                  checkmarkColor: c.buttonPrimaryFg,
-                                  backgroundColor: c.isDark ? c.surfaceSecondary : c.surface,
-                                  side: BorderSide(
-                                    color: selected
-                                        ? c.primary
-                                        : (c.isDark ? c.primary.withValues(alpha: 0.42) : c.divider),
-                                  ),
                                   onSelected: (_) => _toggleTag(_allergies, item),
                                 );
                               }).toList(),
@@ -737,16 +1264,10 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                 runSpacing: 6,
                                 children: _allergies
                                     .map((a) => InputChip(
-                                          label: Text(
-                                            a,
-                                            style: t.caption.copyWith(
-                                              color: c.isDark ? c.primary : c.primaryDeep,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                          backgroundColor: c.primarySoft,
-                                          deleteIconColor: c.isDark ? c.primary : c.primaryDeep,
-                                          side: BorderSide(color: c.primary.withValues(alpha: 0.45)),
+                                          label: Text(a, style: t.caption.copyWith(color: c.error, fontWeight: FontWeight.w700)),
+                                          backgroundColor: c.error.withValues(alpha: 0.12),
+                                          deleteIconColor: c.error,
+                                          side: BorderSide(color: c.error.withValues(alpha: 0.40)),
                                           onDeleted: () => _toggleTag(_allergies, a),
                                         ))
                                     .toList(),
@@ -773,7 +1294,7 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                               ],
                             ),
                             const SizedBox(height: 16),
-                            Text('Nguyên liệu không thích', style: t.label),
+                            Text('Nguyên liệu không thích (ưu tiên ẩn khỏi gợi ý)', style: t.label),
                             const SizedBox(height: 8),
                             Wrap(
                               spacing: 6,
@@ -781,22 +1302,8 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                               children: kQuickDislikeSuggestions.map((item) {
                                 final selected = _dislikes.any((e) => e.toLowerCase() == item.toLowerCase());
                                 return FilterChip(
-                                  label: Text(
-                                    item,
-                                    style: t.caption.copyWith(
-                                      color: selected ? c.buttonPrimaryFg : c.textPrimary,
-                                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                                    ),
-                                  ),
+                                  label: Text(item),
                                   selected: selected,
-                                  selectedColor: c.primary,
-                                  checkmarkColor: c.buttonPrimaryFg,
-                                  backgroundColor: c.isDark ? c.surfaceSecondary : c.surface,
-                                  side: BorderSide(
-                                    color: selected
-                                        ? c.primary
-                                        : (c.isDark ? c.primary.withValues(alpha: 0.42) : c.divider),
-                                  ),
                                   onSelected: (_) => _toggleTag(_dislikes, item),
                                 );
                               }).toList(),
@@ -808,13 +1315,7 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                 runSpacing: 6,
                                 children: _dislikes
                                     .map((d) => InputChip(
-                                          label: Text(
-                                            d,
-                                            style: t.caption.copyWith(
-                                              color: c.isDark ? c.primary : c.primaryDeep,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
+                                          label: Text(d, style: t.caption.copyWith(color: c.isDark ? c.primary : c.primaryDeep, fontWeight: FontWeight.w600)),
                                           backgroundColor: c.primarySoft,
                                           deleteIconColor: c.isDark ? c.primary : c.primaryDeep,
                                           side: BorderSide(color: c.primary.withValues(alpha: 0.45)),
@@ -854,11 +1355,27 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                           ],
                         ),
                       ),
+                      const SizedBox(height: 16),
+
+                      // 8. GỢI Ý DÀNH RIÊNG CHO BẠN TỪ SMARTCOOK (Mặc định thu gọn 2 món + Xem thêm/Thu gọn)
+                      if (_report != null) ...[
+                        PersonalizedSmartCookMenuCard(
+                          dailyMenu: _report!.dailyMenu,
+                          safetyRestrictionActive: _report!.safetyRestrictionActive,
+                          safetyNotice: _report!.safetyNotice,
+                          resolveRecipe: _findRecipeBySuggestion,
+                          resolveMediaUrl: widget.state.api.resolveMediaUrl,
+                          onOpenRecipe: _openSuggestedRecipe,
+                          onAddToWeeklyPlan: _addSuggestedMealToPlan,
+                          onOpenDetailedReport: _openDetailedReport,
+                        ),
+                        const SizedBox(height: 18),
+                      ],
 
                       if (_formError != null) ...[
-                        const SizedBox(height: 14),
                         Container(
                           width: double.infinity,
+                          margin: const EdgeInsets.only(bottom: 14),
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
                             color: c.error.withValues(alpha: 0.12),
@@ -872,7 +1389,6 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                         ),
                       ],
 
-                      const SizedBox(height: 18),
                       SmartCookButton(
                         label: 'Lưu hồ sơ & Xem kết quả BMI',
                         icon: 'heart-pulse',
@@ -892,105 +1408,70 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
   }
 }
 
-class _BmiOverviewBannerCard extends StatelessWidget {
-  const _BmiOverviewBannerCard({
-    required this.overview,
-    required this.onOpenBmiDetail,
-    required this.onLogWeight,
+class _CollapsibleSectionCard extends StatelessWidget {
+  const _CollapsibleSectionCard({
+    required this.title,
+    required this.icon,
+    required this.summary,
+    required this.expanded,
+    required this.onToggle,
+    required this.child,
   });
 
-  final HealthOverviewData overview;
-  final VoidCallback onOpenBmiDetail;
-  final VoidCallback onLogWeight;
+  final String title;
+  final String icon;
+  final String summary;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
-    final bmi = overview.bmi!;
-    final p = overview.profile!;
-    final statusColor = bmiStatusColor(c, bmi.categoryCode);
 
     return SmartCookCard(
-      padding: const EdgeInsets.all(16),
-      borderRadius: SmartCookRadius.lg,
+      padding: const EdgeInsets.all(15),
+      borderRadius: SmartCookRadius.xl,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Chỉ số BMI hiện tại', style: t.caption.copyWith(color: c.textSecondary)),
-                    const SizedBox(height: 4),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  SmartCookSvgIcon(icon, size: 19, color: c.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          bmi.bmi.toStringAsFixed(1),
-                          style: t.h1.copyWith(fontSize: 32, color: statusColor),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '${p.weightKg.toStringAsFixed(1)} kg • ${p.heightCm.toStringAsFixed(0)} cm',
+                        Text(title, style: t.h3.copyWith(fontSize: 15.5)),
+                        if (!expanded && summary.isNotEmpty)
+                          Text(
+                            summary,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: t.bodySmall.copyWith(color: c.textSecondary),
+                            style: t.caption.copyWith(color: c.textSecondary),
                           ),
-                        ),
                       ],
                     ),
-                  ],
-                ),
+                  ),
+                  RotatedBox(
+                    quarterTurns: expanded ? 2 : 0,
+                    child: SmartCookSvgIcon('chevron-down', size: 18, color: c.textSecondary),
+                  ),
+                ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: statusColor.withValues(alpha: 0.45)),
-                ),
-                child: Text(
-                  bmi.adultClassificationApplicable ? bmi.categoryLabel : 'Dưới 18 tuổi',
-                  style: t.caption.copyWith(color: statusColor, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (bmi.adultClassificationApplicable)
-            BmiGaugeBar(bmi: bmi.bmi)
-          else
-            Text(
-              bmi.categoryLabel,
-              style: t.bodySmall.copyWith(color: c.warning, fontWeight: FontWeight.w600),
             ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: SmartCookButton(
-                  label: 'Kết quả BMI & Biểu đồ',
-                  icon: 'chart',
-                  height: 42,
-                  onPressed: onOpenBmiDetail,
-                ),
-              ),
-              const SizedBox(width: 10),
-              SmartCookButton(
-                label: 'Cân nặng',
-                icon: 'scale',
-                secondary: true,
-                expand: false,
-                height: 42,
-                onPressed: onLogWeight,
-              ),
-            ],
           ),
+          if (expanded) ...[
+            const SizedBox(height: 12),
+            child,
+          ],
         ],
       ),
     );
@@ -1047,21 +1528,20 @@ class _BmiResultScreenState extends State<BmiResultScreen> {
   }
 
   Future<void> _deleteEntry(WeightHistoryEntry entry) async {
-    final ok = await showDialog<bool>(
+    final ok = await SmartCookDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Xóa mốc cân nặng?'),
-        content: Text(
-          'Xóa bản ghi ${entry.weightKg.toStringAsFixed(1)} kg ngày ${DateFormat('dd/MM/yyyy').format(entry.recordedDate)}?',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Xóa', style: TextStyle(color: ctx.scColors.error)),
-          ),
-        ],
+      icon: 'trash',
+      title: 'Xóa mốc cân nặng?',
+      content: Text(
+        'Xóa bản ghi ${entry.weightKg.toStringAsFixed(1)} kg ngày ${DateFormat('dd/MM/yyyy').format(entry.recordedDate)}?',
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Xóa', style: TextStyle(color: context.scColors.error)),
+        ),
+      ],
     );
     if (ok != true || !mounted) return;
     setState(() => _busy = true);
@@ -1440,6 +1920,7 @@ Color bmiStatusColor(SmartCookColors c, String code) {
     case 'obese':
       return c.error;
     case 'child_not_applicable':
+    case 'special_condition':
       return c.warning;
     default:
       return c.primary;
@@ -1815,11 +2296,13 @@ Future<HealthOverviewData?> showAddWeightSheet({
   required NutritionApi nutritionApi,
   double? initialWeightKg,
 }) {
+  final c = context.scColors;
   return showModalBottomSheet<HealthOverviewData>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
+    barrierColor: Colors.black.withValues(alpha: c.isDark ? 0.64 : 0.46),
     builder: (_) => _AddWeightSheet(
       nutritionApi: nutritionApi,
       initialWeightKg: initialWeightKg,
@@ -1911,30 +2394,14 @@ class _AddWeightSheetState extends State<_AddWeightSheet> {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: c.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 16, 20, bottomInset + 20),
+    return SmartCookGlassSheetContainer(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: c.divider,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
             Text('Cập nhật cân nặng', style: t.h2),
             const SizedBox(height: 4),
             Text(

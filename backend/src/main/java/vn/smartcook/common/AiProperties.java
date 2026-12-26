@@ -10,6 +10,8 @@ public class AiProperties {
     private String providerUrl = "https://generativelanguage.googleapis.com/v1beta/interactions";
     private String apiKey = "";
     private String model = "gemini-3.5-flash-lite";
+    private String imageModel = "gemini-2.5-flash-image";
+    private boolean imageGenerationEnabled = true;
 
     public boolean isEnabled() {
         return enabled;
@@ -41,6 +43,22 @@ public class AiProperties {
 
     public void setModel(String model) {
         this.model = model;
+    }
+
+    public String getImageModel() {
+        return imageModel;
+    }
+
+    public void setImageModel(String imageModel) {
+        this.imageModel = imageModel;
+    }
+
+    public boolean isImageGenerationEnabled() {
+        return imageGenerationEnabled;
+    }
+
+    public void setImageGenerationEnabled(boolean imageGenerationEnabled) {
+        this.imageGenerationEnabled = imageGenerationEnabled;
     }
 
     public boolean isReady() {

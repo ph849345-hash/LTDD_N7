@@ -36,6 +36,7 @@ public class TheoDoiNguoiDung {
 
     @Embeddable
     public static class TheoDoiId implements Serializable {
+        private static final long serialVersionUID = 1L;
         @Column(name = "nguoi_theo_doi_id", nullable = false)
         private UUID followerId;
 

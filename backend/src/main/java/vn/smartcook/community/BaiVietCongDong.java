@@ -50,6 +50,12 @@ public class BaiVietCongDong {
     @Column(name = "video_url", length = 500)
     private String videoUrl;
 
+    @Column(name = "la_noi_dung_mau", nullable = false)
+    private boolean isDemo = false;
+
+    @Column(name = "cong_thuc_lien_ket_id")
+    private UUID linkedRecipeId;
+
     @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @OrderBy("createdAt ASC")
     private List<BinhLuanBaiViet> comments = new ArrayList<>();
@@ -77,11 +83,16 @@ public class BaiVietCongDong {
     public String getPrivacy() { return privacy; }
     public void setPrivacy(String privacy) { this.privacy = privacy; }
     public LocalDateTime getCreatedAt() { return createdAt; }
+    public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public String getPostType() { return postType == null || postType.isBlank() ? "post" : postType; }
     public void setPostType(String postType) { this.postType = postType; }
     public int getShares() { return shares; }
     public void setShares(int shares) { this.shares = shares; }
     public String getVideoUrl() { return videoUrl; }
     public void setVideoUrl(String videoUrl) { this.videoUrl = videoUrl; }
+    public boolean isDemo() { return isDemo; }
+    public void setDemo(boolean demo) { isDemo = demo; }
+    public UUID getLinkedRecipeId() { return linkedRecipeId; }
+    public void setLinkedRecipeId(UUID linkedRecipeId) { this.linkedRecipeId = linkedRecipeId; }
     public List<BinhLuanBaiViet> getComments() { return comments; }
 }

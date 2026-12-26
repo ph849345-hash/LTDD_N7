@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smartcook/core/app_theme.dart';
+import 'package:smartcook/core/theme_unlock_engine.dart';
 import 'package:smartcook/core/zodiac_data.dart';
 import 'package:smartcook/models/app_models.dart';
 import 'package:smartcook/screens/main_shell.dart';
 import 'package:smartcook/screens/planner_screen.dart';
+import 'package:smartcook/screens/theme_settings_screen.dart';
+import 'package:smartcook/screens/theme_sheets.dart';
 import 'package:smartcook/state/app_state.dart';
 import 'package:smartcook/widgets/smartcook_bottom_nav.dart';
 
@@ -146,17 +149,35 @@ void main() {
       );
     });
 
-    test('Each recipe and ingredient resolves to unique asset path', () {
-      final recipeImages = state.recipes.map((r) => r.imageUrl).toSet();
-      expect(recipeImages.length, equals(state.recipes.length));
+    test('Each verified recipe image is unique and unverified recipes use safe placeholders', () {
+      final verifiedUrls = state.recipes
+          .map((r) => r.imageUrl)
+          .where((u) => !SmartCookAssetResolver.isPlaceholderPostImage(u))
+          .toList();
+      expect(verifiedUrls.toSet().length, equals(verifiedUrls.length));
+      for (final r in state.recipes) {
+        expect(r.imageUrl.endsWith('food_hero.png'), isFalse);
+      }
       final fridgeImages = state.fridgeItems.map((f) => f.resolvedImageUrl).toSet();
       expect(fridgeImages.length, equals(state.fridgeItems.length));
     });
 
-    test('Motion preference persists and MotionConfig zeroes durations when disabled', () async {
+    test('Motion, Liquid Glass & Performance preferences persist independently across reloads', () async {
       expect(state.motionEnabled, isTrue);
+      expect(state.liquidGlassEnabled, isTrue);
+      expect(state.performanceMode, equals(SmartCookPerformanceMode.normal));
       await state.setMotionEnabled(false);
+      await state.setLiquidGlassEnabled(false);
+      await state.setPerformanceMode(SmartCookPerformanceMode.powerSaver);
       expect(state.motionEnabled, isFalse);
+      expect(state.liquidGlassEnabled, isFalse);
+      expect(state.performanceMode, equals(SmartCookPerformanceMode.powerSaver));
+
+      const powerSaverGlass = SmartCookGlassData(
+        enabled: true,
+        performanceMode: SmartCookPerformanceMode.powerSaver,
+      );
+      expect(powerSaverGlass.useBackdropBlur, isFalse);
 
       await state.toggleFavoriteSeason(SmartCookSeason.summer);
       expect(state.favoriteSeasons.contains(SmartCookSeason.summer.key), isTrue);
@@ -164,6 +185,8 @@ void main() {
       final reloaded = AppState();
       await reloaded.loadPreferences();
       expect(reloaded.motionEnabled, isFalse);
+      expect(reloaded.liquidGlassEnabled, isFalse);
+      expect(reloaded.performanceMode, equals(SmartCookPerformanceMode.powerSaver));
       expect(reloaded.favoriteSeasons.contains(SmartCookSeason.summer.key), isTrue);
       reloaded.dispose();
 
@@ -183,7 +206,31 @@ void main() {
       expect(sysDisabled.ms(280), equals(Duration.zero));
     });
 
-    test('All 6 themes build valid Light & Dark palettes with distinct identities', () {
+    test('All 36 themes build valid Light & Dark palettes, Glass tokens, and 5 VIP collections', () {
+      expect(SmartCookSeason.values.length, equals(36));
+      final vipThemes = SmartCookSeason.values.where((s) => s.isVipTier).toList();
+      expect(vipThemes.length, equals(27));
+      expect(
+        vipThemes.where((s) => s.collection == ThemeCollection.blackpink).length,
+        equals(4),
+      );
+      expect(
+        vipThemes.where((s) => s.collection == ThemeCollection.bts).length,
+        equals(4),
+      );
+      expect(
+        vipThemes.where((s) => s.collection == ThemeCollection.festivals).length,
+        greaterThanOrEqualTo(6),
+      );
+      expect(
+        vipThemes.where((s) => s.collection == ThemeCollection.seasons).length,
+        greaterThanOrEqualTo(6),
+      );
+      expect(
+        vipThemes.where((s) => s.collection == ThemeCollection.countries).length,
+        greaterThanOrEqualTo(6),
+      );
+
       final darkClassic = SmartCookColors.forSeason(SmartCookSeason.classic, Brightness.dark);
       expect(darkClassic.background, equals(const Color(0xFF0D1F17)));
       expect(darkClassic.surface, equals(const Color(0xFF1A2E22)));
@@ -203,13 +250,36 @@ void main() {
         // Never pure black in dark mode
         expect(dark.background, isNot(equals(const Color(0xFF000000))));
         expect(dark.background.computeLuminance(), greaterThan(0.005));
+        // Apple Liquid Glass tokens 4 cấp độ đồng bộ theo từng chủ đề Light (Trắng kính) & Dark (Charcoal kính)
+        expect(light.glassFill.a, greaterThan(0));
+        expect(dark.glassFill.a, greaterThan(0));
+        expect(light.glassBorder.a, greaterThan(0));
+        expect(light.glassSpecularHighlight.a, greaterThan(0));
+
+        final gSubtle = light.glassSpec(LiquidGlassLevel.subtle);
+        final gStandard = light.glassSpec(LiquidGlassLevel.standard);
+        final gFloating = light.glassSpec(LiquidGlassLevel.floating);
+        final gPremium = light.glassSpec(LiquidGlassLevel.premium);
+        expect(gSubtle.blurIntensity, lessThan(gStandard.blurIntensity));
+        expect(gStandard.blurIntensity, lessThan(gFloating.blurIntensity));
+        expect(gFloating.blurIntensity, lessThan(gPremium.blurIntensity));
+        expect(gSubtle.glassOpacity, lessThan(gFloating.glassOpacity));
+        expect(gFloating.shadowDepth, greaterThan(gStandard.shadowDepth));
+        // Kính nổi Light Mode phải giữ nền trắng/ngà sáng rõ, không bị chìm
+        expect(gFloating.baseTint.computeLuminance(), greaterThan(0.75));
+
+        final darkFloating = dark.glassSpec(LiquidGlassLevel.floating);
+        expect(darkFloating.isDark, isTrue);
+        expect(darkFloating.glassOpacity, inInclusiveRange(0.58, 0.78));
+        // Dark Mode sử dụng Charcoal / Black Glass sâu, không sáng chói
+        expect(darkFloating.baseTint.computeLuminance(), lessThan(0.08));
 
         lightPrimaries.add(light.primary.toARGB32());
         lightBackgrounds.add(light.background.toARGB32());
         darkBackgrounds.add(dark.background.toARGB32());
       }
 
-      // All 6 themes must have distinct primary and background colors
+      // All 36 themes must have distinct primary and background colors
       expect(lightPrimaries.length, equals(SmartCookSeason.values.length));
       expect(lightBackgrounds.length, equals(SmartCookSeason.values.length));
       expect(darkBackgrounds.length, equals(SmartCookSeason.values.length));
@@ -313,6 +383,17 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
+      final daysOfWeek = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'CN'];
+      final todayIdx = (DateTime.now().weekday - 1).clamp(0, 6);
+      expect(find.textContaining('Bữa ăn ${daysOfWeek[todayIdx]}'), findsOneWidget);
+
+      await tester.drag(find.byKey(const ValueKey('planner-day-chips')), const Offset(280, 0));
+      await tester.pump();
+      await tester.ensureVisible(find.text('Thứ 2'));
+      await tester.tap(find.text('Thứ 2'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
       final day0FirstDish = state.mealPlan!.days[0][0].recipe.name;
       await tester.scrollUntilVisible(
         find.textContaining('Bữa ăn Thứ 2'),
@@ -334,6 +415,7 @@ void main() {
         -220,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.text('Thứ 3'));
       await tester.pump();
       await tester.tap(find.text('Thứ 3'));
       await tester.pump();
@@ -360,12 +442,13 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('MainShell updates bottom nav pill indicator across all 5 tabs', (tester) async {
+    testWidgets('MainShell updates bottom nav pill indicator across all 5 tabs when smart nav is off', (tester) async {
       tester.view.physicalSize = const Size(393, 852);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       SharedPreferences.setMockInitialValues({});
+      await state.setSmartNavEnabled(false);
 
       await tester.pumpWidget(
         SmartCookMotionScope(
@@ -399,6 +482,260 @@ void main() {
       state.setTab(2);
       await tester.pump();
       expect(tester.widget<SmartCookBottomNavigation>(navFinder).currentIndex, equals(2));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('SmartCookBottomNavigation defaults to Thực đơn only, extends body seamlessly, and expands both sides on tap', (tester) async {
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      expect(state.smartNavEnabled, isTrue);
+
+      await tester.pumpWidget(
+        SmartCookMotionScope(
+          data: const SmartCookMotionData(userEnabled: false, systemDisableAnimations: true),
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: MainShell(state: state),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Kiểm tra đã bỏ lớp nền phía sau thanh điều hướng (extendBody == true)
+      final mainScaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
+      expect(mainScaffold.extendBody, isTrue);
+
+      final navFinder = find.byType(SmartCookBottomNavigation);
+      // Trạng thái mặc định thu gọn: dạng hình tròn 70x70 chỉ hiện 'Thực đơn', các mục hai bên ẩn
+      final collapsedOrb = find.byKey(const ValueKey('smart-nav-collapsed'));
+      expect(collapsedOrb, findsOneWidget);
+      final orbSize = tester.getSize(collapsedOrb);
+      expect(orbSize.width, equals(70.0));
+      expect(orbSize.height, equals(70.0));
+      expect(find.descendant(of: navFinder, matching: find.text('Thực đơn')), findsOneWidget);
+      expect(find.descendant(of: navFinder, matching: find.text('Khám phá')), findsNothing);
+      expect(find.descendant(of: navFinder, matching: find.text('Cá nhân')), findsNothing);
+
+      // Chạm nút Thực đơn -> mở rộng ra 2 bên đầy đủ 5 mục
+      await tester.tap(find.descendant(of: navFinder, matching: find.text('Thực đơn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 320));
+
+      for (final label in ['Khám phá', 'Tủ lạnh', 'Thực đơn', 'Cộng đồng', 'Cá nhân']) {
+        expect(find.descendant(of: navFinder, matching: find.text(label)), findsOneWidget);
+      }
+
+      // Chạm 'Cá nhân' -> chuyển sang tab 4 và tự thu gọn lại về trung tâm
+      await tester.tap(find.descendant(of: navFinder, matching: find.text('Cá nhân')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(state.selectedTab, equals(4));
+      expect(find.descendant(of: navFinder, matching: find.text('Khám phá')), findsNothing);
+      expect(find.descendant(of: navFinder, matching: find.text('Thực đơn')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('Challenge & VIP unlock engine scales difficulty after 2 unlocks and blocks locked apply', () async {
+      // Tất cả 30 chủ đề Challenge & VIP đều khởi đầu ở trạng thái khóa
+      for (final s in SmartCookSeason.values) {
+        if (s.requiresUnlock) {
+          expect(state.isThemeUnlocked(s), isFalse);
+        } else {
+          expect(state.isThemeUnlocked(s), isTrue);
+        }
+      }
+
+      // Cho phép xem trước Blackpink VIP nhưng từ chối áp dụng khi chưa mở khóa
+      state.setPreviewSeason(SmartCookSeason.blackpink);
+      expect(state.effectiveSeason, equals(SmartCookSeason.blackpink));
+      final blocked = await state.setSeasonalTheme(SmartCookSeason.blackpink);
+      expect(blocked, isFalse);
+      expect(state.seasonalTheme, equals(SmartCookSeason.classic));
+
+      // Hoàn thành mục tiêu dễ ban đầu (Lưu 1 món + Điểm danh -> mở Mùa Gặt Vàng)
+      await state.toggleSaved(state.recipes.first);
+      await state.checkInDaily();
+      expect(state.streakDays, equals(1));
+      expect(state.userExp, greaterThanOrEqualTo(55));
+      expect(state.themeStatus(SmartCookSeason.harvestSeason).canUnlockNow, isTrue);
+      expect(await state.unlockTheme(SmartCookSeason.harvestSeason), isTrue);
+      expect(await state.setSeasonalTheme(SmartCookSeason.harvestSeason), isTrue);
+      expect(state.seasonalTheme, equals(SmartCookSeason.harvestSeason));
+
+      // Độ khó chủ đề chưa mở tăng nhẹ sau khi mở >= 2 chủ đề đặc biệt
+      final franceBefore = state.themeStatus(SmartCookSeason.countryFrance);
+      final beforeFranceExpTarget = franceBefore.conditions
+          .firstWhere((c) => c.type == UnlockConditionType.exp)
+          .targetValue;
+
+      await state.markRecipeCompletedManually(state.recipes.first);
+      await state.submitRecipeReview(state.recipes.first, rating: 5, comment: 'Ngon xuất sắc');
+      await state.checkInDaily(); // Không cộng trùng ngày, giữ an toàn
+      await state.markRecipeCompletedManually(state.recipes[1]); // EXP = 40 + 50 + 35 + 50 > 50
+      expect(state.themeStatus(SmartCookSeason.countryItaly).canUnlockNow, isTrue);
+      expect(await state.unlockTheme(SmartCookSeason.countryItaly), isTrue);
+
+      final franceAfter = state.themeStatus(SmartCookSeason.countryFrance);
+      final afterFranceExpTarget = franceAfter.conditions
+          .firstWhere((c) => c.type == UnlockConditionType.exp)
+          .targetValue;
+      expect(franceAfter.difficultyScaledUp, isTrue);
+      expect(afterFranceExpTarget, greaterThan(beforeFranceExpTarget));
+
+      // Nộp bài kiểm tra kiến thức đạt 100/100
+      final quizMsg = await state.submitKitchenQuizScore(100);
+      expect(quizMsg, contains('100/100'));
+      expect(state.quizBestScore, equals(100));
+    });
+
+    testWidgets('ThemeSettingsScreen filters VIP via sheet, previews live mockup, blocks locked apply, and toggles motion/Liquid Glass independently', (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+
+      await tester.pumpWidget(
+        AnimatedBuilder(
+          animation: state,
+          builder: (_, __) => SmartCookGlassScope(
+            data: SmartCookGlassData(enabled: state.liquidGlassEnabled),
+            child: SmartCookMotionScope(
+              data: SmartCookMotionData(
+                userEnabled: state.motionEnabled,
+                systemDisableAnimations: false,
+              ),
+              child: MaterialApp(
+                theme: AppTheme.build(state.effectiveSeason, Brightness.light),
+                home: ThemeSettingsScreen(state: state),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Cuộn tới nút "Hiện thêm (30 chủ đề)" -> bấm để mở toàn bộ 36 chủ đề
+      await tester.scrollUntilVisible(
+        find.text('Hiện thêm (30 chủ đề)'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      expect(find.text('Hiện thêm (30 chủ đề)'), findsOneWidget);
+      await tester.tap(find.text('Hiện thêm (30 chủ đề)'));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.text('Thu gọn bớt chủ đề'), findsOneWidget);
+
+      // Cuộn lại lên thanh Bộ lọc Liquid Glass gọn đẹp -> mở Bottom Sheet Bộ lọc
+      await tester.scrollUntilVisible(
+        find.text('Bộ lọc'),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      await tester.tap(find.text('Bộ lọc'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(ThemeFilterSheet), findsOneWidget);
+      expect(find.text('Bộ lọc Thư viện Chủ đề'), findsOneWidget);
+
+      // Chọn phân loại VIP trong Bottom Sheet -> Áp dụng
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ThemeFilterSheet),
+          matching: find.widgetWithText(ChoiceChip, 'VIP'),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Áp dụng'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // Cuộn nhẹ xem danh sách VIP gồm BTS Purple Galaxy & BLACKPINK Velvet Rose
+      await tester.scrollUntilVisible(
+        find.text('BLACKPINK Velvet Rose'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      expect(find.text('BTS Purple Galaxy'), findsOneWidget);
+      expect(find.text('BLACKPINK Velvet Rose'), findsOneWidget);
+
+      // Nhấn xem trước chủ đề VIP đang khóa -> mở ThemePreviewAndUnlockSheet mô phỏng thực tế
+      await tester.tap(find.text('BLACKPINK Velvet Rose'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(ThemePreviewAndUnlockSheet), findsOneWidget);
+      expect(state.previewSeason, equals(SmartCookSeason.blackpink));
+      expect(state.seasonalTheme, equals(SmartCookSeason.classic));
+      expect(find.text('Chi tiêu thực đơn tuần'), findsOneWidget);
+      expect(find.text('485.000 đ'), findsOneWidget);
+      expect(find.text('Chưa thể áp dụng'), findsOneWidget);
+
+      // Bấm "Chưa thể áp dụng" khi chưa đủ điều kiện -> từ chối áp dụng và hiện hướng dẫn mở khóa
+      await tester.tap(find.text('Chưa thể áp dụng'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(state.seasonalTheme, equals(SmartCookSeason.classic));
+      expect(find.textContaining('Chưa thể áp dụng! Bạn cần hoàn thành'), findsOneWidget);
+
+      // Tắt Liquid Glass ngay trong Preview Sheet -> độc lập với hiệu ứng chuyển động
+      final previewSwitches = find.descendant(
+        of: find.byType(ThemePreviewAndUnlockSheet),
+        matching: find.byType(Switch),
+      );
+      await tester.tap(previewSwitches.last);
+      await tester.pump();
+      expect(state.liquidGlassEnabled, isFalse);
+      expect(state.motionEnabled, isTrue);
+
+      // Đóng Preview Sheet -> giữ nguyên chế độ xem thử nhưng không áp dụng vào app
+      await tester.tap(find.text('Tiếp tục xem thử'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Chưa thể áp dụng • Nhấn Mục tiêu để mở khóa'), findsOneWidget);
+
+      // Cuộn về đầu trang và tắt công tắc Hiệu ứng chuyển động -> độc lập hoàn toàn với Liquid Glass
+      await tester.scrollUntilVisible(
+        find.text('Hiệu ứng chuyển động'),
+        -350,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      final screenMotionSwitch = find.descendant(
+        of: find.byType(ThemeSettingsScreen),
+        matching: find.byType(Switch),
+      ).first;
+      await tester.ensureVisible(screenMotionSwitch);
+      await tester.tap(screenMotionSwitch);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state.motionEnabled, isFalse);
+      expect(state.liquidGlassEnabled, isFalse);
+
+      // Kiểm tra Đặt lại bộ lọc -> khôi phục đủ Tất cả chủ đề (36)
+      await tester.scrollUntilVisible(
+        find.text('Bộ lọc'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Bộ lọc'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Đặt lại').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Tất cả chủ đề (36)'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

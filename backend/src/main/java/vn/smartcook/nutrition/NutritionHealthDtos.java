@@ -105,4 +105,88 @@ public final class NutritionHealthDtos {
             SuggestedDefaultsDto suggestedDefaults,
             String message
     ) {}
+
+    public record ActivityLogRequest(
+            String activityType,
+            LocalDate activityDate,
+            Integer durationMinutes,
+            String intensity,
+            String note
+    ) {}
+
+    public record ActivityLogDto(
+            UUID id,
+            String activityType,
+            String activityLabel,
+            LocalDate activityDate,
+            int durationMinutes,
+            String intensity,
+            String intensityLabel,
+            double estimatedCaloriesKcal,
+            boolean isEstimate,
+            String note,
+            LocalDateTime createdAt
+    ) {}
+
+    public record ActivitySummaryDto(
+            int totalSessions,
+            int totalMinutes,
+            double totalEstimatedCaloriesKcal,
+            String estimateDisclaimer
+    ) {}
+
+    public record WeightGoalProgressDto(
+            String weightGoal,
+            String weightGoalLabel,
+            Double startWeightKg,
+            double currentWeightKg,
+            Double targetWeightKg,
+            Double remainingDeltaKg,
+            double progressPercent,
+            boolean targetReached,
+            String guidance
+    ) {}
+
+    public record PersonalizedMealItemDto(
+            UUID recipeId,
+            String mealType,
+            String mealLabel,
+            String dishName,
+            String category,
+            int minutes,
+            String imageUrl,
+            String verificationStatus,
+            Double estimatedCalories,
+            Double estimatedProtein,
+            Double estimatedCarb,
+            Double estimatedFat,
+            List<String> ingredientsPreview,
+            boolean hasVerifiedImage,
+            String reason
+    ) {}
+
+    public record HealthReportResponse(
+            boolean configured,
+            String period,
+            String periodLabel,
+            LocalDate fromDate,
+            LocalDate toDate,
+            BmiEvaluationDto bmi,
+            HealthProfileDto profile,
+            WeightSummaryDto filteredWeightSummary,
+            List<WeightHistoryEntryDto> filteredWeightHistory,
+            WeightGoalProgressDto goalProgress,
+            double bmrKcal,
+            double tdeeKcal,
+            int recommendedDailyCalories,
+            double recommendedProteinG,
+            double recommendedCarbG,
+            double recommendedFatG,
+            String calorieNote,
+            List<ActivityLogDto> activities,
+            ActivitySummaryDto activitySummary,
+            List<PersonalizedMealItemDto> dailyMenu,
+            boolean safetyRestrictionActive,
+            String safetyNotice
+    ) {}
 }

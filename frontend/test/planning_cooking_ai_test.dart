@@ -13,6 +13,7 @@ import 'package:smartcook/screens/shopping_screen.dart';
 import 'package:smartcook/screens/step_cooking_screen.dart';
 import 'package:smartcook/services/api_service.dart';
 import 'package:smartcook/state/app_state.dart';
+import 'package:smartcook/widgets/liquid_glass.dart';
 
 Widget _wrapPhone(Widget child) {
   return SmartCookMotionScope(
@@ -134,7 +135,7 @@ void main() {
       expect(capturedBody?['type'], equals('meal_plan'));
     });
 
-    testWidgets('PlannerScreen renders scope, budgetSaver, expandable ingredients & adds to shopping on 393x852', (tester) async {
+    testWidgets('PlannerScreen collapsed customization, AI preview swap, save, expandable ingredients & non-duplicating shopping sync on 393x852', (tester) async {
       _setPhoneViewport(tester);
       final state = AppState();
       addTearDown(state.dispose);
@@ -143,39 +144,108 @@ void main() {
       await tester.pumpWidget(_wrapPhone(Scaffold(body: PlannerScreen(state: state))));
       await tester.pump();
 
+      // Lịch 7 ngày & Trạng thái trống hiển thị ngay khi mở trang
+      expect(find.byKey(const ValueKey('planner-day-chips')), findsOneWidget);
       expect(find.text('Theo tuần'), findsOneWidget);
       expect(find.text('Theo ngày'), findsOneWidget);
+      expect(find.text('Ngày này chưa có thực đơn.'), findsOneWidget);
+
+      // Tùy chỉnh gợi ý mặc định thu gọn ("Hiện thêm")
+      expect(find.text('Thực đơn tiết kiệm'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('Hiện thêm'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Hiện thêm'));
+      await tester.pump();
       expect(find.text('Thực đơn tiết kiệm'), findsOneWidget);
 
+      // Chuyển sang Theo ngày ở lịch phía trên để hiện ô ngân sách ngày
+      await tester.scrollUntilVisible(
+        find.text('Theo ngày'),
+        -250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.text('Theo ngày'));
+      await tester.pump();
       await tester.tap(find.text('Theo ngày'));
       await tester.pump();
+
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('daily-budget-field')),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.byKey(const ValueKey('daily-budget-field')));
       expect(find.byKey(const ValueKey('daily-budget-field')), findsOneWidget);
 
+      await tester.scrollUntilVisible(
+        find.text('Theo tuần'),
+        -250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.text('Theo tuần'));
+      await tester.pump();
       await tester.tap(find.text('Theo tuần'));
       await tester.pump();
 
       await tester.scrollUntilVisible(
         find.text('Thực đơn tiết kiệm'),
-        180,
+        220,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.text('Thực đơn tiết kiệm'));
+      await tester.pump();
       await tester.tap(find.text('Thực đơn tiết kiệm'));
       await tester.pump();
 
+      // Bấm Tạo thực đơn AI -> mở Xem trước trước khi lưu (chưa ghi đè state.mealPlan)
       await tester.scrollUntilVisible(
         find.text('Tạo thực đơn thông minh AI'),
+        -220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.text('Tạo thực đơn thông minh AI'));
+      await tester.pump();
+      await tester.tap(find.text('Tạo thực đơn thông minh AI'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(state.mealPlan, isNull);
+      expect(state.draftMealPlan, isNotNull);
+      expect(find.text('Xem trước thực đơn AI'), findsOneWidget);
+
+      // Đổi riêng món đầu tiên của ngày hôm nay trong bản xem trước -> giữ nguyên các món khác
+      final todayIdx = (DateTime.now().weekday - 1).clamp(0, 6);
+      final dayBeforeSwap = state.draftMealPlan!.days[todayIdx].map((m) => m.recipe.id).toList();
+      await tester.scrollUntilVisible(
+        find.byTooltip('Đổi món dự kiến').first,
         180,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Tạo thực đơn thông minh AI'));
+      await tester.tap(find.byTooltip('Đổi món dự kiến').first);
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      final dayAfterSwap = state.draftMealPlan!.days[todayIdx].map((m) => m.recipe.id).toList();
+      expect(dayAfterSwap[0], isNot(equals(dayBeforeSwap[0])));
+      expect(dayAfterSwap[1], equals(dayBeforeSwap[1]));
+
+      // Xác nhận Lưu vào kế hoạch tuần
+      await tester.scrollUntilVisible(
+        find.text('Lưu vào kế hoạch tuần'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Lưu vào kế hoạch tuần'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
 
       expect(state.mealPlan, isNotNull);
+      expect(state.draftMealPlan, isNull);
 
       await tester.scrollUntilVisible(
         find.text('Tổng nguyên liệu cần chuẩn bị'),
-        200,
+        220,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pump();
@@ -195,7 +265,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      expect(state.shoppingItems.isNotEmpty, isTrue);
+      final countAfterFirstSync = state.shoppingItems.length;
+      expect(countAfterFirstSync, greaterThan(0));
       expect(
         state.shoppingItems.every(
           (i) => i.price >= 2000 && i.price % 1000 == 0 && (i.sourceNote?.startsWith('Thực đơn tuần (') ?? false),
@@ -203,7 +274,137 @@ void main() {
         isTrue,
       );
       expect(find.text('Xem đi chợ'), findsOneWidget);
+
+      // Đồng bộ lại lần 2 không tạo bản ghi trùng lặp
+      await tester.tap(find.text('Tạo danh sách đi chợ từ thực đơn'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(state.shoppingItems.length, equals(countAfterFirstSync));
       expect(tester.takeException(), isNull);
+    });
+
+    test('MealPlanner.aggregatedIngredients flags needsFridgeCheck when fridge unit is unconvertible', () {
+      final dish = Recipe(
+        id: 'r-check',
+        name: 'Cá kho gừng',
+        category: 'Món tối',
+        minutes: 25,
+        difficulty: 'Dễ',
+        cost: 70000,
+        servings: 2,
+        description: '',
+        ingredients: [
+          RecipeIngredient('Nước mắm', 30, 'ml'),
+        ],
+        steps: const ['Kho cá'],
+      );
+      final plan = MealPlanResult(
+        budget: 500000,
+        members: 2,
+        days: [
+          [PlannedMeal(day: 0, slot: MealSlot.dinner, recipe: dish, cost: 70000)],
+          for (int i = 1; i < 7; i++) [],
+        ],
+      );
+      final fridge = [
+        FridgeItem(
+          id: 'f-sauce',
+          name: 'Nước mắm',
+          quantity: 1,
+          unit: 'chai',
+          expiry: DateTime.now().add(const Duration(days: 30)),
+        ),
+      ];
+      final agg = MealPlanner.aggregatedIngredients(plan, fridge);
+      final sauce = agg.firstWhere((e) => e.name == 'Nước mắm');
+      expect(sauce.inFridge, isFalse);
+      expect(sauce.needsFridgeCheck, isTrue);
+      expect(sauce.dishNames, contains('Cá kho gừng'));
+    });
+
+    testWidgets('PlannerScreen week navigation, horizontal swipe & responsive Blackpink/Dark Liquid Glass matrix', (tester) async {
+      final viewports = <Size>[
+        const Size(360, 740),
+        const Size(768, 1024),
+        const Size(1280, 800),
+      ];
+      final state = AppState();
+      addTearDown(state.dispose);
+      state.generateMealPlan(600000, memberCount: 3, syncShopping: false, seed: 11);
+
+      for (final size in viewports) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          SmartCookGlassScope(
+            data: SmartCookGlassData(enabled: size.width < 500),
+            child: SmartCookMotionScope(
+              data: const SmartCookMotionData(userEnabled: false, systemDisableAnimations: true),
+              child: MaterialApp(
+                theme: AppTheme.build(
+                  size.width == 360 ? SmartCookSeason.blackpink : SmartCookSeason.classic,
+                  size.width == 360 ? Brightness.dark : Brightness.light,
+                ),
+                home: Scaffold(body: PlannerScreen(state: state)),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        if (size.width == 360) {
+          // Mặc định tự focus đúng ngày hôm nay trong tuần hiện tại, không cần bấm < > để dò
+          final todayIdx = (DateTime.now().weekday - 1).clamp(0, 6);
+          final todayLabel = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'CN'][todayIdx];
+          expect(find.textContaining('Bữa ăn $todayLabel'), findsOneWidget);
+
+          // Mở sheet Thêm món -> dùng SmartCookGlassSheetContainer(modal) không bị trong suốt xuyên chữ
+          await tester.tap(find.text('Thêm món'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+          final sheetContainer = tester.widget<SmartCookGlassSheetContainer>(
+            find.byType(SmartCookGlassSheetContainer),
+          );
+          expect(sheetContainer.level, equals(LiquidGlassLevel.modal));
+          await tester.tap(
+            find.descendant(
+              of: find.byType(SmartCookGlassSheetContainer),
+              matching: find.byType(IconButton),
+            ).first,
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+
+          // Vuốt ngang dải lịch 7 ngày & chuyển tuần kế tiếp -> hiện nút 'Hôm nay' để quay về tức thì
+          await tester.drag(find.byKey(const ValueKey('planner-day-chips')), const Offset(160, 0));
+          await tester.pump();
+          final initialMonday = state.selectedWeekMonday;
+          await tester.tap(find.byTooltip('Tuần sau'));
+          await tester.pump();
+          expect(state.selectedWeekMonday, equals(initialMonday.add(const Duration(days: 7))));
+          await tester.scrollUntilVisible(
+            find.text('Ngày này chưa có thực đơn.'),
+            140,
+            scrollable: find.byType(Scrollable).first,
+          );
+          expect(find.text('Ngày này chưa có thực đơn.'), findsOneWidget);
+          await tester.scrollUntilVisible(
+            find.text('Hôm nay'),
+            -140,
+            scrollable: find.byType(Scrollable).first,
+          );
+          expect(find.text('Hôm nay'), findsOneWidget);
+          await tester.ensureVisible(find.text('Hôm nay'));
+          await tester.tap(find.text('Hôm nay'));
+          await tester.pump();
+          expect(state.selectedWeekMonday, equals(initialMonday));
+        }
+        expect(tester.takeException(), isNull);
+      }
+
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
     });
   });
 
@@ -500,6 +701,77 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       expect(find.textContaining('Cách cứu món nhanh'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('AiScreen sends diets, likes, conversation history and renders GEMINI AI badge & follow-up chips', (tester) async {
+      _setPhoneViewport(tester);
+      final payloads = <Map<String, dynamic>>[];
+      final client = MockClient((req) async {
+        final decoded = jsonDecode(req.body) as Map<String, dynamic>;
+        payloads.add(decoded);
+        return http.Response(
+          jsonEncode({
+            'reply': 'Gợi ý món ít dầu:\n• Canh cải thìa nấu trứng (12 phút).',
+            'richReply': '🍲 Gợi ý món ít dầu:\n• **Canh cải thìa nấu trứng** (**12 phút**) — thanh mát.\n💡 Mẹo nhỏ: Đổ trứng lúc nước sôi nhẹ.',
+            'provider': 'gemini',
+            'model': 'gemini-3.5-flash-lite',
+            'suggestions': ['Hướng dẫn chi tiết hơn món 1', 'Thay cải thìa bằng rau gì?'],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final state = AppState(apiService: ApiService(baseUrl: 'http://localhost:8081', client: client))
+        ..dietaryPreferences = DietaryPreferences(
+          likes: ['Thanh đạm'],
+          diets: ['ít dầu'],
+        );
+      addTearDown(state.dispose);
+
+      await tester.pumpWidget(_wrapPhone(AiScreen(state: state)));
+      await tester.pump();
+      expect(find.text('AI SPRING BOOT'), findsOneWidget);
+
+      await tester.tap(find.text('Hôm nay nấu gì?'));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('GEMINI AI'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.textContaining('Canh cải thìa nấu trứng'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.textContaining('**'), findsNothing);
+      expect(find.textContaining('Canh cải thìa nấu trứng'), findsWidgets);
+      final rich = tester.widget<RichText>(
+        find.byWidgetPredicate(
+          (w) => w is RichText && w.text.toPlainText().contains('Canh cải thìa nấu trứng'),
+        ).first,
+      );
+      bool hasBoldDish = false;
+      rich.text.visitChildren((span) {
+        if (span is TextSpan &&
+            span.text == 'Canh cải thìa nấu trứng' &&
+            span.style?.fontWeight == FontWeight.w700) {
+          hasBoldDish = true;
+        }
+        return true;
+      });
+      expect(hasBoldDish, isTrue);
+      expect(find.text('Hướng dẫn chi tiết hơn món 1'), findsOneWidget);
+      expect((payloads.first['context'] as Map)['diets'], equals(['ít dầu']));
+      expect((payloads.first['context'] as Map)['likes'], equals(['Thanh đạm']));
+
+      // Tap follow-up suggestion -> sends history of turn 1
+      await tester.tap(find.text('Hướng dẫn chi tiết hơn món 1'));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(payloads.length, 2);
+      final sentHistory = payloads[1]['history'] as List<dynamic>;
+      expect(sentHistory.length, 2);
+      expect((sentHistory[0] as Map)['text'], equals('Hôm nay nấu gì?'));
       expect(tester.takeException(), isNull);
     });
   });

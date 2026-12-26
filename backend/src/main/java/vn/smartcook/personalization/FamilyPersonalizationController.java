@@ -2,10 +2,12 @@ package vn.smartcook.personalization;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
+import vn.smartcook.nutrition.HoSoSucKhoeRepository;
 
 /**
  * Quản lý cá nhân hóa ăn uống (Chức năng 4, 5, 6, 11):
@@ -17,6 +19,12 @@ import org.springframework.web.server.ResponseStatusException;
 public class FamilyPersonalizationController {
     private final SoThichAnUongRepository prefRepo;
     private final ThanhVienGiaDinhRepository memberRepo;
+    private HoSoSucKhoeRepository healthProfileRepo;
+
+    @Autowired(required = false)
+    public void setHealthProfileRepo(HoSoSucKhoeRepository healthProfileRepo) {
+        this.healthProfileRepo = healthProfileRepo;
+    }
 
     public FamilyPersonalizationController(
             SoThichAnUongRepository prefRepo,
@@ -71,10 +79,33 @@ public class FamilyPersonalizationController {
         }
 
         pref = prefRepo.save(pref);
+        syncFoodPrefsBackToHealthProfile(accountId, pref);
         List<ThanhVienGiaDinh> members = memberRepo.findByAccountIdOrderByCreatedAtAsc(accountId);
         Map<String, Object> res = new LinkedHashMap<>(buildOverviewResponse(pref, members));
         res.put("message", "Đã lưu thiết lập sở thích ăn uống và dị ứng!");
         return res;
+    }
+
+    private void syncFoodPrefsBackToHealthProfile(UUID accountId, SoThichAnUong pref) {
+        if (healthProfileRepo == null) return;
+        healthProfileRepo.findById(accountId).ifPresent(hp -> {
+            List<String> hDiets = new ArrayList<>();
+            for (String d : DietaryTagClassifier.splitCsv(pref.getDiets())) {
+                switch (d) {
+                    case DietaryTagClassifier.DIET_VEGETARIAN -> hDiets.add("an_chay");
+                    case DietaryTagClassifier.DIET_LOW_OIL -> hDiets.add("it_chat_beo");
+                    case DietaryTagClassifier.DIET_LOW_SUGAR -> hDiets.add("it_duong");
+                    case DietaryTagClassifier.DIET_HIGH_PROTEIN -> hDiets.add("giau_protein");
+                    case "han_che_muoi" -> hDiets.add("han_che_muoi");
+                    default -> { }
+                }
+            }
+            if (hDiets.isEmpty()) hDiets.add("can_bang");
+            hp.setDietModes(DietaryTagClassifier.joinCsv(hDiets));
+            hp.setAllergies(pref.getAllergies());
+            hp.setDislikes(pref.getDislikes());
+            healthProfileRepo.save(hp);
+        });
     }
 
     @GetMapping("/members")

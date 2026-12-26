@@ -2,12 +2,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/app_theme.dart';
 import '../core/meal_planner.dart';
+import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
+import '../widgets/liquid_glass.dart';
+import '../widgets/planner_calendar_bar.dart';
+import '../widgets/planner_preview_and_shopping.dart';
 import '../widgets/sc_icon.dart';
 import 'family_personalization_screen.dart';
-import 'shopping_screen.dart';
 import 'recipe_screen.dart';
+import 'shopping_screen.dart';
 
 class PlannerScreen extends StatefulWidget {
   const PlannerScreen({super.key, required this.state});
@@ -20,17 +24,26 @@ class PlannerScreen extends StatefulWidget {
 class _PlannerScreenState extends State<PlannerScreen> {
   late final TextEditingController budget;
   late final TextEditingController dailyBudget;
-  int members = 3;
+  int members = 2;
   bool prioritizeFridge = true;
   bool applyFamilyFilter = true;
   bool syncToShopping = false;
   bool budgetSaver = false;
-  bool ingredientsExpanded = false;
+  bool includeSnack = false;
+  bool _customizationExpanded = false;
   String scope = 'week';
   String duration = '30 phút';
-  int selectedDayIndex = 0;
+  int selectedDayIndex = (DateTime.now().weekday - 1).clamp(0, 6);
 
-  final daysOfWeek = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'CN'];
+  static const List<String> daysOfWeek = [
+    'Thứ 2',
+    'Thứ 3',
+    'Thứ 4',
+    'Thứ 5',
+    'Thứ 6',
+    'Thứ 7',
+    'CN',
+  ];
 
   @override
   void initState() {
@@ -74,421 +87,352 @@ class _PlannerScreenState extends State<PlannerScreen> {
     super.dispose();
   }
 
-  String _formatQtyText(double v) =>
-      v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(1);
+  void _openRecipeDetail(Recipe recipe) {
+    Navigator.push(
+      context,
+      smartCookPageRoute(
+        context,
+        RecipeDetailScreen(state: widget.state, recipe: recipe),
+      ),
+    );
+  }
 
-  String _formatPlannerVnd(int amount) {
-    final s = amount.abs().toString();
-    final buf = StringBuffer();
-    for (int i = 0; i < s.length; i++) {
-      final posFromRight = s.length - i;
-      buf.write(s[i]);
-      if (posFromRight > 1 && posFromRight % 3 == 1) {
-        buf.write('.');
-      }
+  Future<void> _triggerAiDraft({String? overrideScope, int? overrideDayIndex}) async {
+    final activeScope = overrideScope ?? scope;
+    final dayIdx = overrideDayIndex ?? selectedDayIndex;
+    final rawText = activeScope == 'day' ? dailyBudget.text : budget.text;
+    final fallbackAmount = activeScope == 'day' ? 80000 : 500000;
+    final amount = int.tryParse(rawText.replaceAll(RegExp(r'[^0-9]'), '')) ?? fallbackAmount;
+
+    final ok = await widget.state.generateAiMealPlanDraft(
+      amount,
+      memberCount: members,
+      maxMinutes: _parseMaxMinutes(duration),
+      preferFridge: prioritizeFridge,
+      applyFamilyFilter: applyFamilyFilter,
+      budgetSaver: budgetSaver,
+      scope: activeScope,
+      selectedDayIndex: dayIdx,
+      includeSnack: includeSnack,
+    );
+    if (!mounted) return;
+    if (ok) {
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.clearSnackBars();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            activeScope == 'day'
+                ? 'AI đã tạo bản xem trước cho ${daysOfWeek[dayIdx]}. Hãy kiểm tra và bấm "Lưu vào kế hoạch tuần".'
+                : 'AI đã tạo thực đơn xem trước 7 ngày cho $members người. Hãy kiểm tra trước khi lưu!',
+          ),
+        ),
+      );
     }
-    return '${amount < 0 ? '-' : ''}${buf.toString()} đ';
+  }
+
+  Future<void> _confirmSaveDraft() async {
+    final ok = await widget.state.confirmSaveDraftMealPlan(
+      syncShoppingAfter: syncToShopping,
+    );
+    if (!mounted || !ok) return;
+    final updatedPlan = widget.state.mealPlan;
+    if (updatedPlan != null &&
+        selectedDayIndex < updatedPlan.days.length &&
+        updatedPlan.days[selectedDayIndex].isNotEmpty) {
+      final dishNames = updatedPlan.days[selectedDayIndex]
+          .map((m) => '${m.slot.label}: ${m.recipe.name}')
+          .join(' • ');
+      unawaited(
+        widget.state.api.createNotificationReminder(
+          title: 'Nhắc thực đơn hôm nay',
+          content: '${daysOfWeek[selectedDayIndex]}: $dishNames',
+          type: 'meal_plan',
+        ),
+      );
+    }
+    final count = updatedPlan?.distinctRecipeCount ?? 0;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          syncToShopping
+              ? 'Đã lưu thực đơn ($count món) và đồng bộ danh sách đi chợ!'
+              : 'Đã lưu thực đơn ($count món) vào kế hoạch tuần!',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _swapSavedMeal(int dayIdx, int slotIdx) async {
+    final res = await widget.state.swapSavedMealSmart(dayIdx, slotIdx);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(res.message)),
+    );
+  }
+
+  Future<void> _swapDraftMeal(int dayIdx, int slotIdx) async {
+    final res = await widget.state.swapDraftMeal(dayIdx, slotIdx);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(res.message)),
+    );
+  }
+
+  Future<void> _showRecipePickerSheet({
+    required int dayIndex,
+    MealSlot initialSlot = MealSlot.lunch,
+    bool forDraft = false,
+  }) async {
+    final picked = await SmartCookBottomSheet.show<({Recipe recipe, MealSlot slot})>(
+      context: context,
+      builder: (_) => _RecipePickerSheet(
+        state: widget.state,
+        dayLabel: daysOfWeek[dayIndex],
+        initialSlot: initialSlot,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    if (forDraft) {
+      widget.state.addRecipeToDraftMeal(
+        picked.recipe,
+        dayIndex: dayIndex,
+        slot: picked.slot,
+      );
+    } else {
+      await widget.state.addRecipeToSavedDay(
+        picked.recipe,
+        dayIndex: dayIndex,
+        slot: picked.slot,
+      );
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Đã thêm "${picked.recipe.name}" vào ${picked.slot.label} ${daysOfWeek[dayIndex]}.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showAddManualShoppingDialog() async {
+    final nameCtrl = TextEditingController();
+    final amountCtrl = TextEditingController(text: '1');
+    final unitCtrl = TextEditingController(text: 'phần');
+    try {
+      final confirmed = await SmartCookDialog.show<bool>(
+        context: context,
+        icon: 'plus',
+        title: 'Thêm nguyên liệu đi chợ',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SmartCookTextField(
+              controller: nameCtrl,
+              label: 'Tên nguyên liệu',
+              hint: 'Ví dụ: Hành lá, Thịt bò...',
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: SmartCookTextField(
+                    controller: amountCtrl,
+                    label: 'Số lượng',
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: SmartCookTextField(
+                    controller: unitCtrl,
+                    label: 'Đơn vị',
+                    hint: 'g, kg, bó, quả...',
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Hủy'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Thêm'),
+          ),
+        ],
+      );
+      if (confirmed == true && nameCtrl.text.trim().isNotEmpty) {
+        final amt = double.tryParse(amountCtrl.text.replaceAll(',', '.').trim()) ?? 1.0;
+        final unit = unitCtrl.text.trim().isEmpty ? 'phần' : unitCtrl.text.trim();
+        await widget.state.addShoppingItem(
+          nameCtrl.text.trim(),
+          amt > 0 ? amt : 1.0,
+          unit,
+          0,
+          sourceNote: 'Thực đơn ${daysOfWeek[selectedDayIndex]}',
+        );
+      }
+    } finally {
+      nameCtrl.dispose();
+      amountCtrl.dispose();
+      unitCtrl.dispose();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
+    final weekMonday = widget.state.selectedWeekMonday;
+    final selectedDate = weekMonday.add(Duration(days: selectedDayIndex));
     final mealPlan = widget.state.mealPlan;
+    final draftPlan = widget.state.draftMealPlan;
     final dayMeals = (mealPlan != null && selectedDayIndex < mealPlan.days.length)
         ? mealPlan.days[selectedDayIndex]
         : const <PlannedMeal>[];
     final legacyPlan = widget.state.plannedRecipes;
     final activeMembers = mealPlan?.members ?? members;
     final totalBudget = widget.state.weeklyBudget;
-    final estimatedTotal = mealPlan?.totalCost ?? 0;
-    final parsedDailyBudget = int.tryParse(dailyBudget.text.trim()) ??
-        widget.state.mealPlanDailyBudget ??
-        (totalBudget ~/ 7);
+    final parsedDailyBudget =
+        int.tryParse(dailyBudget.text.replaceAll(RegExp(r'[^0-9]'), '')) ??
+            widget.state.mealPlanDailyBudget ??
+            (totalBudget ~/ 7);
     final selectedDayCost = mealPlan?.dayCost(selectedDayIndex) ?? 0;
     final dayOverBudget = scope == 'day' &&
         mealPlan != null &&
         parsedDailyBudget > 0 &&
         selectedDayCost > parsedDailyBudget;
-    final isAlert = dayOverBudget || (mealPlan?.overBudget ?? false);
-    final budgetRatio = scope == 'day' && parsedDailyBudget > 0 && mealPlan != null
-        ? (selectedDayCost / parsedDailyBudget).clamp(0.0, 1.0)
-        : (totalBudget > 0 ? (estimatedTotal / totalBudget).clamp(0.0, 1.0) : 0.0);
+
+    final actualSpentShopping = widget.state.shoppingItems
+        .where((i) => i.sourceType == 'meal_plan' && i.actualPrice != null)
+        .fold<int>(0, (s, i) => s + (i.actualPrice ?? 0));
+    final unboughtShoppingCount =
+        widget.state.shoppingItems.where((i) => !i.bought).length;
+
+    final summaryBudget = scope == 'day'
+        ? parsedDailyBudget
+        : (int.tryParse(budget.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? totalBudget);
+    final summaryText =
+        '$members người · ${formatPlannerVnd(summaryBudget)}/${scope == 'day' ? 'ngày' : 'tuần'} · '
+        '${duration == 'Không giới hạn' ? 'Không giới hạn phút' : 'Tối đa $duration'}'
+        '${prioritizeFridge ? ' · Ưu tiên tủ lạnh' : ''}'
+        '${budgetSaver ? ' · Tiết kiệm' : ''}';
 
     return SafeArea(
+      bottom: false,
       child: CustomScrollView(
         physics: const BouncingScrollPhysics(),
         slivers: [
+          // 1. Tiêu đề & giỏ đi chợ
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 20, 22, 8),
+            padding: const EdgeInsets.fromLTRB(22, 18, 22, 8),
             sliver: SliverToBoxAdapter(
               child: SmartCookHeader(
-                title: 'Thực đơn tuần',
-                subtitle: 'Cân đối khẩu phần và ngân sách gia đình',
-                trailing: IconButton(
-                  onPressed: () => Navigator.push(
-                    context,
-                    smartCookPageRoute(context, ShoppingScreen(state: widget.state)),
-                  ),
-                  icon: Container(
-                    padding: const EdgeInsets.all(9),
-                    decoration: BoxDecoration(
-                      color: c.primarySoft,
-                      borderRadius: BorderRadius.circular(13),
+                title: 'Thực đơn thông minh',
+                subtitle: 'Lịch tuần, gợi ý AI và đi chợ đồng bộ',
+                trailing: Tooltip(
+                  message: 'Đi chợ từ thực đơn',
+                  child: LiquidGlassBox(
+                    level: LiquidGlassLevel.floating,
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () => Navigator.push(
+                      context,
+                      smartCookPageRoute(context, ShoppingScreen(state: widget.state)),
                     ),
-                    child: SmartCookSvgIcon('cart', size: 19, color: c.primary),
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-          // Budget Overview Card
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 8, 22, 16),
-            sliver: SliverToBoxAdapter(
-              child: SmartCookCard(
-                backgroundColor: c.primarySoft,
-                borderColor: c.primary.withValues(alpha: 0.25),
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Expanded(
-                          child: Text(
-                            'Kế hoạch của gia đình',
-                            style: t.h3.copyWith(color: c.primaryDeep),
-                          ),
-                        ),
-                        ScTag(scope == 'day' ? daysOfWeek[selectedDayIndex] : '7 ngày'),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      mealPlan != null
-                          ? (scope == 'day' && parsedDailyBudget > 0
-                              ? 'Ngày ${daysOfWeek[selectedDayIndex]}: ${_formatPlannerVnd(selectedDayCost)} / ngân sách ${_formatPlannerVnd(parsedDailyBudget)} • $activeMembers người'
-                              : 'Ước tính tuần: ${_formatPlannerVnd(estimatedTotal)} / ${_formatPlannerVnd(totalBudget)} • $activeMembers người • ${mealPlan.distinctRecipeCount} món riêng')
-                          : 'Ngân sách mục tiêu: ${_formatPlannerVnd(totalBudget)} • $members khẩu phần',
-                      style: t.label.copyWith(
-                        color: isAlert ? c.error : c.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
-                      child: LinearProgressIndicator(
-                        value: mealPlan != null ? budgetRatio : 0.68,
-                        minHeight: 7,
-                        backgroundColor: c.surface,
-                        color: isAlert ? c.error : c.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      mealPlan != null && mealPlan.notes.isNotEmpty
-                          ? mealPlan.notes.join(' ')
-                          : 'Cân đối 3 bữa/ngày suốt 7 ngày, tự đổi món và tận dụng nguyên liệu tủ lạnh.',
-                      style: t.caption.copyWith(
-                        color: isAlert ? c.error : c.primaryDeep,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // Day Selector
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            sliver: SliverToBoxAdapter(
-              child: SizedBox(
-                height: 42,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: daysOfWeek.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 8),
-                  itemBuilder: (_, i) {
-                    final selected = selectedDayIndex == i;
-                    return ChoiceChip(
-                      label: Text(daysOfWeek[i]),
-                      selected: selected,
-                      onSelected: (_) => setState(() => selectedDayIndex = i),
-                      selectedColor: c.primary,
-                      backgroundColor: c.surface,
-                      side: BorderSide(color: selected ? c.primary : c.divider),
-                      labelStyle: t.caption.copyWith(
-                        color: selected ? c.buttonPrimaryFg : c.textSecondary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          ),
-
-          const SliverPadding(padding: EdgeInsets.only(top: 16)),
-
-          // Customization Card
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            sliver: SliverToBoxAdapter(
-              child: SmartCookCard(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Tùy chỉnh gợi ý', style: t.h3),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ChoiceChip(
-                            label: const Center(child: Text('Theo tuần')),
-                            selected: scope == 'week',
-                            onSelected: (_) => setState(() => scope = 'week'),
-                            selectedColor: c.primary,
-                            backgroundColor: c.surfaceSecondary,
-                            side: BorderSide(color: scope == 'week' ? c.primary : c.divider),
-                            labelStyle: t.caption.copyWith(
-                              color: scope == 'week' ? c.buttonPrimaryFg : c.textPrimary,
-                              fontWeight: FontWeight.w700,
+                        SmartCookSvgIcon('cart', size: 18, color: c.primary),
+                        if (unboughtShoppingCount > 0) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: c.primary,
+                              borderRadius: BorderRadius.circular(10),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ChoiceChip(
-                            label: const Center(child: Text('Theo ngày')),
-                            selected: scope == 'day',
-                            onSelected: (_) => setState(() => scope = 'day'),
-                            selectedColor: c.primary,
-                            backgroundColor: c.surfaceSecondary,
-                            side: BorderSide(color: scope == 'day' ? c.primary : c.divider),
-                            labelStyle: t.caption.copyWith(
-                              color: scope == 'day' ? c.buttonPrimaryFg : c.textPrimary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    if (scope == 'week')
-                      SmartCookTextField(
-                        key: const ValueKey('weekly-budget-field'),
-                        controller: budget,
-                        label: 'Ngân sách trong tuần (VNĐ)',
-                        hint: 'Ví dụ: 500000',
-                        keyboardType: TextInputType.number,
-                      )
-                    else
-                      SmartCookTextField(
-                        key: const ValueKey('daily-budget-field'),
-                        controller: dailyBudget,
-                        label: 'Ngân sách cho ${daysOfWeek[selectedDayIndex]} (VNĐ)',
-                        hint: 'Ví dụ: 100000',
-                        keyboardType: TextInputType.number,
-                      ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(child: Text('Số thành viên', style: t.label)),
-                        IconButton(
-                          onPressed: members > 1 ? () => setState(() => members--) : null,
-                          icon: SmartCookSvgIcon('minus', size: 15, color: c.primary),
-                        ),
-                        Text('$members người', style: t.label.copyWith(color: c.primary)),
-                        IconButton(
-                          onPressed: () => setState(() => members++),
-                          icon: SmartCookSvgIcon('plus', size: 15, color: c.primary),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(child: Text('Thời gian nấu tối đa', style: t.label)),
-                        DropdownButton<String>(
-                          value: duration,
-                          underline: const SizedBox(),
-                          dropdownColor: c.surface,
-                          items: ['20 phút', '30 phút', '45 phút', 'Không giới hạn']
-                              .map((e) => DropdownMenuItem(value: e, child: Text(e, style: t.bodySmall)))
-                              .toList(),
-                          onChanged: (v) => setState(() => duration = v ?? duration),
-                        ),
-                      ],
-                    ),
-                    Material(
-                      color: Colors.transparent,
-                      child: SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: prioritizeFridge,
-                        activeThumbColor: c.primary,
-                        title: Text('Ưu tiên nguyên liệu trong tủ lạnh', style: t.label),
-                        onChanged: (v) => setState(() => prioritizeFridge = v),
-                      ),
-                    ),
-                    Material(
-                      color: Colors.transparent,
-                      child: SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: applyFamilyFilter,
-                        activeThumbColor: c.primary,
-                        title: Text('Áp dụng nhu cầu & dị ứng gia đình', style: t.label),
-                        subtitle: Text(
-                          widget.state.hasFamilyPersonalization
-                              ? '${widget.state.familyMembers.length} thành viên • ${widget.state.allFamilyAllergies.length} dị ứng'
-                              : 'Chưa có hồ sơ gia đình • Nhấn bên dưới để thiết lập',
-                          style: t.caption,
-                        ),
-                        onChanged: (v) => setState(() => applyFamilyFilter = v),
-                      ),
-                    ),
-                    Material(
-                      color: Colors.transparent,
-                      child: SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: budgetSaver,
-                        activeThumbColor: c.primary,
-                        title: Text('Thực đơn tiết kiệm', style: t.label),
-                        subtitle: Text(
-                          'Ưu tiên món chi phí thấp và tính mức tiết kiệm so với thực đơn thường.',
-                          style: t.caption,
-                        ),
-                        onChanged: (v) => setState(() => budgetSaver = v),
-                      ),
-                    ),
-                    Material(
-                      color: Colors.transparent,
-                      child: SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: syncToShopping,
-                        activeThumbColor: c.primary,
-                        title: Text('Tự động thêm nguyên liệu vào Đi chợ', style: t.label),
-                        subtitle: Text(
-                          'Chỉ bật khi bạn muốn đẩy toàn bộ nguyên liệu cả tuần vào Danh sách đi chợ.',
-                          style: t.caption,
-                        ),
-                        onChanged: (v) => setState(() => syncToShopping = v),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () => Navigator.push(
-                                context,
-                                smartCookPageRoute(
-                                  context,
-                                  FamilyPersonalizationScreen(
-                                    state: widget.state,
-                                    initialTabIndex: 1,
-                                  ),
-                                ),
-                              ),
-                              icon: SmartCookSvgIcon('community', size: 16, color: c.primary),
-                              label: Text(
-                                widget.state.familyMembers.isEmpty
-                                    ? 'Thiết lập hồ sơ gia đình & dị ứng'
-                                    : 'Quản lý ${widget.state.familyMembers.length} thành viên gia đình',
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: c.primary,
-                                side: BorderSide(color: c.primary.withValues(alpha: 0.4)),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
+                            child: Text(
+                              '$unboughtShoppingCount',
+                              style: t.caption.copyWith(
+                                color: c.buttonPrimaryFg,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
                               ),
                             ),
                           ),
-                          if (widget.state.familyMembers.isNotEmpty &&
-                              members != widget.state.familyMembers.length) ...[
-                            const SizedBox(width: 8),
-                            TextButton(
-                              onPressed: () => setState(
-                                () => members = widget.state.familyMembers.length,
-                              ),
-                              child: Text('Dùng ${widget.state.familyMembers.length} người'),
-                            ),
-                          ],
                         ],
-                      ),
+                      ],
                     ),
-                    const SizedBox(height: 4),
-                    SmartCookButton(
-                      label: 'Tạo thực đơn thông minh AI',
-                      icon: 'ai',
-                      onPressed: () {
-                        final rawText = scope == 'day' ? dailyBudget.text : budget.text;
-                        final fallbackAmount = scope == 'day' ? 80000 : 500000;
-                        final amount = int.tryParse(rawText.replaceAll(RegExp(r'[^0-9]'), '')) ?? fallbackAmount;
-                        widget.state.generateMealPlan(
-                          amount,
-                          memberCount: members,
-                          maxMinutes: _parseMaxMinutes(duration),
-                          preferFridge: prioritizeFridge,
-                          applyFamilyFilter: applyFamilyFilter,
-                          syncShopping: syncToShopping,
-                          budgetSaver: budgetSaver,
-                          scope: scope,
-                          selectedDayIndex: selectedDayIndex,
-                        );
-                        setState(() {});
-                        final updatedPlan = widget.state.mealPlan;
-                        if (updatedPlan != null &&
-                            selectedDayIndex < updatedPlan.days.length &&
-                            updatedPlan.days[selectedDayIndex].isNotEmpty) {
-                          final dishNames = updatedPlan.days[selectedDayIndex]
-                              .map((m) => '${m.slot.label}: ${m.recipe.name}')
-                              .join(' • ');
-                          unawaited(
-                            widget.state.api.createNotificationReminder(
-                              title: 'Nhắc thực đơn hôm nay',
-                              content: '${daysOfWeek[selectedDayIndex]}: $dishNames',
-                              type: 'meal_plan',
-                            ),
-                          );
-                        }
-                        final count = widget.state.mealPlan?.distinctRecipeCount ?? widget.state.plannedRecipes.length;
-                        final messenger = ScaffoldMessenger.of(context);
-                        messenger.clearSnackBars();
-                        messenger.showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              scope == 'day'
-                                  ? 'Đã cập nhật thực đơn ${daysOfWeek[selectedDayIndex]} cho $members người!'
-                                  : 'Đã tạo thực đơn 7 ngày ($count món khác nhau) cho $members người!',
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
 
-          // Daily Meals
+          // 1b. Card Kế hoạch gia đình tóm tắt gọn
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 22, 22, 12),
+            padding: const EdgeInsets.fromLTRB(22, 6, 22, 12),
+            sliver: SliverToBoxAdapter(
+              child: PlannerFamilyOverviewCard(
+                plan: mealPlan,
+                weekMonday: weekMonday,
+                scope: scope,
+                selectedDayIndex: selectedDayIndex,
+                dayLabels: daysOfWeek,
+                targetWeeklyBudget: totalBudget,
+                targetDailyBudget: parsedDailyBudget,
+                members: members,
+                actualSpentShopping: actualSpentShopping,
+                isLoading: widget.state.mealPlanLoading,
+              ),
+            ),
+          ),
+
+          // 2. Lịch thực đơn 7 ngày (Ưu tiên số 1 ngay khi mở trang)
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 22),
+            sliver: SliverToBoxAdapter(
+              child: PlannerWeekCalendarBar(
+                weekMonday: weekMonday,
+                selectedDayIndex: selectedDayIndex,
+                scope: scope,
+                dayLabels: daysOfWeek,
+                plan: mealPlan,
+                onSelectDay: (i) => setState(() => selectedDayIndex = i),
+                onChangeWeek: (delta) {
+                  final nextMonday = weekMonday.add(Duration(days: delta * 7));
+                  widget.state.loadWeekMealPlan(nextMonday);
+                },
+                onChangeScope: (nextScope) => setState(() => scope = nextScope),
+                onJumpToToday: () {
+                  final today = DateTime.now();
+                  final todayMonday = AppState.mondayOfDate(today);
+                  setState(() => selectedDayIndex = (today.weekday - 1).clamp(0, 6));
+                  widget.state.loadWeekMealPlan(todayMonday);
+                },
+              ),
+            ),
+          ),
+
+          // 3. Danh sách món ăn của ngày đang chọn (Timeline 4 bữa)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(22, 18, 22, 10),
             sliver: SliverToBoxAdapter(
               child: SectionTitle(
-                mealPlan != null
-                    ? 'Bữa ăn ${daysOfWeek[selectedDayIndex]} • ${_formatPlannerVnd(selectedDayCost)}'
-                    : 'Bữa ăn ${daysOfWeek[selectedDayIndex]}',
-                trailing: 'Xem chợ',
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => ShoppingScreen(state: widget.state)),
-                ),
+                mealPlan != null && dayMeals.isNotEmpty
+                    ? 'Bữa ăn ${daysOfWeek[selectedDayIndex]} • ${formatShortDayMonth(selectedDate)} (${formatPlannerVnd(selectedDayCost)})'
+                    : 'Bữa ăn ${daysOfWeek[selectedDayIndex]} • ${formatShortDayMonth(selectedDate)}',
+                trailing: 'Thêm món',
+                onTap: () => _showRecipePickerSheet(dayIndex: selectedDayIndex),
               ),
             ),
           ),
@@ -508,11 +452,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'Ngân sách ${_formatPlannerVnd(parsedDailyBudget)} cho ${daysOfWeek[selectedDayIndex]} chưa đủ cho 3 bữa (${_formatPlannerVnd(selectedDayCost)}, vượt ${_formatPlannerVnd(selectedDayCost - parsedDailyBudget)}). Hệ thống đã ưu tiên các món rẻ nhất hiện có trong kho.',
-                          style: t.caption.copyWith(
-                            color: c.error,
-                            fontWeight: FontWeight.w600,
-                          ),
+                          'Ngân sách ${formatPlannerVnd(parsedDailyBudget)} cho ${daysOfWeek[selectedDayIndex]} chưa đủ (${formatPlannerVnd(selectedDayCost)}, vượt ${formatPlannerVnd(selectedDayCost - parsedDailyBudget)}).',
+                          style: t.caption.copyWith(color: c.error, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ],
@@ -521,97 +462,33 @@ class _PlannerScreenState extends State<PlannerScreen> {
               ),
             ),
 
-          if (dayMeals.isEmpty && legacyPlan.isEmpty)
-            const SliverPadding(
-              padding: EdgeInsets.symmetric(horizontal: 22),
-              sliver: SliverToBoxAdapter(
-                child: SmartCookEmptyState(
-                  title: 'Chưa có thực đơn',
-                  description: 'Chọn ngân sách, số người và bấm "Tạo thực đơn thông minh AI" để xem thực đơn từng ngày trong tuần.',
-                  icon: 'calendar',
-                ),
-              ),
-            )
-          else if (dayMeals.isNotEmpty)
+          if (dayMeals.isNotEmpty || mealPlan != null || legacyPlan.isEmpty)
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(22, 0, 22, 24),
-              sliver: SliverList.separated(
-                itemCount: dayMeals.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 10),
-                itemBuilder: (context, i) {
-                  final meal = dayMeals[i];
-                  final r = meal.recipe;
-                  return SmartCookCard(
-                    onTap: () => Navigator.push(
-                      context,
-                      smartCookPageRoute(
-                        context,
-                        RecipeDetailScreen(state: widget.state, recipe: r),
-                      ),
-                    ),
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      children: [
-                        SmartCookFoodImage(
-                          imagePath: r.imageUrl,
-                          title: r.name,
-                          width: 74,
-                          height: 70,
-                          borderRadius: 13,
-                          compact: true,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  ScTag(meal.slot.label),
-                                  const SizedBox(width: 6),
-                                  Text('${r.minutes}p', style: t.caption),
-                                  const Spacer(),
-                                ],
-                              ),
-                              const SizedBox(height: 5),
-                              Text(r.name, style: t.h3.copyWith(fontSize: 14.5)),
-                              const SizedBox(height: 3),
-                              Text(
-                                'Dự tính: ${_formatPlannerVnd(meal.cost)} • $activeMembers người',
-                                style: t.caption.copyWith(color: c.primary),
-                              ),
-                              if (meal.fridgeMatches.isNotEmpty) ...[
-                                const SizedBox(height: 3),
-                                Text(
-                                  'Tủ lạnh có: ${meal.fridgeMatches.join(', ')}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: t.caption.copyWith(color: c.success),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Đổi món khác',
-                          onPressed: () {
-                            final changed = widget.state.swapPlannedMeal(selectedDayIndex, i);
-                            if (changed) {
-                              setState(() {});
-                            }
-                          },
-                          icon: SmartCookSvgIcon('refresh', size: 18, color: c.primary),
-                        ),
-                        SmartCookSvgIcon('chevron', size: 18, color: c.textSecondary),
-                      ],
-                    ),
-                  );
-                },
+              padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+              sliver: SliverToBoxAdapter(
+                child: PlannerDayTimelineSection(
+                  dayIndex: selectedDayIndex,
+                  dayLabel: daysOfWeek[selectedDayIndex],
+                  dayDate: selectedDate,
+                  dayMeals: dayMeals,
+                  activeMembers: activeMembers,
+                  onOpenRecipe: _openRecipeDetail,
+                  onSwapMeal: _swapSavedMeal,
+                  onRemoveMeal: (d, f) => widget.state.removePlannedMeal(d, f),
+                  onAddDishToSlot: (slot) => _showRecipePickerSheet(
+                    dayIndex: selectedDayIndex,
+                    initialSlot: slot,
+                  ),
+                  onGenerateDayAi: () => _triggerAiDraft(
+                    overrideScope: 'day',
+                    overrideDayIndex: selectedDayIndex,
+                  ),
+                ),
               ),
             )
           else
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(22, 0, 22, 24),
+              padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
               sliver: SliverList.separated(
                 itemCount: legacyPlan.length,
                 separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -619,21 +496,18 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   final mealLabel = ['Bữa sáng', 'Bữa trưa', 'Bữa tối'][i % 3];
                   final r = legacyPlan[i];
                   return SmartCookCard(
-                    onTap: () => Navigator.push(
-                      context,
-                      smartCookPageRoute(
-                        context,
-                        RecipeDetailScreen(state: widget.state, recipe: r),
-                      ),
-                    ),
+                    onTap: () => _openRecipeDetail(r),
                     padding: const EdgeInsets.all(12),
                     child: Row(
                       children: [
                         SmartCookFoodImage(
                           imagePath: r.imageUrl,
+                          thumbnailPath: r.displayThumbnailUrl,
+                          imageType: r.imageType,
+                          verificationStatus: r.verificationStatus,
                           title: r.name,
-                          width: 74,
-                          height: 70,
+                          width: 68,
+                          height: 68,
                           borderRadius: 13,
                           compact: true,
                         ),
@@ -649,11 +523,16 @@ class _PlannerScreenState extends State<PlannerScreen> {
                                   Text('${r.minutes}p', style: t.caption),
                                 ],
                               ),
-                              const SizedBox(height: 5),
-                              Text(r.name, style: t.h3.copyWith(fontSize: 14.5)),
-                              const SizedBox(height: 3),
+                              const SizedBox(height: 4),
                               Text(
-                                'Dự tính: ${r.costForServings(members)} đ • $members người',
+                                r.name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.h3.copyWith(fontSize: 14.2),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Dự tính: ${formatPlannerVnd(r.costForServings(members))} • $members người',
                                 style: t.caption.copyWith(color: c.primary),
                               ),
                             ],
@@ -667,151 +546,480 @@ class _PlannerScreenState extends State<PlannerScreen> {
               ),
             ),
 
-          if (mealPlan != null)
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(22, 0, 22, 16),
-              sliver: SliverToBoxAdapter(
-                child: Builder(
-                  builder: (context) {
-                    final allIngs = MealPlanner.aggregatedIngredients(
-                      mealPlan,
-                      widget.state.fridgeItems,
-                      dayIndex: scope == 'day' ? selectedDayIndex : null,
-                    );
-                    final missingCount = allIngs.where((e) => !e.inFridge).length;
-                    return SmartCookCard(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+          // 4. Thanh CTA tạo thực đơn AI & Xem trước thực đơn AI
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(22, 2, 22, 14),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                children: [
+                  SmartCookButton(
+                    label: widget.state.mealPlanDraftLoading
+                        ? 'AI đang xây dựng thực đơn...'
+                        : 'Tạo thực đơn thông minh AI',
+                    icon: 'ai',
+                    loading: widget.state.mealPlanDraftLoading,
+                    onPressed: widget.state.mealPlanDraftLoading
+                        ? null
+                        : () => _triggerAiDraft(),
+                  ),
+                  if (widget.state.mealPlanDraftError != null) ...[
+                    const SizedBox(height: 10),
+                    SmartCookCard(
+                      backgroundColor: c.error.withValues(alpha: 0.1),
+                      borderColor: c.error.withValues(alpha: 0.35),
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
                         children: [
-                          InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () => setState(() => ingredientsExpanded = !ingredientsExpanded),
-                            child: Row(
+                          Icon(Icons.error_outline_rounded, color: c.error, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              widget.state.mealPlanDraftError!,
+                              style: t.caption.copyWith(color: c.error),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => _triggerAiDraft(),
+                            child: const Text('Thử lại'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (draftPlan != null) ...[
+                    const SizedBox(height: 14),
+                    PlannerAiPreviewCard(
+                      draft: draftPlan,
+                      dayLabels: daysOfWeek,
+                      initialDayIndex: selectedDayIndex,
+                      onOpenRecipe: _openRecipeDetail,
+                      onSwapSlot: _swapDraftMeal,
+                      onRemoveSlot: widget.state.removeDraftMeal,
+                      onAddDishToDay: (dIdx) => _showRecipePickerSheet(
+                        dayIndex: dIdx,
+                        forDraft: true,
+                      ),
+                      onConfirmSave: _confirmSaveDraft,
+                      onDiscard: widget.state.discardDraftMealPlan,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          // 5. Danh sách đi chợ tự động & đồng bộ
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+            sliver: SliverToBoxAdapter(
+              child: PlannerShoppingSection(
+                state: widget.state,
+                plan: mealPlan,
+                scope: scope,
+                selectedDayIndex: selectedDayIndex,
+                onSyncToShopping: () async {
+                  final navigator = Navigator.of(context);
+                  final messenger = ScaffoldMessenger.of(context);
+                  final shoppingTarget = ShoppingScreen(state: widget.state);
+                  final added = await widget.state.addMealPlanToShopping(
+                    dayIndex: scope == 'day' ? selectedDayIndex : null,
+                  );
+                  if (!mounted) return;
+                  messenger.clearSnackBars();
+                  messenger.showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        added > 0
+                            ? 'Đã thêm $added nguyên liệu cần mua vào danh sách đi chợ.'
+                            : 'Tất cả nguyên liệu cần mua đã có sẵn hoặc đã nằm trong danh sách.',
+                      ),
+                      action: SnackBarAction(
+                        label: 'Xem đi chợ',
+                        onPressed: () => navigator.push(
+                          smartCookPageRoute(navigator.context, shoppingTarget),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                onOpenFullShopping: () => Navigator.push(
+                  context,
+                  smartCookPageRoute(context, ShoppingScreen(state: widget.state)),
+                ),
+                onAddManualShopping: _showAddManualShoppingDialog,
+              ),
+            ),
+          ),
+
+          // 6. Khu vực Tùy chỉnh gợi ý (Mặc định thu gọn, giữ nguyên toàn bộ cài đặt)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 116),
+            sliver: SliverToBoxAdapter(
+              child: SmartCookCard(
+                key: const ValueKey('planner-customization-card'),
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => setState(() => _customizationExpanded = !_customizationExpanded),
+                      child: Row(
+                        children: [
+                          SmartCookSvgIcon('settings', size: 18, color: c.primary),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                SmartCookSvgIcon('ingredient', size: 18, color: c.primary),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text('Tổng nguyên liệu cần chuẩn bị', style: t.label),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        'Còn cần mua $missingCount / tổng ${allIngs.length} nguyên liệu',
-                                        style: t.caption.copyWith(
-                                          color: missingCount > 0 ? c.primary : c.success,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Icon(
-                                  ingredientsExpanded ? Icons.expand_less : Icons.expand_more,
-                                  color: c.textSecondary,
+                                Text('Tùy chỉnh gợi ý', style: t.h3.copyWith(fontSize: 15.5)),
+                                const SizedBox(height: 2),
+                                Text(
+                                  summaryText,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: t.caption,
                                 ),
                               ],
                             ),
                           ),
-                          if (ingredientsExpanded) ...[
-                            const SizedBox(height: 10),
-                            const Divider(height: 1),
-                            const SizedBox(height: 8),
-                            if (allIngs.isEmpty)
-                              Text('Chưa có nguyên liệu nào.', style: t.caption)
-                            else
-                              ...allIngs.map(
-                                (ing) => Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 4),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          '${ing.name} (${_formatQtyText(ing.amount)} ${ing.unit})',
-                                          style: t.bodySmall.copyWith(color: c.textPrimary),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                        decoration: BoxDecoration(
-                                          color: ing.inFridge
-                                              ? c.success.withValues(alpha: 0.14)
-                                              : c.primarySoft,
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        child: Text(
-                                          ing.inFridge ? 'Có sẵn' : 'Cần mua',
-                                          style: t.caption.copyWith(
-                                            color: ing.inFridge ? c.success : c.primary,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
+                          const SizedBox(width: 8),
+                          Text(
+                            _customizationExpanded ? 'Thu gọn' : 'Hiện thêm',
+                            style: t.caption.copyWith(
+                              color: c.primary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            _customizationExpanded ? Icons.expand_less : Icons.expand_more,
+                            color: c.primary,
+                            size: 20,
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_customizationExpanded) ...[
+                      const SizedBox(height: 14),
+                      const Divider(height: 1),
+                      const SizedBox(height: 14),
+                      if (scope == 'week')
+                        SmartCookTextField(
+                          key: const ValueKey('weekly-budget-field'),
+                          controller: budget,
+                          label: 'Ngân sách trong tuần (VNĐ)',
+                          hint: 'Ví dụ: 500000',
+                          keyboardType: TextInputType.number,
+                        )
+                      else
+                        SmartCookTextField(
+                          key: const ValueKey('daily-budget-field'),
+                          controller: dailyBudget,
+                          label: 'Ngân sách cho ${daysOfWeek[selectedDayIndex]} (VNĐ)',
+                          hint: 'Ví dụ: 100000',
+                          keyboardType: TextInputType.number,
+                        ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(child: Text('Số thành viên', style: t.label)),
+                          IconButton(
+                            onPressed: members > 1 ? () => setState(() => members--) : null,
+                            icon: SmartCookSvgIcon('minus', size: 15, color: c.primary),
+                          ),
+                          Text('$members người', style: t.label.copyWith(color: c.primary)),
+                          IconButton(
+                            onPressed: () => setState(() => members++),
+                            icon: SmartCookSvgIcon('plus', size: 15, color: c.primary),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          Expanded(child: Text('Thời gian nấu tối đa', style: t.label)),
+                          DropdownButton<String>(
+                            value: duration,
+                            underline: const SizedBox(),
+                            dropdownColor: c.surface,
+                            items: ['20 phút', '30 phút', '45 phút', 'Không giới hạn']
+                                .map((e) => DropdownMenuItem(value: e, child: Text(e, style: t.bodySmall)))
+                                .toList(),
+                            onChanged: (v) => setState(() => duration = v ?? duration),
+                          ),
+                        ],
+                      ),
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: prioritizeFridge,
+                          activeThumbColor: c.primary,
+                          title: Text('Ưu tiên nguyên liệu trong tủ lạnh', style: t.label),
+                          onChanged: (v) => setState(() => prioritizeFridge = v),
+                        ),
+                      ),
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: applyFamilyFilter,
+                          activeThumbColor: c.primary,
+                          title: Text('Áp dụng nhu cầu & dị ứng gia đình', style: t.label),
+                          subtitle: Text(
+                            widget.state.hasFamilyPersonalization
+                                ? '${widget.state.familyMembers.length} thành viên • ${widget.state.allFamilyAllergies.length} dị ứng'
+                                : 'Chưa có hồ sơ gia đình • Nhấn bên dưới để thiết lập',
+                            style: t.caption,
+                          ),
+                          onChanged: (v) => setState(() => applyFamilyFilter = v),
+                        ),
+                      ),
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: budgetSaver,
+                          activeThumbColor: c.primary,
+                          title: Text('Thực đơn tiết kiệm', style: t.label),
+                          subtitle: Text(
+                            'Ưu tiên món chi phí thấp và tính mức tiết kiệm so với thực đơn thường.',
+                            style: t.caption,
+                          ),
+                          onChanged: (v) => setState(() => budgetSaver = v),
+                        ),
+                      ),
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: includeSnack,
+                          activeThumbColor: c.primary,
+                          title: Text('Bao gồm bữa phụ nhẹ', style: t.label),
+                          onChanged: (v) => setState(() => includeSnack = v),
+                        ),
+                      ),
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: syncToShopping,
+                          activeThumbColor: c.primary,
+                          title: Text('Tự động thêm nguyên liệu vào Đi chợ', style: t.label),
+                          subtitle: Text(
+                            'Khi bật, xác nhận lưu thực đơn tuần sẽ tự đồng bộ Danh sách đi chợ.',
+                            style: t.caption,
+                          ),
+                          onChanged: (v) => setState(() => syncToShopping = v),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () => Navigator.push(
+                                  context,
+                                  smartCookPageRoute(
+                                    context,
+                                    FamilyPersonalizationScreen(
+                                      state: widget.state,
+                                      initialTabIndex: 1,
+                                    ),
+                                  ),
+                                ),
+                                icon: SmartCookSvgIcon('community', size: 16, color: c.primary),
+                                label: Text(
+                                  widget.state.familyMembers.isEmpty
+                                      ? 'Thiết lập hồ sơ gia đình & dị ứng'
+                                      : 'Quản lý ${widget.state.familyMembers.length} thành viên gia đình',
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: c.primary,
+                                  side: BorderSide(color: c.primary.withValues(alpha: 0.4)),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
                                   ),
                                 ),
                               ),
+                            ),
+                            if (widget.state.familyMembers.isNotEmpty &&
+                                members != widget.state.familyMembers.length) ...[
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () => setState(
+                                  () => members = widget.state.familyMembers.length,
+                                ),
+                                child: Text('Dùng ${widget.state.familyMembers.length} người'),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
-                    );
-                  },
+                    ],
+                  ],
                 ),
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 30),
-            sliver: SliverToBoxAdapter(
-              child: Column(
-                children: [
-                  if (mealPlan != null) ...[
-                    SmartCookButton(
-                      label: 'Tạo danh sách đi chợ từ thực đơn',
-                      icon: 'plus',
-                      onPressed: () async {
-                        final added = await widget.state.addMealPlanToShopping(
-                          dayIndex: scope == 'day' ? selectedDayIndex : null,
-                        );
-                        if (!context.mounted) return;
-                        final messenger = ScaffoldMessenger.of(context);
-                        messenger.clearSnackBars();
-                        messenger.showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              added > 0
-                                  ? 'Đã thêm $added nguyên liệu cần mua vào danh sách đi chợ.'
-                                  : 'Tất cả nguyên liệu cần mua đã có sẵn hoặc đã nằm trong danh sách.',
-                            ),
-                            action: SnackBarAction(
-                              label: 'Xem đi chợ',
-                              onPressed: () {
-                                Navigator.push(
-                                  context,
-                                  smartCookPageRoute(context, ShoppingScreen(state: widget.state)),
-                                );
-                              },
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-                  SmartCookButton(
-                    label: 'Mở danh sách đi chợ từ thực đơn này',
-                    icon: 'cart',
-                    secondary: true,
-                    onPressed: () => Navigator.push(
-                      context,
-                      smartCookPageRoute(context, ShoppingScreen(state: widget.state)),
-                    ),
-                  ),
-                ],
+class _RecipePickerSheet extends StatefulWidget {
+  const _RecipePickerSheet({
+    required this.state,
+    required this.dayLabel,
+    required this.initialSlot,
+  });
+
+  final AppState state;
+  final String dayLabel;
+  final MealSlot initialSlot;
+
+  @override
+  State<_RecipePickerSheet> createState() => _RecipePickerSheetState();
+}
+
+class _RecipePickerSheetState extends State<_RecipePickerSheet> {
+  late MealSlot selectedSlot;
+  final TextEditingController searchCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    selectedSlot = widget.initialSlot;
+  }
+
+  @override
+  void dispose() {
+    searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.scColors;
+    final t = context.scText;
+    final q = searchCtrl.text.trim().toLowerCase();
+    final safeRecipes = widget.state.recipes.where((r) {
+      if (widget.state.hasFamilyPersonalization &&
+          widget.state.mealPlanApplyFamilyFilter &&
+          !widget.state.recipeFitsFamily(r)) {
+        return false;
+      }
+      if (q.isEmpty) return true;
+      return r.name.toLowerCase().contains(q) || r.category.toLowerCase().contains(q);
+    }).toList();
+    final listHeight = (MediaQuery.sizeOf(context).height * 0.42).clamp(200.0, 380.0);
+
+    return SmartCookGlassSheetContainer(
+      level: LiquidGlassLevel.modal,
+      maxHeightFactor: 0.84,
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('Thêm món cho ${widget.dayLabel}', style: t.h3),
               ),
-            ),
+              IconButton(
+                onPressed: () => Navigator.pop(context),
+                visualDensity: VisualDensity.compact,
+                icon: const SmartCookSvgIcon('close', size: 18),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: MealSlot.values.map((slot) {
+              final active = selectedSlot == slot;
+              return ChoiceChip(
+                label: Text(slot.label),
+                selected: active,
+                onSelected: (_) => setState(() => selectedSlot = slot),
+                selectedColor: c.primary,
+                backgroundColor: c.surface,
+                side: BorderSide(color: active ? c.primary : c.divider),
+                labelStyle: t.caption.copyWith(
+                  color: active ? c.buttonPrimaryFg : c.textSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 10),
+          SmartCookTextField(
+            controller: searchCtrl,
+            label: 'Tìm công thức trong thư viện',
+            hint: 'Nhập tên món hoặc bữa...',
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: listHeight,
+            child: safeRecipes.isEmpty
+                ? Center(
+                    child: Text(
+                      'Không tìm thấy công thức phù hợp bộ lọc hiện tại.',
+                      style: t.caption,
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: safeRecipes.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (_, idx) {
+                      final r = safeRecipes[idx];
+                      return SmartCookCard(
+                        onTap: () => Navigator.pop(context, (recipe: r, slot: selectedSlot)),
+                        glassLevel: LiquidGlassLevel.premium,
+                        backgroundColor: c.surface,
+                        padding: const EdgeInsets.all(10),
+                        child: Row(
+                          children: [
+                            SmartCookFoodImage(
+                              imagePath: r.imageUrl,
+                              thumbnailPath: r.displayThumbnailUrl,
+                              imageType: r.imageType,
+                              verificationStatus: r.verificationStatus,
+                              title: r.name,
+                              width: 52,
+                              height: 52,
+                              borderRadius: 10,
+                              compact: true,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    r.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: t.label,
+                                  ),
+                                  Text(
+                                    '${r.minutes}p • ${r.difficulty} • ${formatPlannerVnd(r.cost)}',
+                                    style: t.caption,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(Icons.add_circle_rounded, color: c.primary, size: 22),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),

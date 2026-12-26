@@ -51,7 +51,10 @@ class _FollowListScreenState extends State<FollowListScreen> {
             .map((e) => SocialUserCard.fromJson(e as Map<String, dynamic>, baseUrl: widget.state.api.baseUrl))
             .toList();
       } else {
-        _users = [];
+        _users = widget.state.getOfflineFollowList(
+          widget.userId,
+          showFollowers: widget.showFollowers,
+        );
       }
     } catch (e) {
       _error = e.toString().replaceFirst('Exception: ', '');
@@ -202,6 +205,7 @@ class _SocialUserTileState extends State<SocialUserTile> {
                     userId: u.id,
                     initialName: u.fullName,
                     initialAvatarUrl: u.avatarUrl,
+                    initialUser: u,
                   ),
                 ),
               ).then((_) {
@@ -213,27 +217,71 @@ class _SocialUserTileState extends State<SocialUserTile> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          SmartCookAvatar(
-            name: u.fullName,
-            imagePath: u.avatarUrl,
-            size: 50,
-            radius: 17,
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              SmartCookAvatar(
+                name: u.fullName,
+                imagePath: u.avatarUrl,
+                size: 52,
+                radius: 18,
+              ),
+              if (u.isChef)
+                Positioned(
+                  right: -2,
+                  bottom: -2,
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: c.primary,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: c.surface, width: 1.5),
+                    ),
+                    child: SmartCookSvgIcon('chef-hat', size: 10, color: c.buttonPrimaryFg),
+                  ),
+                ),
+            ],
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  u.fullName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: t.label.copyWith(fontSize: 14.5),
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      u.fullName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.label.copyWith(fontSize: 14.5),
+                    ),
+                    if (u.roleBadge != null && u.roleBadge!.isNotEmpty)
+                      ScTag(
+                        u.roleBadge!,
+                        color: u.isChef
+                            ? c.primarySoft
+                            : c.surfaceSecondary,
+                        textColor: u.isChef ? c.primaryDeep : c.textSecondary,
+                      ),
+                    if (u.isDemo)
+                      ScTag(
+                        'Mẫu',
+                        color: c.accent.withValues(alpha: c.isDark ? 0.18 : 0.12),
+                        textColor: c.accent,
+                      ),
+                  ],
                 ),
-                if (u.username != null && u.username!.isNotEmpty) ...[
-                  const SizedBox(height: 1),
+                if ((u.username != null && u.username!.isNotEmpty) ||
+                    (u.specialty != null && u.specialty!.isNotEmpty)) ...[
+                  const SizedBox(height: 2),
                   Text(
-                    '@${u.username}',
+                    [
+                      if (u.username != null && u.username!.isNotEmpty) '@${u.username}',
+                      if (u.specialty != null && u.specialty!.isNotEmpty) u.specialty!,
+                    ].join(' • '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: t.caption.copyWith(color: c.primary),
@@ -255,7 +303,8 @@ class _SocialUserTileState extends State<SocialUserTile> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      '${u.followersCount} người theo dõi',
+                      '${u.followersCount} người theo dõi'
+                      '${u.postsCount > 0 ? ' • ${u.postsCount} bài viết' : ''}',
                       style: t.caption,
                     ),
                     if (u.isMutualFollow)

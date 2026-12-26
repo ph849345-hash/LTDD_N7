@@ -40,6 +40,7 @@ public class BoSuuTapMonAn {
     public LocalDateTime getCreatedAt() { return createdAt; }
 
     public static class Pk implements Serializable {
+        private static final long serialVersionUID = 1L;
         private UUID collectionId;
         private UUID recipeId;
 

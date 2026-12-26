@@ -8,8 +8,12 @@ import '../core/app_theme.dart';
 import '../models/app_models.dart';
 import '../models/nutrition_models.dart';
 import '../services/nutrition_api.dart';
+import '../services/voice_service.dart';
 import '../state/app_state.dart';
+import '../widgets/ai_cards.dart';
 import '../widgets/common.dart';
+import '../widgets/horizontal_bar.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
 import 'community_screen.dart';
 import 'food_diary_screen.dart';
@@ -115,6 +119,11 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   }
 
   int _initialSecondsForStep(int stepIndex) {
+    if (stepIndex >= 0 &&
+        stepIndex < widget.recipe.stepDurations.length &&
+        widget.recipe.stepDurations[stepIndex] > 0) {
+      return widget.recipe.stepDurations[stepIndex] * 60;
+    }
     if (stepIndex < 0 || stepIndex >= widget.recipe.steps.length) {
       return (stepIndex + 1) * 120;
     }
@@ -246,101 +255,93 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
     final steps = widget.recipe.steps;
     SmartCookBottomSheet.show<void>(
       context: context,
+      wrapWithGlassFrame: true,
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
       builder: (ctx) {
         final c = ctx.scColors;
         final t = ctx.scText;
-        return Container(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+        return SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(child: Text('Danh sách các bước', style: t.h3)),
-                      IconButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        icon: const SmartCookSvgIcon('close', size: 18),
-                      ),
-                    ],
+                  Expanded(child: Text('Danh sách các bước', style: t.h3)),
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: const SmartCookSvgIcon('close', size: 18),
                   ),
-                  Text(
-                    'Đã xong ${_completedSteps.length}/${steps.length} bước • Nhấn vào bước để chuyển nhanh',
-                    style: t.caption,
-                  ),
-                  const SizedBox(height: 12),
-                  ...List.generate(steps.length, (i) {
-                    final done = _completedSteps.contains(i);
-                    final active = i == currentStep;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: SmartCookCard(
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          _jumpToStep(i);
-                        },
-                        backgroundColor: active ? c.primarySoft : c.surface,
-                        borderColor: active ? c.primary : c.divider,
-                        padding: const EdgeInsets.all(12),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              width: 26,
-                              height: 26,
-                              decoration: BoxDecoration(
-                                color: done ? c.success : (active ? c.primary : c.surfaceSecondary),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Center(
-                                child: done
-                                    ? const SmartCookSvgIcon('check', size: 14, color: Colors.white)
-                                    : Text(
-                                        '${i + 1}',
-                                        style: t.caption.copyWith(
-                                          color: active ? c.buttonPrimaryFg : c.textPrimary,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Text('Bước ${i + 1}', style: t.label),
-                                      const SizedBox(width: 8),
-                                      Text(_stepDurationLabel(i), style: t.caption.copyWith(color: c.primary)),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    steps[i],
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: t.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }),
                 ],
               ),
-            ),
+              Text(
+                'Đã xong ${_completedSteps.length}/${steps.length} bước • Nhấn vào bước để chuyển nhanh',
+                style: t.caption,
+              ),
+              const SizedBox(height: 12),
+              ...List.generate(steps.length, (i) {
+                final done = _completedSteps.contains(i);
+                final active = i == currentStep;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: SmartCookCard(
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _jumpToStep(i);
+                    },
+                    backgroundColor: active ? c.primarySoft : c.surface,
+                    borderColor: active ? c.primary : c.divider,
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: 26,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            color: done ? c.success : (active ? c.primary : c.surfaceSecondary),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Center(
+                            child: done
+                                ? const SmartCookSvgIcon('check', size: 14, color: Colors.white)
+                                : Text(
+                                    '${i + 1}',
+                                    style: t.caption.copyWith(
+                                      color: active ? c.buttonPrimaryFg : c.textPrimary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text('Bước ${i + 1}', style: t.label),
+                                  const SizedBox(width: 8),
+                                  Text(_stepDurationLabel(i), style: t.caption.copyWith(color: c.primary)),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                steps[i],
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ],
           ),
         );
       },
@@ -362,53 +363,45 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
     ];
     SmartCookBottomSheet.show<void>(
       context: context,
+      wrapWithGlassFrame: true,
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
       builder: (ctx) {
         final c = ctx.scColors;
         final t = ctx.scText;
-        return Container(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+        return SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      SmartCookSvgIcon('lightbulb', size: 20, color: c.accent),
-                      const SizedBox(width: 8),
-                      Expanded(child: Text('Xử lý lỗi khi nấu', style: t.h3)),
-                      IconButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        icon: const SmartCookSvgIcon('close', size: 18),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  ...rescues.map(
-                    (r) => Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: SmartCookCard(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(r.title, style: t.label.copyWith(color: c.primary)),
-                            const SizedBox(height: 4),
-                            Text(r.fix, style: t.bodySmall.copyWith(color: c.textPrimary)),
-                          ],
-                        ),
-                      ),
-                    ),
+                  SmartCookSvgIcon('lightbulb', size: 20, color: c.accent),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Xử lý lỗi khi nấu', style: t.h3)),
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: const SmartCookSvgIcon('close', size: 18),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 8),
+              ...rescues.map(
+                (r) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: SmartCookCard(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(r.title, style: t.label.copyWith(color: c.primary)),
+                        const SizedBox(height: 4),
+                        Text(r.fix, style: t.bodySmall.copyWith(color: c.textPrimary)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         );
       },
@@ -460,6 +453,173 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
     }
   }
 
+  void _openCookingAiAssistantSheet() {
+    final stepText = widget.recipe.steps.isNotEmpty
+        ? widget.recipe.steps[currentStep]
+        : 'Chế biến món ${widget.recipe.name}';
+    final qCtrl = TextEditingController();
+    String? aiReply;
+    Map<String, dynamic>? timerSugg;
+    Map<String, dynamic>? tipAction;
+    bool busy = false;
+
+    Future<void> ask(String prompt, StateSetter setSheetState) async {
+      final q = prompt.trim();
+      if (q.isEmpty || busy) return;
+      setSheetState(() {
+        busy = true;
+        qCtrl.clear();
+      });
+      final appState = widget.state;
+      if (appState != null && appState.api.isConfigured && appState.isLoggedIn) {
+        try {
+          final res = await appState.api.chatWithAi(
+            q,
+            context: {
+              'cookingRecipeId': widget.recipe.id,
+              'cookingRecipeName': widget.recipe.name,
+              'currentStep': currentStep + 1,
+              'currentStepText': stepText,
+              'inCookingMode': true,
+            },
+          );
+          setSheetState(() {
+            aiReply = (res['richReply'] ?? res['reply'] ?? '').toString();
+            timerSugg = res['timerSuggestion'] is Map
+                ? Map<String, dynamic>.from(res['timerSuggestion'] as Map)
+                : null;
+            tipAction = res['actionPreview'] is Map
+                ? Map<String, dynamic>.from(res['actionPreview'] as Map)
+                : null;
+            busy = false;
+          });
+          return;
+        } catch (_) {}
+      }
+      final lower = q.toLowerCase();
+      String offlineAns;
+      if (lower.contains('mặn')) {
+        offlineAns = '🛟 **Xử lý nhanh món bị mặn:** Cho 3–4 lát khoai tây sống hoặc đậu hũ trắng đun thêm 5 phút, hoặc pha loãng nhẹ bằng nước sôi ấm.';
+      } else if (lower.contains('khét') || lower.contains('cháy')) {
+        offlineAns = '⚠️ **Cứu món hơi cháy:** Ngừng đun ngay, gắp phần trên sang nồi sạch (tuyệt đối không cạo lớp khét đáy nồi).';
+      } else if (lower.contains('chín') || lower.contains('an toàn')) {
+        offlineAns = '🌡️ **An toàn thực phẩm:** Thịt gia cầm cần đạt nhiệt độ lõi **74°C**, thịt heo/cá chín kỹ **63°C+** (nước ép trong, không còn màu hồng sống).';
+      } else {
+        offlineAns = '👨‍🍳 Ở **Bước ${currentStep + 1}** (*$stepText*), bạn hãy giữ lửa vừa và chuẩn bị sẵn gia vị từ trước để kịp nêm đúng độ nhé!';
+      }
+      Map<String, dynamic>? offlineTimer;
+      if (lower.contains('hẹn giờ')) {
+        offlineTimer = {'seconds': 300, 'label': 'Hẹn giờ ${widget.recipe.name}'};
+      }
+      setSheetState(() {
+        aiReply = offlineAns;
+        timerSugg = offlineTimer;
+        busy = false;
+      });
+    }
+
+    SmartCookBottomSheet.show<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final t = ctx.scText;
+          return Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+            child: LiquidGlassBox(
+              level: LiquidGlassLevel.premium,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Trợ lý AI Cooking Mode • Bước ${currentStep + 1}', style: t.h3),
+                    const SizedBox(height: 6),
+                    Text(stepText, style: t.caption, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in const [
+                          'Khi nào cho gia vị vào?',
+                          'Cách kiểm tra thịt chín an toàn?',
+                          'Món hơi mặn thì cứu sao?',
+                          'Hẹn giờ 5 phút',
+                        ])
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(preset, style: t.caption),
+                            onPressed: busy ? null : () => ask(preset, setSheetState),
+                          ),
+                      ],
+                    ),
+                    if (busy) ...[
+                      const SizedBox(height: 10),
+                      const LinearProgressIndicator(minHeight: 3),
+                    ],
+                    if (aiReply != null) ...[
+                      const SizedBox(height: 10),
+                      LiquidGlassBox(
+                        level: LiquidGlassLevel.subtle,
+                        useBackdropFilter: false,
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        borderRadius: BorderRadius.circular(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            FormattedAiMessage(text: aiReply!),
+                            if (timerSugg != null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: AiCookingTimerCard(
+                                  initialSeconds: (timerSugg!['seconds'] as num?)?.toInt() ?? 300,
+                                  label: timerSugg!['label']?.toString() ?? 'Hẹn giờ nấu',
+                                ),
+                              ),
+                            if (tipAction != null && widget.state != null)
+                              AiActionPreviewCard(
+                                state: widget.state!,
+                                actionPreview: tipAction!,
+                                onActionUpdated: (updated) =>
+                                    setSheetState(() => tipAction = updated),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: qCtrl,
+                            decoration: const InputDecoration(
+                              hintText: 'Hỏi sự cố, lửa, thay gia vị ở bước này...',
+                              isDense: true,
+                            ),
+                            onSubmitted: (v) => ask(v, setSheetState),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: busy ? null : () => ask(qCtrl.text, setSheetState),
+                          child: const Text('Hỏi'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ).whenComplete(qCtrl.dispose);
+  }
+
   void _prevStep() {
     if (currentStep > 0) {
       setState(() => currentStep--);
@@ -489,6 +649,9 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
 
     showDialog<void>(
       context: context,
+      barrierColor: Colors.black.withValues(
+        alpha: context.scColors.isDark ? 0.66 : 0.46,
+      ),
       builder: (_) => _StepCompletionDialog(
         recipe: widget.recipe,
         state: widget.state,
@@ -510,12 +673,8 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
             if (message != null && message.isNotEmpty) {
               ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
             }
-            final shared = await showModalBottomSheet<String>(
+            final shared = await SmartCookBottomSheet.show<String>(
               context: context,
-              isScrollControlled: true,
-              useSafeArea: true,
-              enableDrag: true,
-              backgroundColor: Colors.transparent,
               builder: (_) => CreateCommunityPostSheet(
                 state: state,
                 preselectedDish: widget.recipe.name,
@@ -613,6 +772,21 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Đọc hướng dẫn bước này',
+            onPressed: () {
+              final txt = widget.recipe.steps.isNotEmpty
+                  ? 'Bước ${currentStep + 1}: ${widget.recipe.steps[currentStep]}'
+                  : 'Thực hiện món ${widget.recipe.name}';
+              smartCookVoiceService.speak(txt);
+            },
+            icon: const SmartCookSvgIcon('play', size: 17),
+          ),
+          IconButton(
+            tooltip: 'Trợ lý AI nấu cùng',
+            onPressed: _openCookingAiAssistantSheet,
+            icon: SmartCookSvgIcon('ai', size: 19, color: c.primary),
+          ),
+          IconButton(
             tooltip: 'Danh sách các bước',
             onPressed: _showStepsOverviewSheet,
             icon: const SmartCookSvgIcon('recipe', size: 19),
@@ -656,39 +830,38 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
                 ),
               ),
               const SizedBox(height: 10),
-              SizedBox(
-                height: 36,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: totalSteps,
-                  separatorBuilder: (_, __) => const SizedBox(width: 6),
-                  itemBuilder: (_, i) {
-                    final selected = i == currentStep;
-                    final done = _completedSteps.contains(i);
-                    return ChoiceChip(
-                      avatar: done
-                          ? SmartCookSvgIcon(
-                              'check',
-                              size: 13,
-                              color: selected ? c.buttonPrimaryFg : c.success,
-                            )
-                          : null,
-                      label: Text('B${i + 1}'),
-                      selected: selected,
-                      onSelected: (_) => _jumpToStep(i),
-                      visualDensity: VisualDensity.compact,
-                      selectedColor: c.primary,
-                      backgroundColor: done ? c.success.withValues(alpha: 0.12) : c.surface,
-                      side: BorderSide(
-                        color: selected ? c.primary : (done ? c.success : c.divider),
-                      ),
-                      labelStyle: t.caption.copyWith(
-                        color: selected ? c.buttonPrimaryFg : (done ? c.success : c.textPrimary),
-                        fontWeight: FontWeight.w700,
-                      ),
-                    );
-                  },
-                ),
+              SmartCookHorizontalStrip(
+                key: const ValueKey('step-cooking-chips'),
+                height: 40,
+                spacing: 6,
+                selectedIndex: currentStep,
+                itemCount: totalSteps,
+                itemBuilder: (_, i) {
+                  final selected = i == currentStep;
+                  final done = _completedSteps.contains(i);
+                  return ChoiceChip(
+                    avatar: done
+                        ? SmartCookSvgIcon(
+                            'check',
+                            size: 13,
+                            color: selected ? c.buttonPrimaryFg : c.success,
+                          )
+                        : null,
+                    label: Text('B${i + 1}'),
+                    selected: selected,
+                    onSelected: (_) => _jumpToStep(i),
+                    visualDensity: VisualDensity.compact,
+                    selectedColor: c.primary,
+                    backgroundColor: done ? c.success.withValues(alpha: 0.12) : c.surface,
+                    side: BorderSide(
+                      color: selected ? c.primary : (done ? c.success : c.divider),
+                    ),
+                    labelStyle: t.caption.copyWith(
+                      color: selected ? c.buttonPrimaryFg : (done ? c.success : c.textPrimary),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 12),
               Expanded(
@@ -1410,6 +1583,7 @@ class _StepCompletionDialogState extends State<_StepCompletionDialog> {
         if (outcome.rawFridgeItems != null) {
           state.syncFridgeFromRawJson(outcome.rawFridgeItems!);
         }
+        await state.markRecipeCompletedManually(widget.recipe, silent: true);
         final didDeduct = outcome.result.fridgeDeducted || outcome.result.alreadyDeducted;
         final didDiary = outcome.result.diarySaved || outcome.result.alreadySavedToDiary;
         widget.onFlagsUpdated(didDeduct, didDiary);
@@ -1437,185 +1611,217 @@ class _StepCompletionDialogState extends State<_StepCompletionDialog> {
         ? '${_eatenServings.toInt()}'
         : _eatenServings.toStringAsFixed(1);
 
-    return AlertDialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      titlePadding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
-      contentPadding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
-      actionsPadding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-      title: Row(
-        children: [
-          SmartCookSvgIcon('chef-hat', color: c.primary, size: 22),
-          const SizedBox(width: 8),
-          const Expanded(child: Text('Hoàn thành món ăn')),
-        ],
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+    final bodyWidget = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: c.primarySoft,
-                borderRadius: BorderRadius.circular(SmartCookRadius.md),
-                border: Border.all(color: c.primary.withValues(alpha: 0.35)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Tổng món (${widget.cookedServings} phần): ${widget.summary.total.calories.round()} kcal',
-                    style: t.caption.copyWith(color: c.textSecondary),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Đã ăn ($eatenLabel phần): ${eaten.calories.round()} kcal',
-                    style: t.h3.copyWith(fontSize: 15.5, color: c.isDark ? c.primary : c.primaryDeep),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Đạm ${eaten.protein}g • Carb ${eaten.carb}g • Béo ${eaten.fat}g • Xơ ${eaten.fiber}g • Natri ${eaten.sodiumMg.round()}mg',
-                    style: t.caption.copyWith(fontSize: 11, color: c.textPrimary),
-                  ),
-                ],
-              ),
-            ),
-            if (widget.state != null) ...[
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(child: Text('Khẩu phần đã ăn:', style: t.label.copyWith(fontSize: 12.5))),
-                  SizedBox(
-                    width: 66,
-                    height: 32,
-                    child: TextField(
-                      controller: _eatenCtrl,
-                      enabled: !_busy,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      textAlign: TextAlign.center,
-                      style: t.caption.copyWith(color: c.textPrimary, fontWeight: FontWeight.w700),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      onChanged: (raw) {
-                        final parsed = double.tryParse(raw.replaceAll(',', '.').trim());
-                        if (parsed != null && parsed > 0) {
-                          setState(() => _eatenServings = parsed);
-                        }
-                      },
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [0.5, 1.0, 1.5, 2.0].map((v) {
-                  final selected = (_eatenServings - v).abs() < 0.01;
-                  final lbl = v == v.roundToDouble() ? '${v.toInt()} phần' : '$v phần';
-                  return ChoiceChip(
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    label: Text(
-                      lbl,
-                      style: t.caption.copyWith(
-                        fontSize: 11.5,
-                        color: selected ? c.buttonPrimaryFg : c.textPrimary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    selected: selected,
-                    selectedColor: c.primary,
-                    checkmarkColor: c.buttonPrimaryFg,
-                    onSelected: _busy
-                        ? null
-                        : (_) => setState(() {
-                              _eatenServings = v;
-                              _eatenCtrl.text = v == v.roundToDouble() ? '${v.toInt()}' : '$v';
-                            }),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text('Bữa:', style: t.caption.copyWith(fontWeight: FontWeight.w700)),
-                  ...const [
-                    ('sang', 'Sáng'),
-                    ('trua', 'Trưa'),
-                    ('toi', 'Tối'),
-                    ('phu', 'Phụ'),
-                  ].map((pair) {
-                    final selected = _mealType == pair.$1;
-                    return ChoiceChip(
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      label: Text(
-                        pair.$2,
-                        style: t.caption.copyWith(
-                          fontSize: 11.5,
-                          color: selected ? c.buttonPrimaryFg : c.textPrimary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      selected: selected,
-                      selectedColor: c.primary,
-                      checkmarkColor: c.buttonPrimaryFg,
-                      onSelected: _busy ? null : (_) => setState(() => _mealType = pair.$1),
-                    );
-                  }),
-                ],
-              ),
-              const SizedBox(height: 8),
-              _CompactCheckRow(
-                value: widget.alreadyDeductedFridge ? true : _deductFromFridge,
-                enabled: !_busy && !widget.alreadyDeductedFridge,
-                title: 'Tự động trừ nguyên liệu đã dùng khỏi Tủ lạnh',
-                subtitle: widget.alreadyDeductedFridge ? 'Đã trừ cho phiên nấu này' : null,
-                onChanged: (v) => setState(() => _deductFromFridge = v),
-              ),
-              const SizedBox(height: 4),
-              _CompactCheckRow(
-                value: widget.alreadySavedDiary ? true : _saveToDiary,
-                enabled: !_busy && !widget.alreadySavedDiary,
-                title: 'Lưu vào Nhật ký dinh dưỡng',
-                subtitle: widget.alreadySavedDiary
-                    ? 'Đã lưu cho phiên nấu này'
-                    : '${eaten.calories.round()} kcal • ${NutritionApi.mealLabelOf(_mealType)}',
-                onChanged: (v) => setState(() => _saveToDiary = v),
-              ),
-              const SizedBox(height: 10),
-              SmartCookButton(
-                label: _busy ? 'Đang cập nhật...' : 'Chụp ảnh & Khoe thành phẩm',
-                icon: 'camera',
-                height: 44,
-                onPressed: _busy ? null : () => _submit(openShareSheet: true),
-              ),
-            ],
+            SmartCookSvgIcon('chef-hat', color: c.primary, size: 22),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Hoàn thành món ăn', style: t.h2)),
           ],
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _busy ? null : () => _submit(openShareSheet: false),
-          child: Text(
-            _busy
-                ? 'Đang cập nhật...'
-                : (_deductFromFridge && !widget.alreadyDeductedFridge
-                    ? 'Hoàn tất & Trừ tủ lạnh'
-                    : (_saveToDiary && !widget.alreadySavedDiary ? 'Hoàn tất & Lưu nhật ký' : 'Hoàn tất')),
-            style: t.label.copyWith(color: c.primary),
+        const SizedBox(height: 10),
+        Flexible(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: c.primarySoft,
+                    borderRadius: BorderRadius.circular(SmartCookRadius.md),
+                    border: Border.all(color: c.primary.withValues(alpha: 0.35)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Tổng món (${widget.cookedServings} phần): ${widget.summary.total.calories.round()} kcal',
+                        style: t.caption.copyWith(color: c.textSecondary),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Đã ăn ($eatenLabel phần): ${eaten.calories.round()} kcal',
+                        style: t.h3.copyWith(fontSize: 15.5, color: c.isDark ? c.primary : c.primaryDeep),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Đạm ${eaten.protein}g • Carb ${eaten.carb}g • Béo ${eaten.fat}g • Xơ ${eaten.fiber}g • Natri ${eaten.sodiumMg.round()}mg',
+                        style: t.caption.copyWith(fontSize: 11, color: c.textPrimary),
+                      ),
+                    ],
+                  ),
+                ),
+                if (widget.state != null) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: Text('Khẩu phần đã ăn:', style: t.label.copyWith(fontSize: 12.5))),
+                      SizedBox(
+                        width: 66,
+                        height: 32,
+                        child: TextField(
+                          controller: _eatenCtrl,
+                          enabled: !_busy,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          textAlign: TextAlign.center,
+                          style: t.caption.copyWith(color: c.textPrimary, fontWeight: FontWeight.w700),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onChanged: (raw) {
+                            final parsed = double.tryParse(raw.replaceAll(',', '.').trim());
+                            if (parsed != null && parsed > 0) {
+                              setState(() => _eatenServings = parsed);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [0.5, 1.0, 1.5, 2.0].map((v) {
+                      final selected = (_eatenServings - v).abs() < 0.01;
+                      final lbl = v == v.roundToDouble() ? '${v.toInt()} phần' : '$v phần';
+                      return ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        label: Text(
+                          lbl,
+                          style: t.caption.copyWith(
+                            fontSize: 11.5,
+                            color: selected ? c.buttonPrimaryFg : c.textPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        selected: selected,
+                        selectedColor: c.primary,
+                        checkmarkColor: c.buttonPrimaryFg,
+                        onSelected: _busy
+                            ? null
+                            : (_) => setState(() {
+                                  _eatenServings = v;
+                                  _eatenCtrl.text = v == v.roundToDouble() ? '${v.toInt()}' : '$v';
+                                }),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text('Bữa:', style: t.caption.copyWith(fontWeight: FontWeight.w700)),
+                      ...const [
+                        ('sang', 'Sáng'),
+                        ('trua', 'Trưa'),
+                        ('toi', 'Tối'),
+                        ('phu', 'Phụ'),
+                      ].map((pair) {
+                        final selected = _mealType == pair.$1;
+                        return ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          label: Text(
+                            pair.$2,
+                            style: t.caption.copyWith(
+                              fontSize: 11.5,
+                              color: selected ? c.buttonPrimaryFg : c.textPrimary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          selected: selected,
+                          selectedColor: c.primary,
+                          checkmarkColor: c.buttonPrimaryFg,
+                          onSelected: _busy ? null : (_) => setState(() => _mealType = pair.$1),
+                        );
+                      }),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  _CompactCheckRow(
+                    value: widget.alreadyDeductedFridge ? true : _deductFromFridge,
+                    enabled: !_busy && !widget.alreadyDeductedFridge,
+                    title: 'Tự động trừ nguyên liệu đã dùng khỏi Tủ lạnh',
+                    subtitle: widget.alreadyDeductedFridge ? 'Đã trừ cho phiên nấu này' : null,
+                    onChanged: (v) => setState(() => _deductFromFridge = v),
+                  ),
+                  const SizedBox(height: 4),
+                  _CompactCheckRow(
+                    value: widget.alreadySavedDiary ? true : _saveToDiary,
+                    enabled: !_busy && !widget.alreadySavedDiary,
+                    title: 'Lưu vào Nhật ký dinh dưỡng',
+                    subtitle: widget.alreadySavedDiary
+                        ? 'Đã lưu cho phiên nấu này'
+                        : '${eaten.calories.round()} kcal • ${NutritionApi.mealLabelOf(_mealType)}',
+                    onChanged: (v) => setState(() => _saveToDiary = v),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (widget.state != null) ...[
+          const SizedBox(height: 10),
+          SmartCookButton(
+            label: _busy ? 'Đang cập nhật...' : 'Chụp ảnh & Khoe thành phẩm',
+            icon: 'camera',
+            height: 44,
+            onPressed: _busy ? null : () => _submit(openShareSheet: true),
+          ),
+        ],
+        const SizedBox(height: 6),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            onPressed: _busy ? null : () => _submit(openShareSheet: false),
+            child: Text(
+              _busy
+                  ? 'Đang cập nhật...'
+                  : (_deductFromFridge && !widget.alreadyDeductedFridge
+                      ? 'Hoàn tất & Trừ tủ lạnh'
+                      : (_saveToDiary && !widget.alreadySavedDiary ? 'Hoàn tất & Lưu nhật ký' : 'Hoàn tất')),
+              style: t.label.copyWith(color: c.primary),
+            ),
           ),
         ),
       ],
+    );
+
+    if (!context.scGlass.enabled) {
+      return AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        content: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.78),
+          child: bodyWidget,
+        ),
+      );
+    }
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 440, maxHeight: MediaQuery.sizeOf(context).height * 0.82),
+        child: LiquidGlassBox(
+          level: LiquidGlassLevel.modal,
+          borderRadius: BorderRadius.circular(26),
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+          child: bodyWidget,
+        ),
+      ),
     );
   }
 }

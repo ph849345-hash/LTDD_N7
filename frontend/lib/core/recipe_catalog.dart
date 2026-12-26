@@ -13,7 +13,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 45000,
         servings: 2,
         description: 'Ổ bánh mì giòn kẹp thịt heo nướng thơm, đồ chua, dưa leo và rau thơm – bữa sáng nhanh gọn, no lâu.',
-        imageUrl: 'assets/images/recipes/ca_tim_nuong.jpg',
+        imageUrl: 'assets/images/recipes/banh_mi.jpg',
         ingredients: [
           RecipeIngredient('Bánh mì', 2.0, 'ổ'),
           RecipeIngredient('Thịt heo thăn', 150.0, 'g'),
@@ -39,7 +39,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 28000,
         servings: 2,
         description: 'Trứng gà chần mềm trong sốt cà chua đậm vị, ăn cùng bánh mì hoặc cơm nóng đều ngon.',
-        imageUrl: 'assets/images/recipes/mi_quang.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Trứng gà', 4.0, 'quả'),
           RecipeIngredient('Cà chua', 3.0, 'quả'),
@@ -63,7 +63,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 18000,
         servings: 2,
         description: 'Trứng chiên vàng ươm, thơm hành lá, ăn kèm cơm nguội hoặc bánh mì cho bữa sáng gọn nhẹ.',
-        imageUrl: 'assets/images/recipes/trung_chien.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Trứng gà', 4.0, 'quả'),
           RecipeIngredient('Hành lá', 20.0, 'g'),
@@ -85,7 +85,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 40000,
         servings: 2,
         description: 'Bánh pancake xốp mềm phủ trái cây tươi và mật ong, phù hợp bữa sáng cuối tuần của cả nhà.',
-        imageUrl: 'assets/images/recipes/banh_xeo.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Bột mì', 150.0, 'g'),
           RecipeIngredient('Trứng gà', 2.0, 'quả'),
@@ -110,7 +110,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 55000,
         servings: 2,
         description: 'Khoai tây vàng giòn xào cùng thịt bò băm đậm đà, ăn kèm trứng ốp la hoặc bánh mì nướng.',
-        imageUrl: 'assets/images/recipes/bap_xao_bo.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Khoai tây', 2.0, 'củ'),
           RecipeIngredient('Thịt bò băm', 150.0, 'g'),
@@ -166,7 +166,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
           RecipeIngredient('Hủ tiếu', 300.0, 'g'),
           RecipeIngredient('Hành lá', 20.0, 'g'),
           RecipeIngredient('Ớt', 1.0, 'quả'),
-          RecipeIngredient('Gừng', 1.0, 'lát'),
+          RecipeIngredient('Gừng', 3.0, 'lát'),
           RecipeIngredient('Rau thơm', 20.0, 'g'),
         ],
         steps: [
@@ -185,7 +185,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 50000,
         servings: 2,
         description: 'Bánh bắp nướng giòn nhẹ kẹp thịt gà xé, đậu đen và phô mai bào – đủ chất cho buổi sáng bận rộn.',
-        imageUrl: 'assets/images/recipes/bo_luc_lac.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Bột bắp', 200.0, 'g'),
           RecipeIngredient('Ức gà', 200.0, 'g'),
@@ -209,7 +209,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 65000,
         servings: 2,
         description: 'Bánh bắp nóng hổi kẹp thịt bò hầm xé sợi và phô mai chảy – ăn một lần là nhớ.',
-        imageUrl: 'assets/images/recipes/pho_bo.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Bột bắp', 200.0, 'g'),
           RecipeIngredient('Thịt bò bắp', 250.0, 'g'),
@@ -309,7 +309,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 70000,
         servings: 2,
         description: 'Sườn heo ướp mật ong nướng thơm, ăn cùng cơm nóng, trứng ốp la và dưa leo.',
-        imageUrl: 'assets/images/recipes/suon_xao_chua_ngot.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Sườn heo', 300.0, 'g'),
           RecipeIngredient('Gạo', 200.0, 'g'),
@@ -334,7 +334,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 70000,
         servings: 2,
         description: 'Bánh burger mềm kẹp gà chiên giòn, rau xà lách, cà chua và sốt kem chua nhẹ.',
-        imageUrl: 'assets/images/recipes/ga_hap_gung.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Bánh burger', 2.0, 'cái'),
           RecipeIngredient('Ức gà', 250.0, 'g'),
@@ -408,7 +408,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 70000,
         servings: 3,
         description: 'Thịt viên mềm mọng sốt cà chua đậm đà, ăn với cơm hoặc bánh mì đều hợp.',
-        imageUrl: 'assets/images/recipes/bun_bo.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Thịt heo xay', 300.0, 'g'),
           RecipeIngredient('Cà chua', 4.0, 'quả'),
@@ -433,7 +433,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 85000,
         servings: 2,
         description: 'Ức gà cuộn phô mai chiên vàng giòn, cắt ra phô mai chảy béo ngậy.',
-        imageUrl: 'assets/images/recipes/bun_rieu.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Ức gà', 300.0, 'g'),
           RecipeIngredient('Phô mai lát', 4.0, 'lát'),
@@ -457,7 +457,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 95000,
         servings: 3,
         description: 'Đùi gà nướng bơ tỏi vàng óng, thơm lừng, ăn kèm khoai tây hoặc salad.',
-        imageUrl: 'assets/images/recipes/com_ga_hoi_an.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Đùi gà', 600.0, 'g'),
           RecipeIngredient('Bơ lạt', 30.0, 'g'),
@@ -505,13 +505,13 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 110000,
         servings: 3,
         description: 'Cá phi lê ướp nghệ, sả, ớt gói lá chuối nướng, giữ trọn vị ngọt và hương thơm đặc trưng.',
-        imageUrl: 'assets/images/recipes/canh_chua.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Cá phi lê', 500.0, 'g'),
           RecipeIngredient('Lá chuối', 2.0, 'tờ'),
           RecipeIngredient('Sả', 2.0, 'cây'),
           RecipeIngredient('Ớt', 2.0, 'quả'),
-          RecipeIngredient('Nghệ', 1.0, 'lát'),
+          RecipeIngredient('Nghệ', 4.0, 'lát'),
           RecipeIngredient('Tỏi băm', 2.0, 'tép'),
         ],
         steps: [
@@ -530,7 +530,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 150000,
         servings: 3,
         description: 'Mực, nghêu và tôm ninh trong sốt cà chua thơm tỏi, chấm bánh mì nóng giòn.',
-        imageUrl: 'assets/images/recipes/ca_kho.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Mực ống', 200.0, 'g'),
           RecipeIngredient('Nghêu', 300.0, 'g'),
@@ -555,7 +555,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 70000,
         servings: 3,
         description: 'Gà xào cà chua chua ngọt vừa vặn, hành lá thơm, ăn với cơm nóng rất đưa cơm.',
-        imageUrl: 'assets/images/recipes/rau_muong_xao.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Ức gà', 350.0, 'g'),
           RecipeIngredient('Cà chua', 4.0, 'quả'),
@@ -579,7 +579,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 80000,
         servings: 2,
         description: 'Đùi gà quay da giòn vàng, ăn cùng đậu Hà Lan xào thịt xông khói, bữa tối đầy đủ chất.',
-        imageUrl: 'assets/images/recipes/banh_cuon.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Đùi gà', 2.0, 'cái'),
           RecipeIngredient('Đậu Hà Lan', 150.0, 'g'),
@@ -603,7 +603,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 120000,
         servings: 3,
         description: 'Thịt heo, xúc xích ướp sả, mật ong nướng than thơm lừng, ăn kèm rau sống và nước chấm.',
-        imageUrl: 'assets/images/recipes/ga_nuong_sa_te.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Thịt heo nạc vai', 400.0, 'g'),
           RecipeIngredient('Xúc xích', 3.0, 'cây'),
@@ -628,7 +628,7 @@ List<Recipe> buildSampleRecipeCatalog() => [
         cost: 55000,
         servings: 3,
         description: 'Đậu trắng mềm hầm trong sốt cà chua cùng xúc xích, ăn với khoai tây nghiền hoặc bánh mì.',
-        imageUrl: 'assets/images/recipes/banh_canh.jpg',
+        imageUrl: null,
         ingredients: [
           RecipeIngredient('Đậu trắng đã nấu', 300.0, 'g'),
           RecipeIngredient('Xúc xích', 3.0, 'cây'),
@@ -728,9 +728,9 @@ List<Recipe> buildSampleRecipeCatalog() => [
         ingredients: [
           RecipeIngredient('Rau cần ô (tần ô)', 1.0, 'bó'),
           RecipeIngredient('Thịt heo băm', 150.0, 'g'),
-          RecipeIngredient('Gừng tươi', 1.0, 'nhánh'),
+          RecipeIngredient('Gừng tươi', 4.0, 'lát'),
           RecipeIngredient('Hành tím', 2.0, 'củ'),
-          RecipeIngredient('Hạt nêm & tiêu xay', 1.0, 'muỗng'),
+          RecipeIngredient('Hạt nêm & tiêu xay', 1.0, 'muỗng cà phê'),
         ],
         steps: [
           'Nhặt sạch rau cần ô (tần ô), rửa nhiều lần nước sạch và cắt khúc vừa ăn. Ướp thịt heo băm với hành tím, hạt nêm và tiêu.',
@@ -753,9 +753,9 @@ List<Recipe> buildSampleRecipeCatalog() => [
         ingredients: [
           RecipeIngredient('Rau cần ô (tần ô)', 1.0, 'bó'),
           RecipeIngredient('Chả cá thác lác', 200.0, 'g'),
-          RecipeIngredient('Gừng tươi', 1.0, 'nhánh'),
+          RecipeIngredient('Gừng tươi', 4.0, 'lát'),
           RecipeIngredient('Hành lá', 20.0, 'g'),
-          RecipeIngredient('Nước mắm & tiêu xay', 1.0, 'muỗng'),
+          RecipeIngredient('Nước mắm & tiêu xay', 1.0, 'muỗng canh'),
         ],
         steps: [
           'Quết chả cá thác lác với đầu hành băm, hạt nêm và tiêu cho dai. Rửa sạch rau cần ô cắt khúc.',
@@ -779,8 +779,8 @@ List<Recipe> buildSampleRecipeCatalog() => [
           RecipeIngredient('Rau cần ô (tần ô)', 1.0, 'bó'),
           RecipeIngredient('Đậu hũ non', 200.0, 'g'),
           RecipeIngredient('Nấm rơm', 100.0, 'g'),
-          RecipeIngredient('Gừng lát', 1.0, 'nhánh'),
-          RecipeIngredient('Hạt nêm chay', 1.0, 'muỗng'),
+          RecipeIngredient('Gừng thái lát', 4.0, 'lát'),
+          RecipeIngredient('Hạt nêm chay', 1.0, 'muỗng cà phê'),
         ],
         steps: [
           'Rửa sạch rau cần ô cắt khúc, nấm rơm bổ đôi, đậu hũ non cắt khối vuông vừa ăn.',

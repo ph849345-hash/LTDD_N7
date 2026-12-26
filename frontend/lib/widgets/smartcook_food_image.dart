@@ -2,19 +2,24 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../core/app_theme.dart';
+import '../models/app_models.dart';
 import 'local_file_image_stub.dart'
     if (dart.library.io) 'local_file_image_io.dart';
 import 'sc_icon.dart';
 import 'smartcook_media_cache.dart';
 
 /// Hiển thị ảnh món ăn/nguyên liệu thật từ asset, bytes bộ nhớ, URL mạng hoặc file thiết bị.
-/// Tuyệt đối không dùng emoji hay gán ảnh sai món khi chưa có ảnh thật:
-/// nếu file ảnh chưa được bổ sung vào đúng thư mục, hiển thị khung chờ đồng bộ Theme ghi rõ tên món & đường dẫn.
-class SmartCookFoodImage extends StatelessWidget {
+/// Hỗ trợ đầy đủ 4 trạng thái: Đang tải, Tải thành công, Chưa có ảnh xác thực, và Lỗi mạng (chạm thử lại).
+/// Tuyệt đối không gắn nhầm ảnh món khác hay hiển thị dòng "Lỗi ảnh" kỹ thuật thô.
+class SmartCookFoodImage extends StatefulWidget {
   const SmartCookFoodImage({
     super.key,
     required this.imagePath,
     required this.title,
+    this.thumbnailPath,
+    this.imageType,
+    this.verificationStatus,
+    this.showAiBadge = true,
     this.imageBytes,
     this.width,
     this.height,
@@ -26,6 +31,10 @@ class SmartCookFoodImage extends StatelessWidget {
 
   final String imagePath;
   final String title;
+  final String? thumbnailPath;
+  final String? imageType;
+  final String? verificationStatus;
+  final bool showAiBadge;
   final Uint8List? imageBytes;
   final double? width;
   final double? height;
@@ -34,25 +43,58 @@ class SmartCookFoodImage extends StatelessWidget {
   final String fallbackIcon;
   final bool compact;
 
+  @override
+  State<SmartCookFoodImage> createState() => _SmartCookFoodImageState();
+}
+
+class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
+  int _retryAttempt = 0;
+
+  String get _effectivePath {
+    if (widget.compact &&
+        widget.thumbnailPath != null &&
+        widget.thumbnailPath!.trim().isNotEmpty) {
+      return widget.thumbnailPath!.trim();
+    }
+    return widget.imagePath.trim();
+  }
+
   bool get _isNetworkOrBrowserUrl =>
-      imagePath.startsWith('http://') ||
-      imagePath.startsWith('https://') ||
-      imagePath.startsWith('blob:') ||
-      imagePath.startsWith('data:');
+      _effectivePath.startsWith('http://') ||
+      _effectivePath.startsWith('https://') ||
+      _effectivePath.startsWith('blob:') ||
+      _effectivePath.startsWith('data:');
 
-  bool get _isAsset => imagePath.startsWith('assets/');
+  bool get _isAsset => _effectivePath.startsWith('assets/');
 
-  bool get _isSvgIngredient => imagePath.startsWith('svg-ingredient:');
+  bool get _isSvgIngredient => _effectivePath.startsWith('svg-ingredient:');
 
-  bool get _isSvgDish => imagePath.startsWith('svg-dish:');
+  bool get _isSvgDish => _effectivePath.startsWith('svg-dish:');
+
+  bool get _isUnresolvedServerMedia => _effectivePath.startsWith('/api/');
+
+  bool get _isRejectedOrBroken =>
+      widget.verificationStatus == 'REJECTED' ||
+      widget.verificationStatus == 'BROKEN' ||
+      widget.verificationStatus == 'EXPIRED';
+
+  void _retryNetworkImage(String url) {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      PaintingBinding.instance.imageCache.evict(NetworkImage(url));
+    }
+    if (mounted) {
+      setState(() => _retryAttempt++);
+    }
+  }
 
   Widget _buildSvgDishTile(SmartCookColors c, SmartCookTypography t, String key) {
     final label = _svgDishLabel(key);
-    final isSmall = compact || ((width ?? 999) <= 92) || ((height ?? 999) <= 92);
-    final iconSize = isSmall ? 34.0 : 54.0;
+    final h = widget.height ?? 999;
+    final isSmall = widget.compact || ((widget.width ?? 999) <= 92) || (h <= 92);
+    final double iconSize = isSmall ? (h <= 72 ? 24.0 : 32.0) : 54.0;
     return Container(
-      width: width,
-      height: height,
+      width: widget.width,
+      height: widget.height,
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -60,9 +102,9 @@ class SmartCookFoodImage extends StatelessWidget {
           colors: [c.surfaceSecondary, c.primarySoft],
         ),
         border: Border.all(color: c.divider),
-        borderRadius: BorderRadius.circular(borderRadius),
+        borderRadius: BorderRadius.circular(widget.borderRadius),
       ),
-      padding: EdgeInsets.all(isSmall ? 6 : 12),
+      padding: EdgeInsets.all(isSmall ? 4 : 12),
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -80,8 +122,39 @@ class SmartCookFoodImage extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: t.caption.copyWith(
                   fontSize: 11,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                   color: c.primary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Chưa có hình ảnh xác thực',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: t.caption.copyWith(
+                  fontSize: 10.5,
+                  color: c.textSecondary,
+                ),
+              ),
+            ] else ...[
+              const SizedBox(height: 3),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                decoration: BoxDecoration(
+                  color: c.surface.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  'Chưa có ảnh',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.caption.copyWith(
+                    fontSize: h <= 72 ? 8.0 : 9.2,
+                    height: 1.15,
+                    fontWeight: FontWeight.w700,
+                    color: c.textSecondary,
+                  ),
                 ),
               ),
             ],
@@ -166,21 +239,21 @@ class SmartCookFoodImage extends StatelessWidget {
   }
 
   Widget _buildSvgIngredientTile(SmartCookColors c) {
-    final key = imagePath.substring('svg-ingredient:'.length);
+    final key = _effectivePath.substring('svg-ingredient:'.length);
     final svgBody = _svgIngredientBody(key);
     return Container(
-      width: width,
-      height: height,
+      width: widget.width,
+      height: widget.height,
       decoration: BoxDecoration(
         color: c.surfaceSecondary,
-        borderRadius: BorderRadius.circular(borderRadius),
+        borderRadius: BorderRadius.circular(widget.borderRadius),
       ),
-      padding: EdgeInsets.all(compact ? 6 : 10),
+      padding: EdgeInsets.all(widget.compact ? 6 : 10),
       child: Center(
         child: SvgPicture.string(
           '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">$svgBody</svg>',
-          width: (width ?? 44) * 0.78,
-          height: (height ?? 44) * 0.78,
+          width: (widget.width ?? 44) * 0.78,
+          height: (widget.height ?? 44) * 0.78,
         ),
       ),
     );
@@ -266,63 +339,80 @@ class SmartCookFoodImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
+    final activePath = _effectivePath;
 
-    Widget fallbackBuilder(BuildContext ctx, Object error, StackTrace? stack) {
-      final shortPath = imagePath.replaceFirst('assets/images/', '');
+    Widget unverifiedDishPlaceholder() {
+      if (widget.fallbackIcon == 'recipe') {
+        final dishToken = SmartCookAssetResolver.dishPlaceholderSvg(widget.title);
+        if (dishToken.startsWith('svg-dish:')) {
+          return _buildSvgDishTile(
+            c,
+            t,
+            dishToken.substring('svg-dish:'.length),
+          );
+        }
+      }
       return Container(
-        width: width,
-        height: height,
+        width: widget.width,
+        height: widget.height,
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [
-              c.surfaceSecondary,
-              c.primarySoft,
-            ],
+            colors: [c.surfaceSecondary, c.primarySoft],
           ),
           border: Border.all(color: c.divider),
-          borderRadius: BorderRadius.circular(borderRadius),
+          borderRadius: BorderRadius.circular(widget.borderRadius),
         ),
-        padding: EdgeInsets.all(compact ? 8 : 14),
+        padding: EdgeInsets.all(widget.compact ? 6 : 14),
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: compact ? 32 : 42,
-                height: compact ? 32 : 42,
+                width: widget.compact ? 28 : 42,
+                height: widget.compact ? 28 : 42,
                 decoration: BoxDecoration(
                   color: c.surface.withValues(alpha: 0.85),
                   shape: BoxShape.circle,
                 ),
                 child: Center(
                   child: SmartCookSvgIcon(
-                    fallbackIcon,
-                    size: compact ? 16 : 20,
+                    widget.fallbackIcon,
+                    size: widget.compact ? 14 : 20,
                     color: c.primary,
                   ),
                 ),
               ),
-              if (!compact) ...[
+              if (!widget.compact) ...[
                 const SizedBox(height: 8),
                 Text(
-                  title,
+                  widget.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                   style: t.label.copyWith(fontSize: 12, color: c.textPrimary),
                 ),
-                if (shortPath.isNotEmpty && !_isNetworkOrBrowserUrl) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    shortPath,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: t.caption.copyWith(fontSize: 10, color: c.textSecondary),
+                const SizedBox(height: 2),
+                Text(
+                  'Chưa có hình ảnh xác thực',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: t.caption.copyWith(fontSize: 10.5, color: c.textSecondary),
+                ),
+              ] else ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Chưa có ảnh',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.caption.copyWith(
+                    fontSize: 9.0,
+                    fontWeight: FontWeight.w700,
+                    color: c.textSecondary,
                   ),
-                ],
+                ),
               ],
             ],
           ),
@@ -330,63 +420,230 @@ class SmartCookFoodImage extends StatelessWidget {
       );
     }
 
-    final cachedBytes = imageBytes ?? SmartCookMediaCache.getBytes(imagePath);
+    Widget networkErrorBuilder(BuildContext ctx, Object error, StackTrace? stack) {
+      if (!_isNetworkOrBrowserUrl) {
+        return unverifiedDishPlaceholder();
+      }
+      return GestureDetector(
+        onTap: () => _retryNetworkImage(activePath),
+        child: Container(
+          width: widget.width,
+          height: widget.height,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [c.surfaceSecondary, c.primarySoft],
+            ),
+            border: Border.all(color: c.divider),
+            borderRadius: BorderRadius.circular(widget.borderRadius),
+          ),
+          padding: EdgeInsets.all(widget.compact ? 6 : 14),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: widget.compact ? 28 : 40,
+                  height: widget.compact ? 28 : 40,
+                  decoration: BoxDecoration(
+                    color: c.surface.withValues(alpha: 0.88),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Center(
+                    child: Icon(
+                      Icons.refresh_rounded,
+                      size: widget.compact ? 16 : 20,
+                      color: c.primary,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  widget.compact ? 'Thử lại' : 'Không tải được ảnh • Chạm thử lại',
+                  maxLines: widget.compact ? 1 : 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: t.caption.copyWith(
+                    fontSize: widget.compact ? 9.0 : 11.0,
+                    fontWeight: FontWeight.w700,
+                    color: c.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final cachedBytes =
+        widget.imageBytes ?? SmartCookMediaCache.getBytes(activePath);
+    final int? decodeWidthHint =
+        (widget.width != null && widget.width!.isFinite && widget.width! > 0)
+            ? (widget.width! * 2).round().clamp(120, 1280)
+            : null;
 
     Widget img;
+    bool isRealRenderedPhoto = false;
     if (cachedBytes != null) {
+      isRealRenderedPhoto = true;
       img = Image.memory(
         cachedBytes,
-        width: width,
-        height: height,
-        fit: fit,
-        errorBuilder: fallbackBuilder,
+        width: widget.width,
+        height: widget.height,
+        fit: widget.fit,
+        cacheWidth: decodeWidthHint,
+        errorBuilder: (_, __, ___) => unverifiedDishPlaceholder(),
       );
+    } else if (_isRejectedOrBroken ||
+        activePath.isEmpty ||
+        _isUnresolvedServerMedia) {
+      img = unverifiedDishPlaceholder();
     } else if (_isSvgIngredient) {
       img = _buildSvgIngredientTile(c);
     } else if (_isSvgDish) {
-      img = _buildSvgDishTile(c, t, imagePath.substring('svg-dish:'.length));
+      img = _buildSvgDishTile(
+        c,
+        t,
+        activePath.substring('svg-dish:'.length),
+      );
     } else if (_isNetworkOrBrowserUrl) {
+      isRealRenderedPhoto = true;
       img = Image.network(
-        imagePath,
-        width: width,
-        height: height,
-        fit: fit,
-        errorBuilder: fallbackBuilder,
+        activePath,
+        key: ValueKey('net-img-$activePath-$_retryAttempt'),
+        width: widget.width,
+        height: widget.height,
+        fit: widget.fit,
+        cacheWidth: decodeWidthHint,
+        frameBuilder: (context, child, frame, wasSync) {
+          if (wasSync) return child;
+          return AnimatedOpacity(
+            opacity: frame == null ? 0.25 : 1.0,
+            duration: const Duration(milliseconds: 220),
+            child: child,
+          );
+        },
+        errorBuilder: networkErrorBuilder,
         loadingBuilder: (context, child, loadingProgress) {
           if (loadingProgress == null) return child;
           return Container(
-            width: width,
-            height: height,
-            color: c.surfaceSecondary,
+            width: widget.width,
+            height: widget.height,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  c.surfaceSecondary,
+                  c.primarySoft.withValues(alpha: 0.45),
+                ],
+              ),
+            ),
+            child: Center(
+              child: SizedBox(
+                width: widget.compact ? 18 : 26,
+                height: widget.compact ? 18 : 26,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: c.primary.withValues(alpha: 0.55),
+                ),
+              ),
+            ),
           );
         },
       );
     } else if (_isAsset) {
+      isRealRenderedPhoto = true;
       img = Image.asset(
-        imagePath,
-        width: width,
-        height: height,
-        fit: fit,
-        errorBuilder: fallbackBuilder,
+        activePath,
+        width: widget.width,
+        height: widget.height,
+        fit: widget.fit,
+        cacheWidth: decodeWidthHint,
+        errorBuilder: (_, __, ___) => unverifiedDishPlaceholder(),
       );
-    } else if (imagePath.isNotEmpty) {
-      final cleanPath =
-          imagePath.startsWith('file://') ? imagePath.substring(7) : imagePath;
-      img = buildPlatformLocalFileImage(
-            path: cleanPath,
-            width: width,
-            height: height,
-            fit: fit,
-            errorBuilder: fallbackBuilder,
-          ) ??
-          fallbackBuilder(context, UnsupportedError('Web local path'), null);
     } else {
-      img = fallbackBuilder(context, StateError('Empty image path'), null);
+      final cleanPath = activePath.startsWith('file://')
+          ? activePath.substring(7)
+          : activePath;
+      final localWidget = buildPlatformLocalFileImage(
+        path: cleanPath,
+        width: widget.width,
+        height: widget.height,
+        fit: widget.fit,
+        errorBuilder: (_, __, ___) => unverifiedDishPlaceholder(),
+      );
+      isRealRenderedPhoto = localWidget != null;
+      img = localWidget ?? unverifiedDishPlaceholder();
     }
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: img,
+    final clipped = Semantics(
+      label: widget.title,
+      image: true,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(widget.borderRadius),
+        child: img,
+      ),
     );
+
+    if (widget.showAiBadge &&
+        isRealRenderedPhoto &&
+        widget.imageType == 'AI_GENERATED') {
+      return Semantics(
+        label: widget.title,
+        image: true,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(widget.borderRadius),
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              img,
+              Positioned(
+                left: widget.compact ? 4 : 8,
+                bottom: widget.compact ? 4 : 8,
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: widget.compact ? 5 : 8,
+                    vertical: widget.compact ? 2 : 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.68),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.28),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.auto_awesome,
+                        size: widget.compact ? 10 : 12,
+                        color: Colors.amberAccent,
+                      ),
+                      if (!widget.compact) ...[
+                        const SizedBox(width: 4),
+                        const Text(
+                          'Ảnh minh họa AI',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return clipped;
   }
 }

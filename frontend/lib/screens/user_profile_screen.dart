@@ -7,11 +7,15 @@ import '../services/engagement_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
+import '../widgets/double_tap_heart_image.dart';
+import '../widgets/horizontal_bar.dart';
+import '../widgets/liquid_glass.dart';
+import '../widgets/post_author_header.dart';
 import '../widgets/post_comments_sheet.dart';
 import '../widgets/reaction_bar.dart';
 import '../widgets/sc_icon.dart';
-import '../widgets/theme_artwork.dart';
 import 'follow_list_screen.dart';
+import 'learning_hub_screen.dart';
 import 'recipe_screen.dart';
 import 'story_screens.dart';
 import 'zodiac_explorer_screen.dart';
@@ -24,12 +28,14 @@ class UserProfileScreen extends StatefulWidget {
     required this.userId,
     this.initialName,
     this.initialAvatarUrl,
+    this.initialUser,
   });
 
   final AppState state;
   final String userId;
   final String? initialName;
   final String? initialAvatarUrl;
+  final SocialUserCard? initialUser;
 
   @override
   State<UserProfileScreen> createState() => _UserProfileScreenState();
@@ -99,24 +105,45 @@ class _UserProfileScreenState extends State<UserProfileScreen> with SingleTicker
             .where((s) => !s.isExpired && !s.isPrivate)
             .toList();
       } else {
-        _profile = UserProfile(
-          id: widget.userId,
-          fullName: widget.initialName ?? 'Đầu bếp SmartCook',
-          avatarUrl: widget.initialAvatarUrl,
-          bio: 'Thành viên cộng đồng SmartCook.',
-          postsCount: widget.state.posts
-              .where((p) => !p.isPrivate && (p.authorId == widget.userId || p.author == widget.initialName))
-              .length,
-          recipesCount: widget.state.recipes
-              .where((r) => !r.isPrivate && r.authorId == widget.userId)
-              .length,
-        );
-        _posts = widget.state.posts
-            .where((p) => !p.isPrivate && (p.authorId == widget.userId || p.author == widget.initialName))
-            .toList();
-        _recipes = widget.state.recipes
-            .where((r) => !r.isPrivate && r.authorId == widget.userId)
-            .toList();
+        final offlinePosts = widget.state.findOfflinePostsForUser(widget.userId);
+        final offlineRecipes = widget.state.findOfflineRecipesForUser(widget.userId);
+        final offlineProf = widget.state.findOfflineUserProfile(widget.userId);
+        if (offlineProf != null) {
+          _profile = offlineProf;
+        } else if (widget.initialUser != null) {
+          final iu = widget.initialUser!;
+          _profile = UserProfile(
+            id: iu.id,
+            fullName: iu.fullName,
+            username: iu.username,
+            avatarUrl: iu.avatarUrl ?? widget.initialAvatarUrl,
+            coverUrl: iu.coverUrl,
+            bio: iu.bio ?? 'Thành viên cộng đồng SmartCook.',
+            communityRole: iu.communityRole,
+            specialty: iu.specialty,
+            roleBadge: iu.roleBadge,
+            specialtyGroup: iu.specialtyGroup,
+            isDemo: iu.isDemo,
+            followersCount: iu.followersCount,
+            isFollowing: iu.isFollowing,
+            isFollowedBy: iu.isFollowedBy,
+            isMutualFollow: iu.isMutualFollow,
+            postsCount: offlinePosts.isNotEmpty ? offlinePosts.length : iu.postsCount,
+            recipesCount: offlineRecipes.isNotEmpty ? offlineRecipes.length : iu.recipesCount,
+            createdAt: iu.createdAt,
+          );
+        } else {
+          _profile = UserProfile(
+            id: widget.userId,
+            fullName: widget.initialName ?? 'Đầu bếp SmartCook',
+            avatarUrl: widget.initialAvatarUrl,
+            bio: 'Thành viên cộng đồng SmartCook.',
+            postsCount: offlinePosts.length,
+            recipesCount: offlineRecipes.length,
+          );
+        }
+        _posts = offlinePosts;
+        _recipes = offlineRecipes;
         _stories = widget.state.activeStories
             .where((s) => !s.isPrivate && s.authorId == widget.userId)
             .toList();
@@ -355,7 +382,6 @@ class SocialProfileLayout extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                            IgnorePointer(child: SmartCookOrganicBackdrop(colors: c)),
                           ],
                         ),
                       ),
@@ -367,7 +393,7 @@ class SocialProfileLayout extends StatelessWidget {
                         padding: const EdgeInsets.all(3.5),
                         decoration: BoxDecoration(
                           color: c.surface,
-                          borderRadius: BorderRadius.circular(26),
+                          shape: BoxShape.circle,
                           boxShadow: [
                             BoxShadow(
                               color: Colors.black.withValues(alpha: 0.14),
@@ -380,7 +406,7 @@ class SocialProfileLayout extends StatelessWidget {
                           name: profile.fullName,
                           imagePath: profile.avatarUrl,
                           size: 76,
-                          radius: 23,
+                          radius: 38,
                         ),
                       ),
                     ),
@@ -388,7 +414,7 @@ class SocialProfileLayout extends StatelessWidget {
                 ),
                 const SizedBox(height: 44),
 
-                // Tên hiển thị + username + verified
+                // Tên hiển thị + username + verified + huy hiệu vai trò
                 Row(
                   children: [
                     Flexible(
@@ -399,9 +425,13 @@ class SocialProfileLayout extends StatelessWidget {
                         style: t.h2.copyWith(fontSize: 21),
                       ),
                     ),
-                    if (profile.phoneVerified) ...[
+                    if (profile.phoneVerified || profile.isChef) ...[
                       const SizedBox(width: 6),
-                      SmartCookSvgIcon('badge-check', size: 18, color: c.primary),
+                      SmartCookSvgIcon(
+                        profile.isChef ? 'chef-hat' : 'badge-check',
+                        size: 18,
+                        color: c.primary,
+                      ),
                     ],
                   ],
                 ),
@@ -412,9 +442,65 @@ class SocialProfileLayout extends StatelessWidget {
                     style: t.bodySmall.copyWith(color: c.primary, fontWeight: FontWeight.w600),
                   ),
                 ],
+                if ((profile.roleBadge != null && profile.roleBadge!.isNotEmpty) || profile.isDemo) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (profile.roleBadge != null && profile.roleBadge!.isNotEmpty)
+                        ScTag(
+                          profile.roleBadge!,
+                          color: profile.isChef ? c.primarySoft : c.surfaceSecondary,
+                          textColor: profile.isChef ? c.primaryDeep : c.textSecondary,
+                        ),
+                      if (profile.specialty != null &&
+                          profile.specialty!.isNotEmpty &&
+                          profile.specialty != profile.roleBadge)
+                        ScTag(
+                          'Chuyên môn: ${profile.specialty!}',
+                          color: c.primary.withValues(alpha: c.isDark ? 0.16 : 0.10),
+                          textColor: c.isDark ? c.textPrimary : c.primaryDeep,
+                        ),
+                      if (profile.isDemo)
+                        ScTag(
+                          'Tài khoản mẫu',
+                          color: c.accent.withValues(alpha: c.isDark ? 0.18 : 0.12),
+                          textColor: c.accent,
+                        ),
+                    ],
+                  ),
+                ],
                 if (profile.bio != null && profile.bio!.trim().isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(profile.bio!, style: t.bodyMedium),
+                ],
+                if (profile.isChef && profile.specialty != null && profile.specialty!.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: c.primarySoft.withValues(alpha: c.isDark ? 0.28 : 0.55),
+                      borderRadius: BorderRadius.circular(SmartCookRadius.md),
+                      border: Border.all(color: c.primary.withValues(alpha: 0.25)),
+                    ),
+                    child: Row(
+                      children: [
+                        SmartCookSvgIcon('chef-hat', size: 17, color: c.primaryDeep),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Đầu bếp chuyên ${profile.specialty!.toLowerCase()} • Chia sẻ công thức & mẹo bếp chuẩn vị',
+                            style: t.bodySmall.copyWith(
+                              color: c.isDark ? c.textPrimary : c.primaryDeep,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
 
                 // Cung hoàng đạo + Ngày sinh công khai
@@ -597,42 +683,97 @@ class SocialProfileLayout extends StatelessWidget {
                 ),
                 if (isOwnProfile && onHealthProfileTap != null) ...[
                   const SizedBox(height: 10),
-                  SmartCookCard(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    borderRadius: SmartCookRadius.md,
-                    onTap: onHealthProfileTap,
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: c.primarySoft,
-                            borderRadius: BorderRadius.circular(11),
-                          ),
-                          child: Center(
-                            child: SmartCookSvgIcon('heart-pulse', size: 20, color: c.primary),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SmartCookCard(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          borderRadius: SmartCookRadius.md,
+                          onTap: onHealthProfileTap,
+                          child: Row(
                             children: [
-                              Text('Hồ sơ sức khỏe & BMI', style: t.label),
-                              const SizedBox(height: 2),
-                              Text(
-                                'Tính BMI, theo dõi biểu đồ cân nặng & chế độ ăn',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: t.caption.copyWith(color: c.textSecondary),
+                              Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: c.primarySoft,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Center(
+                                  child: SmartCookSvgIcon('heart-pulse', size: 18, color: c.primary),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Sức khỏe & BMI',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t.label.copyWith(fontSize: 13),
+                                    ),
+                                    Text(
+                                      'BMI & chế độ ăn',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t.caption.copyWith(color: c.textSecondary),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ],
                           ),
                         ),
-                        SmartCookSvgIcon('chevron', size: 18, color: c.textSecondary),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: SmartCookCard(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          borderRadius: SmartCookRadius.md,
+                          onTap: () => Navigator.push(
+                            context,
+                            smartCookPageRoute(context, LearningHubScreen(state: state)),
+                          ).then((_) => onRefreshNeeded?.call()),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: c.primarySoft,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Center(
+                                  child: SmartCookSvgIcon('badge-check', size: 18, color: c.primary),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Học nấu ăn',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t.label.copyWith(fontSize: 13),
+                                    ),
+                                    Text(
+                                      '${state.userExp} EXP • ${state.streakDays} ngày',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t.caption.copyWith(color: c.textSecondary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
                 if (!isOwnProfile && profile.isMutualFollow) ...[
@@ -765,29 +906,40 @@ class _PostsTab extends StatelessWidget {
         : posts.where((p) => !p.isPrivate).toList();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 30),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       children: [
         if (isOwnProfile && onPrivacyFilterChanged != null) ...[
-          Wrap(
+          SmartCookHorizontalStrip.children(
+            height: 40,
             spacing: 8,
-            runSpacing: 8,
+            selectedIndex: privacyFilter == 'all'
+                ? 0
+                : privacyFilter == 'public'
+                    ? 1
+                    : 2,
             children: [
-              _FilterChipPill(
-                label: 'Tất cả',
-                selected: privacyFilter == 'all',
-                onTap: () => onPrivacyFilterChanged!('all'),
+              Center(
+                child: _FilterChipPill(
+                  label: 'Tất cả',
+                  selected: privacyFilter == 'all',
+                  onTap: () => onPrivacyFilterChanged!('all'),
+                ),
               ),
-              _FilterChipPill(
-                label: 'Công khai',
-                icon: 'globe',
-                selected: privacyFilter == 'public',
-                onTap: () => onPrivacyFilterChanged!('public'),
+              Center(
+                child: _FilterChipPill(
+                  label: 'Công khai',
+                  icon: 'globe',
+                  selected: privacyFilter == 'public',
+                  onTap: () => onPrivacyFilterChanged!('public'),
+                ),
               ),
-              _FilterChipPill(
-                label: 'Chỉ mình tôi',
-                icon: 'lock',
-                selected: privacyFilter == 'private',
-                onTap: () => onPrivacyFilterChanged!('private'),
+              Center(
+                child: _FilterChipPill(
+                  label: 'Chỉ mình tôi',
+                  icon: 'lock',
+                  selected: privacyFilter == 'private',
+                  onTap: () => onPrivacyFilterChanged!('private'),
+                ),
               ),
             ],
           ),
@@ -827,66 +979,24 @@ class _PostsTab extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          SmartCookAvatar(
-                            name: livePost.author,
-                            imagePath: livePost.authorAvatarUrl,
-                            size: 38,
-                            radius: 19,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  livePost.author,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: t.label,
-                                ),
-                                const SizedBox(height: 2),
-                                Wrap(
-                                  spacing: 5,
-                                  runSpacing: 2,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Text(_formatPostTime(livePost.createdAt), style: t.caption),
-                                    SmartCookSvgIcon(
-                                      livePost.isPrivate ? 'lock' : 'globe',
-                                      size: 12,
-                                      color: c.textSecondary,
-                                    ),
-                                    Text(livePost.privacy, style: t.caption),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: livePost.bookmarked ? 'Bỏ lưu bài viết' : 'Lưu bài viết',
-                            onPressed: () => state.toggleBookmarkPost(livePost),
-                            icon: SmartCookSvgIcon(
-                              livePost.bookmarked ? 'bookmark-filled' : 'bookmark',
-                              size: 18,
-                              color: livePost.bookmarked ? c.primary : c.textSecondary,
-                            ),
-                          ),
-                          if (isOwnProfile && (onEditPost != null || onDeletePost != null))
-                            PopupMenuButton<String>(
-                              tooltip: 'Tùy chọn bài viết',
-                              icon: SmartCookSvgIcon('more', size: 18, color: c.textSecondary),
-                              onSelected: (v) {
+                      PostAuthorHeader(
+                        post: livePost,
+                        showFollowButton: false,
+                        timeFormatter: _formatPostTime,
+                        onBookmark: () => state.toggleBookmarkPost(livePost),
+                        bookmarkFilled: livePost.bookmarked,
+                        onMenuSelected: (isOwnProfile && (onEditPost != null || onDeletePost != null))
+                            ? (v) {
                                 if (v == 'edit') onEditPost?.call(livePost);
                                 if (v == 'delete') onDeletePost?.call(livePost);
-                              },
-                              itemBuilder: (_) => const [
-                                PopupMenuItem(value: 'edit', child: Text('Chỉnh sửa / Đổi quyền riêng tư')),
-                                PopupMenuItem(value: 'delete', child: Text('Xóa bài viết')),
-                              ],
-                            ),
-                        ],
+                              }
+                            : null,
+                        menuItems: (isOwnProfile && (onEditPost != null || onDeletePost != null))
+                            ? (_) => const [
+                                  PopupMenuItem(value: 'edit', child: Text('Chỉnh sửa / Đổi quyền riêng tư')),
+                                  PopupMenuItem(value: 'delete', child: Text('Xóa bài viết')),
+                                ]
+                            : null,
                       ),
                       if (EngagementApi.metaForPost(livePost.id).postType != 'post') ...[
                         const SizedBox(height: 8),
@@ -898,7 +1008,39 @@ class _PostsTab extends StatelessWidget {
                       ],
                       if (livePost.dishName != null && livePost.dishName!.isNotEmpty) ...[
                         const SizedBox(height: 8),
-                        ScTag(livePost.dishName!, color: c.primarySoft, textColor: c.primaryDeep),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            ScTag(livePost.dishName!, color: c.primarySoft, textColor: c.primaryDeep),
+                            if (state.findLinkedRecipe(livePost) != null)
+                              OutlinedButton.icon(
+                                onPressed: () {
+                                  final r = state.findLinkedRecipe(livePost);
+                                  if (r != null) {
+                                    Navigator.push(
+                                      context,
+                                      smartCookPageRoute(
+                                        context,
+                                        RecipeDetailScreen(state: state, recipe: r),
+                                      ),
+                                    );
+                                  }
+                                },
+                                icon: const SmartCookSvgIcon('recipe', size: 13),
+                                label: const Text('Xem công thức'),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                      if (livePost.title != null && livePost.title!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(livePost.title!, style: t.h3.copyWith(fontSize: 15)),
                       ],
                       if (livePost.text.isNotEmpty) ...[
                         const SizedBox(height: 8),
@@ -906,20 +1048,29 @@ class _PostsTab extends StatelessWidget {
                       ],
                       if (livePost.imageUrls.isNotEmpty && !livePost.imageUrl.endsWith('food_hero.png')) ...[
                         const SizedBox(height: 10),
-                        SmartCookFoodImage(
-                          imagePath: livePost.imageUrls.first,
-                          title: livePost.dishName ?? 'Bài viết SmartCook',
-                          width: double.infinity,
-                          height: 190,
-                          borderRadius: 12,
-                          fit: BoxFit.cover,
+                        DoubleTapHeartImage(
+                          onTap: () => showPostCommentsBottomSheet(
+                            context: context,
+                            state: state,
+                            post: livePost,
+                          ),
+                          onDoubleTapHeart: () => state.lovePostFromDoubleTap(livePost),
+                          borderRadius: BorderRadius.circular(12),
+                          child: SmartCookFoodImage(
+                            imagePath: livePost.imageUrls.first,
+                            title: livePost.dishName ?? 'Bài viết SmartCook',
+                            width: double.infinity,
+                            height: 190,
+                            borderRadius: 12,
+                            fit: BoxFit.cover,
+                          ),
                         ),
                       ],
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          ReactionSummaryRow(post: livePost),
-                          const Spacer(),
+                          Expanded(child: ReactionSummaryRow(post: livePost)),
+                          const SizedBox(width: 8),
                           Text('${livePost.comments} bình luận', style: t.caption),
                         ],
                       ),
@@ -929,7 +1080,11 @@ class _PostsTab extends StatelessWidget {
                           Expanded(
                             child: PostReactionControl(
                               post: livePost,
-                              onSelectReaction: (r) => state.reactToPost(livePost, reaction: r),
+                              onSelectReaction: (r) => state.reactToPost(
+                                livePost,
+                                reaction: r,
+                                requireAuth: true,
+                              ),
                             ),
                           ),
                           Expanded(
@@ -1021,7 +1176,7 @@ class _RecipesTab extends StatelessWidget {
         : recipes.where((r) => !r.isPrivate).toList();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 30),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       children: [
         if (isOwnProfile && onAddRecipe != null) ...[
           SmartCookButton(
@@ -1033,26 +1188,37 @@ class _RecipesTab extends StatelessWidget {
           const SizedBox(height: 12),
         ],
         if (isOwnProfile && onPrivacyFilterChanged != null) ...[
-          Wrap(
+          SmartCookHorizontalStrip.children(
+            height: 40,
             spacing: 8,
-            runSpacing: 8,
+            selectedIndex: privacyFilter == 'all'
+                ? 0
+                : privacyFilter == 'public'
+                    ? 1
+                    : 2,
             children: [
-              _FilterChipPill(
-                label: 'Tất cả',
-                selected: privacyFilter == 'all',
-                onTap: () => onPrivacyFilterChanged!('all'),
+              Center(
+                child: _FilterChipPill(
+                  label: 'Tất cả',
+                  selected: privacyFilter == 'all',
+                  onTap: () => onPrivacyFilterChanged!('all'),
+                ),
               ),
-              _FilterChipPill(
-                label: 'Công khai',
-                icon: 'globe',
-                selected: privacyFilter == 'public',
-                onTap: () => onPrivacyFilterChanged!('public'),
+              Center(
+                child: _FilterChipPill(
+                  label: 'Công khai',
+                  icon: 'globe',
+                  selected: privacyFilter == 'public',
+                  onTap: () => onPrivacyFilterChanged!('public'),
+                ),
               ),
-              _FilterChipPill(
-                label: 'Chỉ mình tôi',
-                icon: 'lock',
-                selected: privacyFilter == 'private',
-                onTap: () => onPrivacyFilterChanged!('private'),
+              Center(
+                child: _FilterChipPill(
+                  label: 'Chỉ mình tôi',
+                  icon: 'lock',
+                  selected: privacyFilter == 'private',
+                  onTap: () => onPrivacyFilterChanged!('private'),
+                ),
               ),
             ],
           ),
@@ -1077,6 +1243,7 @@ class _RecipesTab extends StatelessWidget {
                 children: [
                   SmartCookRecipeCard(
                     recipe: recipe,
+                    isSaved: state.isRecipeSaved(recipe),
                     heroTagPrefix: 'profile-recipe',
                     onFavorite: () async {
                       await state.toggleSaved(recipe);
@@ -1150,7 +1317,7 @@ class _StoriesTab extends StatelessWidget {
     final active = stories.where((s) => !s.isExpired).toList();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 30),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       children: [
         if (isOwnProfile && onAddStory != null) ...[
           SmartCookButton(
@@ -1272,7 +1439,7 @@ class _PhotosTab extends StatelessWidget {
 
     if (photos.isEmpty) {
       return ListView(
-        padding: const EdgeInsets.fromLTRB(18, 12, 18, 30),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
         children: const [
           SmartCookEmptyState(
             title: 'Chưa có ảnh chia sẻ',
@@ -1284,7 +1451,7 @@ class _PhotosTab extends StatelessWidget {
     }
 
     return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 30),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
         mainAxisSpacing: 6,
@@ -1347,7 +1514,7 @@ class _AboutTab extends StatelessWidget {
     final t = context.scText;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 30),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       children: [
         SmartCookCard(
           padding: const EdgeInsets.all(14),
@@ -1360,6 +1527,10 @@ class _AboutTab extends StatelessWidget {
               _AboutRow(icon: 'user', label: 'Tên hiển thị', value: profile.fullName),
               if (profile.username != null && profile.username!.isNotEmpty)
                 _AboutRow(icon: 'spark', label: 'Tài khoản', value: '@${profile.username}'),
+              if (profile.specialty != null && profile.specialty!.trim().isNotEmpty)
+                _AboutRow(icon: 'chef-hat', label: 'Sở trường', value: profile.specialty!),
+              if (profile.roleBadge != null && profile.roleBadge!.trim().isNotEmpty)
+                _AboutRow(icon: 'community', label: 'Vai trò', value: profile.roleBadge!),
               if (profile.bio != null && profile.bio!.trim().isNotEmpty)
                 _AboutRow(icon: 'edit', label: 'Giới thiệu', value: profile.bio!),
               if (profile.publicBirthdayDisplay != null && profile.publicBirthdayDisplay!.isNotEmpty)
@@ -1484,35 +1655,11 @@ class _FilterChipPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.scColors;
-    final t = context.scText;
-    return InkWell(
+    return SmartCookGlassChip(
+      label: label,
+      selected: selected,
       onTap: onTap,
-      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected ? c.primarySoft : c.surface,
-          borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-          border: Border.all(color: selected ? c.primary : c.divider),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              SmartCookSvgIcon(icon!, size: 13, color: selected ? c.primaryDeep : c.textSecondary),
-              const SizedBox(width: 5),
-            ],
-            Text(
-              label,
-              style: t.caption.copyWith(
-                color: selected ? c.primaryDeep : c.textSecondary,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
+      icon: icon,
     );
   }
 }
@@ -1530,6 +1677,14 @@ class _StickyTabBarDelegate extends SliverPersistentHeaderDelegate {
 
   @override
   Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    if (context.scGlass.enabled) {
+      return LiquidGlassBox(
+        level: LiquidGlassLevel.subtle,
+        borderRadius: BorderRadius.zero,
+        borderColor: dividerColor,
+        child: tabBar,
+      );
+    }
     return Container(
       decoration: BoxDecoration(
         color: color,

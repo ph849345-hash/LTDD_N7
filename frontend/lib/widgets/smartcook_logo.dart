@@ -15,11 +15,15 @@ class SmartCookLogo extends StatelessWidget {
     this.variant = SmartCookLogoVariant.full,
     this.size = 42,
     this.subtitle,
+    this.titleColor,
+    this.subtitleColor,
   });
 
   final SmartCookLogoVariant variant;
   final double size;
   final String? subtitle;
+  final Color? titleColor;
+  final Color? subtitleColor;
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +80,7 @@ class SmartCookLogo extends StatelessWidget {
                 fontSize: size * 0.50,
                 fontWeight: FontWeight.w800,
                 letterSpacing: -0.5,
-                color: c.textPrimary,
+                color: titleColor ?? c.textPrimary,
               ),
             ),
             if (subtitle != null)
@@ -85,7 +89,7 @@ class SmartCookLogo extends StatelessWidget {
                 style: t.caption.copyWith(
                   fontSize: (size * 0.23).clamp(9.5, 12),
                   letterSpacing: 1.1,
-                  color: c.textSecondary,
+                  color: subtitleColor ?? c.textSecondary,
                 ),
               ),
           ],

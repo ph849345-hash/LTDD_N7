@@ -3,8 +3,8 @@ import '../core/app_theme.dart';
 import '../models/app_models.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
-import '../widgets/theme_artwork.dart';
 import 'ai_screen.dart';
 import 'family_personalization_screen.dart';
 import 'notifications_screen.dart';
@@ -20,57 +20,69 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
-    final firstName = state.displayName.trim().isEmpty
-        ? 'Bạn'
-        : state.displayName.trim().split(' ').last;
-    final featured = state.recipes.isNotEmpty ? state.recipes.first : null;
-    final latestPost = state.posts.isNotEmpty ? state.posts.first : null;
-    final expiringItems =
-        state.fridgeItems.where((item) => item.isExpiringSoon && !item.isExpired).toList();
+    return ListenableBuilder(
+      listenable: state,
+      builder: (context, _) {
+        final firstName = state.displayName.trim().isEmpty
+            ? 'Bạn'
+            : state.displayName.trim().split(' ').last;
+        final featured = state.recipes.isNotEmpty ? state.recipes.first : null;
+        final latestPost = state.posts.isNotEmpty ? state.posts.first : null;
+        final expiringItems =
+            state.fridgeItems.where((item) => item.isExpiringSoon && !item.isExpired).toList();
 
-    return SafeArea(
+        return SafeArea(
+      bottom: false,
       child: CustomScrollView(
         physics: const BouncingScrollPhysics(),
         slivers: [
-          // Header
+          // Header (Subtle Liquid Glass Layer + Circular Floating Controls)
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 18, 22, 10),
+            padding: const EdgeInsets.fromLTRB(22, 14, 22, 8),
             sliver: SliverToBoxAdapter(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Xin chào, $firstName', style: t.h1),
-                        const SizedBox(height: 3),
-                        Text('Hôm nay mình nấu món gì nhỉ?', style: t.bodySmall),
-                      ],
+              child: LiquidGlassBox(
+                level: LiquidGlassLevel.standard,
+                borderRadius: BorderRadius.circular(22),
+                padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Xin chào, $firstName', style: t.h1),
+                          const SizedBox(height: 2),
+                          Text('Hôm nay mình nấu món gì nhỉ?', style: t.bodySmall),
+                        ],
+                      ),
                     ),
-                  ),
-                  _CircleAction(
-                    icon: 'palette',
-                    iconColor: c.primary,
-                    onTap: () => Navigator.push(
-                      context,
-                      smartCookPageRoute(context, ThemeSettingsScreen(state: state)),
+                    _CircleAction(
+                      icon: 'palette',
+                      iconColor: c.primary,
+                      onTap: () => Navigator.push(
+                        context,
+                        smartCookPageRoute(context, ThemeSettingsScreen(state: state)),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  _CircleAction(
-                    icon: 'bell',
-                    badgeCount: state.unreadNotificationsCount,
-                    onTap: () => Navigator.push(
-                      context,
-                      smartCookPageRoute(context, NotificationsScreen(state: state)),
+                    const SizedBox(width: 8),
+                    _CircleAction(
+                      icon: 'bell',
+                      badgeCount: state.unreadNotificationsCount,
+                      onTap: () => Navigator.push(
+                        context,
+                        smartCookPageRoute(context, NotificationsScreen(state: state)),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 9),
-                  SmartCookAvatar(
-                    name: state.displayName,
-                    onTap: () => state.setTab(4),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    SmartCookAvatar(
+                      name: state.displayName,
+                      imagePath: state.myProfile?.avatarUrl,
+                      size: 42,
+                      radius: 21,
+                      onTap: () => state.setTab(4),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -131,11 +143,6 @@ class HomeScreen extends StatelessWidget {
                               ),
                             ),
                           ),
-                          Positioned.fill(
-                            child: IgnorePointer(
-                              child: SmartCookOrganicBackdrop(colors: c),
-                            ),
-                          ),
                           Positioned(
                             left: 18,
                             top: 12,
@@ -178,12 +185,12 @@ class HomeScreen extends StatelessWidget {
                                     smartCookPageRoute(context, RecipeScreen(state: state)),
                                   ),
                                   borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                                  child: Container(
+                                  child: LiquidGlassBox(
+                                    level: LiquidGlassLevel.floating,
+                                    borderRadius: BorderRadius.circular(SmartCookRadius.pill),
+                                    tintColor: Colors.white,
+                                    borderColor: Colors.white.withValues(alpha: 0.96),
                                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                                    ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
@@ -219,12 +226,13 @@ class HomeScreen extends StatelessWidget {
               sliver: SliverToBoxAdapter(
                 child: SmartCookReveal(
                   delayMs: 40,
-                  child: SmartCookCard(
+                  child: LiquidGlassBox(
+                    level: LiquidGlassLevel.floating,
                     onTap: () => state.setTab(1),
-                    backgroundColor: c.warning.withValues(alpha: c.isDark ? 0.14 : 0.10),
-                    borderColor: c.warning.withValues(alpha: 0.35),
+                    tintColor: c.warning.withValues(alpha: c.isDark ? 0.24 : 0.16),
+                    borderColor: c.warning.withValues(alpha: 0.45),
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    borderRadius: SmartCookRadius.md,
+                    borderRadius: BorderRadius.circular(SmartCookRadius.md),
                     child: Row(
                       children: [
                         Container(
@@ -413,9 +421,36 @@ class HomeScreen extends StatelessWidget {
                       delayMs: 80 + i * 35,
                       child: SmartCookRecipeCard(
                         recipe: r,
+                        isSaved: state.isRecipeSaved(r),
                         heroTagPrefix: 'home-recipe',
                         allergyWarnings: state.recipeAllergyConflicts(r),
-                        onFavorite: () => state.toggleSaved(r),
+                        onFavorite: () async {
+                          try {
+                            await state.toggleSaved(r);
+                            if (!context.mounted) return;
+                            final isNowSaved = state.isRecipeSaved(r);
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    isNowSaved
+                                        ? 'Đã thêm "${r.name}" vào món yêu thích.'
+                                        : 'Đã bỏ "${r.name}" khỏi món yêu thích.',
+                                  ),
+                                ),
+                              );
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                SnackBar(
+                                  content: Text(e.toString().replaceFirst('Exception: ', '')),
+                                ),
+                              );
+                          }
+                        },
                         onTap: () => Navigator.push(
                           context,
                           smartCookPageRoute(
@@ -501,7 +536,7 @@ class HomeScreen extends StatelessWidget {
             sliver: SliverToBoxAdapter(child: SectionTitle('Bếp thông minh AI')),
           ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 28),
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 96),
             sliver: SliverToBoxAdapter(
               child: InkWell(
                 onTap: () => Navigator.push(
@@ -561,11 +596,6 @@ class HomeScreen extends StatelessWidget {
                           ],
                         ),
                       ),
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: SmartCookOrganicBackdrop(colors: c),
-                        ),
-                      ),
                     ],
                   ),
                 ),
@@ -574,6 +604,8 @@ class HomeScreen extends StatelessWidget {
           ),
         ],
       ),
+    );
+      },
     );
   }
 }
@@ -593,35 +625,32 @@ class _CircleAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.scColors;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(15),
-      child: Stack(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: BorderRadius.circular(15),
-              border: Border.all(color: c.divider),
-            ),
-            child: Center(
-              child: SmartCookSvgIcon(icon, size: 20, color: iconColor ?? c.textPrimary),
-            ),
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        LiquidGlassBox(
+          level: LiquidGlassLevel.floating,
+          width: 42,
+          height: 42,
+          borderRadius: BorderRadius.circular(21),
+          onTap: onTap,
+          child: Center(
+            child: SmartCookSvgIcon(icon, size: 20, color: iconColor ?? c.textPrimary),
           ),
-          if (badgeCount > 0)
-            Positioned(
-              right: 8,
-              top: 8,
+        ),
+        if (badgeCount > 0)
+          Positioned(
+            right: 7,
+            top: 7,
+            child: IgnorePointer(
               child: Container(
                 width: 8,
                 height: 8,
                 decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }

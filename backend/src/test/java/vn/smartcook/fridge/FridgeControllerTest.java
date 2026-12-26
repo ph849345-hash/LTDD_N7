@@ -6,9 +6,14 @@ import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.net.http.HttpClient;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.web.MockHttpServletRequest;
 import vn.smartcook.common.AiProperties;
 import vn.smartcook.common.GeminiVisionService;
@@ -18,6 +23,7 @@ import vn.smartcook.notification.ThongBaoRepository;
 import vn.smartcook.recipe.CongThuc;
 import vn.smartcook.recipe.CongThucRepository;
 import vn.smartcook.recipe.NguyenLieuCongThuc;
+import vn.smartcook.recipe.RecipeImageService;
 
 class FridgeControllerTest {
 
@@ -215,5 +221,54 @@ class FridgeControllerTest {
         assertEquals(1, ((List<?>) first.get("notifications")).size());
         assertEquals(1, ((List<?>) second.get("notifications")).size());
         assertTrue(stored.get(0).getContent().contains("Chuối"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listBackfillsMissingRealIngredientPhotoAndServesOverFridgeImagesEndpoint(@TempDir Path tempDir) throws Exception {
+        UUID uid = UUID.randomUUID();
+        NguyenLieuRepository fridgeRepo = mock(NguyenLieuRepository.class);
+        CongThucRepository recipeRepo = mock(CongThucRepository.class);
+        GeminiVisionService ai = new GeminiVisionService(new AiProperties(), new ObjectMapper());
+
+        Path ingredientsDir = tempDir.resolve("ingredients");
+        Files.createDirectories(ingredientsDir);
+        byte[] dummyJpg = new byte[2400];
+        dummyJpg[0] = (byte) 0xFF;
+        dummyJpg[1] = (byte) 0xD8;
+        dummyJpg[2] = (byte) 0xFF;
+        dummyJpg[3] = (byte) 0xE0;
+        Arrays.fill(dummyJpg, 4, dummyJpg.length, (byte) 0x2B);
+        Files.write(ingredientsDir.resolve("ing-dau-tay.jpg"), dummyJpg);
+
+        RecipeImageService imageService = new RecipeImageService(
+                tempDir.resolve("recipes"),
+                new ObjectMapper(),
+                HttpClient.newHttpClient(),
+                "",
+                "https://google.serper.dev/images",
+                Duration.ofSeconds(3),
+                "https://vi.wikipedia.org/api/rest_v1/page/summary/",
+                uri -> false
+        );
+
+        NguyenLieuTuLanh strawberry = makeFridgeItem(
+                uid, "Dâu tây", 1, "hộp", "Trái cây", LocalDate.now(), LocalDate.now().plusDays(3));
+        assertNull(strawberry.getImageUrl());
+        when(fridgeRepo.findByAccountIdOrderByExpiryDateAsc(uid)).thenReturn(List.of(strawberry));
+        when(fridgeRepo.save(any(NguyenLieuTuLanh.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        FridgeController ctrl = new FridgeController(fridgeRepo, recipeRepo, ai);
+        ctrl.setRecipeImageService(imageService);
+
+        Map<String, Object> res = ctrl.list(authReq(uid));
+        List<FridgeController.FridgeDto> dtos = (List<FridgeController.FridgeDto>) res.get("items");
+        assertEquals(1, dtos.size());
+        assertEquals("/api/fridge/images/ing-dau-tay.jpg", dtos.get(0).imageUrl());
+        verify(fridgeRepo, times(1)).save(strawberry);
+
+        FridgeImageController imgCtrl = new FridgeImageController(imageService);
+        var imgResp = imgCtrl.serveIngredientImage("ing-dau-tay.jpg");
+        assertEquals(200, imgResp.getStatusCode().value());
     }
 }
