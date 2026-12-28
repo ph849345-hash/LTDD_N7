@@ -8,10 +8,58 @@ import vn.smartcook.nutrition.NutritionWorkflowDtos.*;
 
 @Service
 public class NutritionFoodService {
+    private static final long CATALOG_TTL_MS = 5 * 60 * 1000L;
+
+    private record CatalogCache(
+            List<ThucPhamDinhDuong> orderedAll,
+            Map<UUID, ThucPhamDinhDuong> byId,
+            long loadedAtMillis
+    ) { }
+
     private final ThucPhamDinhDuongRepository foodRepo;
+    private volatile CatalogCache catalogCache;
 
     public NutritionFoodService(ThucPhamDinhDuongRepository foodRepo) {
         this.foodRepo = foodRepo;
+    }
+
+    public void evictCache() {
+        catalogCache = null;
+    }
+
+    private CatalogCache getCatalog() {
+        long now = System.currentTimeMillis();
+        CatalogCache snap = catalogCache;
+        if (snap != null && (now - snap.loadedAtMillis()) < CATALOG_TTL_MS) {
+            return snap;
+        }
+        synchronized (this) {
+            snap = catalogCache;
+            if (snap != null && (System.currentTimeMillis() - snap.loadedAtMillis()) < CATALOG_TTL_MS) {
+                return snap;
+            }
+            List<ThucPhamDinhDuong> rawOrdered = foodRepo.findAllByOrderByNameViAsc();
+            List<ThucPhamDinhDuong> list = (rawOrdered != null && !rawOrdered.isEmpty())
+                    ? rawOrdered
+                    : Optional.ofNullable(foodRepo.findAll()).orElse(List.of());
+            List<ThucPhamDinhDuong> sorted = new ArrayList<>(list);
+            if (rawOrdered == null || rawOrdered.isEmpty()) {
+                sorted.sort(Comparator.comparing(
+                        f -> f.getNameVi() == null ? "" : f.getNameVi(),
+                        String.CASE_INSENSITIVE_ORDER));
+            }
+            Map<UUID, ThucPhamDinhDuong> map = new HashMap<>(Math.max(16, sorted.size() * 2));
+            for (ThucPhamDinhDuong f : sorted) {
+                if (f.getId() != null) map.put(f.getId(), f);
+            }
+            CatalogCache fresh = new CatalogCache(
+                    Collections.unmodifiableList(sorted),
+                    Collections.unmodifiableMap(map),
+                    System.currentTimeMillis()
+            );
+            catalogCache = fresh;
+            return fresh;
+        }
     }
 
     public List<NutritionFoodDto> searchFoods(String query, String cookingState, int limit) {
@@ -19,7 +67,7 @@ public class NutritionFoodService {
         String stateFilter = normalizeState(cookingState);
         int cap = Math.max(1, Math.min(limit, 50));
 
-        List<ThucPhamDinhDuong> all = foodRepo.findAllByOrderByNameViAsc();
+        List<ThucPhamDinhDuong> all = getCatalog().orderedAll();
         List<ScoredFood> scored = new ArrayList<>();
         for (ThucPhamDinhDuong food : all) {
             if (stateFilter != null && !stateFilter.equalsIgnoreCase(food.getCookingState())) {
@@ -43,7 +91,10 @@ public class NutritionFoodService {
     }
 
     public Optional<ThucPhamDinhDuong> findBestMatch(String ingredientName, String preferredState, UUID explicitFoodId) {
+        CatalogCache cache = getCatalog();
         if (explicitFoodId != null) {
+            ThucPhamDinhDuong cached = cache.byId().get(explicitFoodId);
+            if (cached != null) return Optional.of(cached);
             Optional<ThucPhamDinhDuong> exact = foodRepo.findById(explicitFoodId);
             if (exact.isPresent()) return exact;
         }
@@ -55,7 +106,7 @@ public class NutritionFoodService {
             desiredState = inferCookingState(norm);
         }
 
-        List<ThucPhamDinhDuong> all = foodRepo.findAll();
+        List<ThucPhamDinhDuong> all = cache.orderedAll();
         ThucPhamDinhDuong best = null;
         int bestScore = 0;
         for (ThucPhamDinhDuong food : all) {

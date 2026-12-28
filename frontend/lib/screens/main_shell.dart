@@ -19,7 +19,10 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   late final PageController _pageController;
-  late int _selectedTab;
+  late final ValueNotifier<int> _tabNotifier;
+  late final ValueNotifier<bool> _smartNavNotifier;
+  late final List<Widget> _pages;
+  int _selectedTab = 0;
   int? _animatingTarget;
   int _navEpoch = 0;
 
@@ -35,15 +38,30 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     _selectedTab = widget.state.selectedTab;
+    _tabNotifier = ValueNotifier<int>(_selectedTab);
+    _smartNavNotifier = ValueNotifier<bool>(widget.state.smartNavEnabled);
     _pageController = PageController(initialPage: _selectedTab);
+    _pages = [
+      HomeScreen(state: widget.state),
+      FridgeScreen(state: widget.state),
+      PlannerScreen(state: widget.state),
+      CommunityScreen(state: widget.state),
+      ProfileScreen(state: widget.state),
+    ];
     widget.state.addListener(_onStateChanged);
   }
 
   void _onStateChanged() {
     if (!mounted) return;
+    final nextSmartNav = widget.state.smartNavEnabled;
+    if (nextSmartNav != _smartNavNotifier.value) {
+      _smartNavNotifier.value = nextSmartNav;
+    }
+
     final target = widget.state.selectedTab;
     if (target != _selectedTab) {
-      setState(() => _selectedTab = target);
+      _selectedTab = target;
+      _tabNotifier.value = target;
     }
     if (!_pageController.hasClients) return;
     final pos = _pageController.position;
@@ -59,13 +77,13 @@ class _MainShellState extends State<MainShell> {
     final epoch = ++_navEpoch;
     _animatingTarget = index;
     try {
-      final motion = mounted ? SmartCookMotionScope.of(context) : null;
+      final motion = mounted ? SmartCookMotionScope.read(context) : null;
       if (motion != null && !motion.enabled) {
         _pageController.jumpToPage(index);
       } else {
         await _pageController.animateToPage(
           index,
-          duration: const Duration(milliseconds: 300),
+          duration: const Duration(milliseconds: 280),
           curve: Curves.easeOutCubic,
         );
       }
@@ -80,19 +98,13 @@ class _MainShellState extends State<MainShell> {
   void dispose() {
     widget.state.removeListener(_onStateChanged);
     _pageController.dispose();
+    _tabNotifier.dispose();
+    _smartNavNotifier.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      HomeScreen(state: widget.state),
-      FridgeScreen(state: widget.state),
-      PlannerScreen(state: widget.state),
-      CommunityScreen(state: widget.state),
-      ProfileScreen(state: widget.state),
-    ];
-
     return DecorativeScaffold(
       extendBody: true,
       showDecoration: true,
@@ -108,21 +120,24 @@ class _MainShellState extends State<MainShell> {
                 widget.state.setTab(idx);
               }
             },
-            children: pages,
+            children: _pages,
           ),
         ),
       ),
-      bottomNavigationBar: SmartCookBottomNavigation(
-        items: _navItems,
-        currentIndex: _selectedTab,
-        smartExpandable: widget.state.smartNavEnabled,
-        onTap: (idx) {
-          if (widget.state.selectedTab != idx) {
-            widget.state.setTab(idx);
-          } else if (_animatingTarget == null) {
-            _animateTo(idx);
-          }
-        },
+      bottomNavigationBar: AnimatedBuilder(
+        animation: Listenable.merge([_tabNotifier, _smartNavNotifier]),
+        builder: (context, _) => SmartCookBottomNavigation(
+          items: _navItems,
+          currentIndex: _tabNotifier.value,
+          smartExpandable: _smartNavNotifier.value,
+          onTap: (idx) {
+            if (widget.state.selectedTab != idx) {
+              widget.state.setTab(idx);
+            } else if (_animatingTarget == null) {
+              _animateTo(idx);
+            }
+          },
+        ),
       ),
     );
   }

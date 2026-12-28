@@ -269,7 +269,7 @@ class PublicCollectionInfo {
 /// Service độc lập cho tính năng Cộng đồng mở rộng (Mục 9), Thông báo (Mục 10) & Bảo mật (Mục 11).
 /// Tự động dùng dữ liệu Demo mượt mà khi chạy offline (`!api.isConfigured`).
 class EngagementApi {
-  EngagementApi(this.api, {http.Client? client}) : _client = client ?? http.Client();
+  EngagementApi(this.api, {http.Client? client}) : _client = client ?? api.client;
 
   final ApiService api;
   final http.Client _client;
@@ -584,13 +584,17 @@ class EngagementApi {
   Future<void> hidePost(String postId) async {
     demoHiddenPostIds.add(postId);
     if (!api.isConfigured) return;
-    await _client.post(Uri.parse('${api.baseUrl}/api/community/posts/$postId/hide'), headers: _headers);
+    await _client
+        .post(Uri.parse('${api.baseUrl}/api/community/posts/$postId/hide'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
   }
 
   Future<void> unhidePost(String postId) async {
     demoHiddenPostIds.remove(postId);
     if (!api.isConfigured) return;
-    await _client.delete(Uri.parse('${api.baseUrl}/api/community/posts/$postId/hide'), headers: _headers);
+    await _client
+        .delete(Uri.parse('${api.baseUrl}/api/community/posts/$postId/hide'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
   }
 
   // ---------------- Bình luận nâng cao (ghim, cảm xúc, xóa, quản lý cá nhân) ----------------
@@ -711,7 +715,9 @@ class EngagementApi {
       }
       return 'Đã tham gia thử thách!';
     }
-    final res = await _client.post(Uri.parse('${api.baseUrl}/api/engagement/challenges/$id/join'), headers: _headers);
+    final res = await _client
+        .post(Uri.parse('${api.baseUrl}/api/engagement/challenges/$id/join'), headers: _headers)
+        .timeout(const Duration(seconds: 12));
     final body = _decode(res);
     if (res.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể tham gia.');
     return body['message']?.toString() ?? 'Đã tham gia thử thách!';
@@ -736,7 +742,9 @@ class EngagementApi {
       }
       return 'Đã cập nhật tiến độ.';
     }
-    final res = await _client.post(Uri.parse('${api.baseUrl}/api/engagement/challenges/$id/progress'), headers: _headers);
+    final res = await _client
+        .post(Uri.parse('${api.baseUrl}/api/engagement/challenges/$id/progress'), headers: _headers)
+        .timeout(const Duration(seconds: 12));
     final body = _decode(res);
     if (res.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể cập nhật tiến độ.');
     return body['message']?.toString() ?? 'Đã ghi nhận tiến độ!';
@@ -782,11 +790,13 @@ class EngagementApi {
       demoDiary.insert(0, entry);
       return entry;
     }
-    final res = await _client.post(
-      Uri.parse('${api.baseUrl}/api/engagement/diary'),
-      headers: _headers,
-      body: jsonEncode({'dishName': dishName, 'note': note, 'rating': rating}),
-    );
+    final res = await _client
+        .post(
+          Uri.parse('${api.baseUrl}/api/engagement/diary'),
+          headers: _headers,
+          body: jsonEncode({'dishName': dishName, 'note': note, 'rating': rating}),
+        )
+        .timeout(const Duration(seconds: 12));
     final body = _decode(res);
     if (res.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể lưu nhật ký.');
     return KitchenDiaryEntry.fromJson(body['entry'] as Map<String, dynamic>);
@@ -795,7 +805,9 @@ class EngagementApi {
   Future<void> deleteDiaryEntry(String id) async {
     demoDiary.removeWhere((e) => e.id == id);
     if (!api.isConfigured) return;
-    await _client.delete(Uri.parse('${api.baseUrl}/api/engagement/diary/$id'), headers: _headers);
+    await _client
+        .delete(Uri.parse('${api.baseUrl}/api/engagement/diary/$id'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
   }
 
   // ---------------- Nấu cùng nhau + Album thành phẩm ----------------
@@ -830,11 +842,13 @@ class EngagementApi {
       );
       return;
     }
-    final res = await _client.post(
-      Uri.parse('${api.baseUrl}/api/engagement/cook-together'),
-      headers: _headers,
-      body: jsonEncode({'title': title, 'dishName': dishName, 'description': description}),
-    );
+    final res = await _client
+        .post(
+          Uri.parse('${api.baseUrl}/api/engagement/cook-together'),
+          headers: _headers,
+          body: jsonEncode({'title': title, 'dishName': dishName, 'description': description}),
+        )
+        .timeout(const Duration(seconds: 12));
     if (res.statusCode >= 400) throw Exception(_decode(res)['message'] ?? 'Không thể tạo phòng nấu cùng.');
   }
 
@@ -860,14 +874,16 @@ class EngagementApi {
       }
       return 'Đã tham gia nấu cùng nhau!';
     }
-    final res = await _client.post(
-      Uri.parse('${api.baseUrl}/api/engagement/cook-together/$id/join'),
-      headers: _headers,
-      body: jsonEncode({
-        if (note.isNotEmpty) 'note': note,
-        if (uploadedUrl != null) 'imageUrl': uploadedUrl,
-      }),
-    );
+    final res = await _client
+        .post(
+          Uri.parse('${api.baseUrl}/api/engagement/cook-together/$id/join'),
+          headers: _headers,
+          body: jsonEncode({
+            if (note.isNotEmpty) 'note': note,
+            if (uploadedUrl != null) 'imageUrl': uploadedUrl,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
     final body = _decode(res);
     if (res.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể tham gia.');
     return body['message']?.toString() ?? 'Đã tham gia!';
@@ -900,11 +916,13 @@ class EngagementApi {
 
   Future<void> createPublicCollection(String name, String description) async {
     if (!api.isConfigured) return;
-    final res = await _client.post(
-      Uri.parse('${api.baseUrl}/api/recipes/collections'),
-      headers: _headers,
-      body: jsonEncode({'name': name, 'description': description, 'isPublic': true}),
-    );
+    final res = await _client
+        .post(
+          Uri.parse('${api.baseUrl}/api/recipes/collections'),
+          headers: _headers,
+          body: jsonEncode({'name': name, 'description': description, 'isPublic': true}),
+        )
+        .timeout(const Duration(seconds: 12));
     if (res.statusCode >= 400) throw Exception(_decode(res)['message'] ?? 'Không thể tạo bộ sưu tập.');
   }
 
@@ -916,11 +934,13 @@ class EngagementApi {
     required String reason,
   }) async {
     if (!api.isConfigured) return 'Đã ghi nhận báo cáo vi phạm.';
-    final res = await _client.post(
-      Uri.parse('${api.baseUrl}/api/engagement/reports'),
-      headers: _headers,
-      body: jsonEncode({'targetType': targetType, 'targetId': targetId, 'reason': reason}),
-    );
+    final res = await _client
+        .post(
+          Uri.parse('${api.baseUrl}/api/engagement/reports'),
+          headers: _headers,
+          body: jsonEncode({'targetType': targetType, 'targetId': targetId, 'reason': reason}),
+        )
+        .timeout(const Duration(seconds: 12));
     final body = _decode(res);
     if (res.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể gửi báo cáo.');
     return body['message']?.toString() ?? 'Đã gửi báo cáo!';
@@ -944,7 +964,9 @@ class EngagementApi {
       demoBlockedUsers.add(BlockedUserInfo(userId: userId, fullName: fullName));
     }
     if (!api.isConfigured) return 'Đã chặn $fullName.';
-    final res = await _client.post(Uri.parse('${api.baseUrl}/api/engagement/blocks/$userId'), headers: _headers);
+    final res = await _client
+        .post(Uri.parse('${api.baseUrl}/api/engagement/blocks/$userId'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
     final body = _decode(res);
     if (res.statusCode >= 400) throw Exception(body['message'] ?? 'Không thể chặn người dùng.');
     return body['message']?.toString() ?? 'Đã chặn người dùng.';
@@ -953,7 +975,9 @@ class EngagementApi {
   Future<void> unblockUser(String userId) async {
     demoBlockedUsers.removeWhere((u) => u.userId == userId);
     if (!api.isConfigured) return;
-    await _client.delete(Uri.parse('${api.baseUrl}/api/engagement/blocks/$userId'), headers: _headers);
+    await _client
+        .delete(Uri.parse('${api.baseUrl}/api/engagement/blocks/$userId'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
   }
 
   Future<List<Map<String, dynamic>>> listHiddenPosts() async {
@@ -990,17 +1014,21 @@ class EngagementApi {
   Future<void> saveNotificationSettings(Map<String, bool> settings) async {
     demoNotifSettings.addAll(settings);
     if (!api.isConfigured) return;
-    final res = await _client.put(
-      Uri.parse('${api.baseUrl}/api/notifications/settings'),
-      headers: _headers,
-      body: jsonEncode({'settings': settings}),
-    );
+    final res = await _client
+        .put(
+          Uri.parse('${api.baseUrl}/api/notifications/settings'),
+          headers: _headers,
+          body: jsonEncode({'settings': settings}),
+        )
+        .timeout(const Duration(seconds: 12));
     if (res.statusCode >= 400) throw Exception(_decode(res)['message'] ?? 'Không thể lưu cài đặt.');
   }
 
   Future<void> markAllNotificationsRead() async {
     if (!api.isConfigured) return;
-    await _client.post(Uri.parse('${api.baseUrl}/api/notifications/read-all'), headers: _headers);
+    await _client
+        .post(Uri.parse('${api.baseUrl}/api/notifications/read-all'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
   }
 
   Map<String, dynamic> _decode(http.Response response) {

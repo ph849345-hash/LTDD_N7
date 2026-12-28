@@ -5,36 +5,114 @@ import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/barcode_scanner_sheet.dart';
 import 'ai_screen.dart';
+import 'family_group_screen.dart';
 import 'family_personalization_screen.dart';
+import 'learning_hub_screen.dart';
+import 'meal_prep_timeline_screen.dart';
+import 'monthly_report_screen.dart';
 import 'notifications_screen.dart';
+import 'receipt_scan_screen.dart';
 import 'recipe_screen.dart';
 import 'shopping_screen.dart';
 import 'theme_settings_screen.dart';
+import 'zero_waste_screen.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.state});
   final AppState state;
 
   @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> with AutomaticKeepAliveClientMixin {
+  int _sig = 0;
+  bool _shortcutsExpanded = false;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  AppState get state => widget.state;
+
+  int _computeSignature() {
+    final featured = state.recipes.isNotEmpty ? state.recipes.first : null;
+    final latestPost = state.posts.isNotEmpty ? state.posts.first : null;
+    return Object.hash(
+      state.displayName,
+      state.userExp,
+      state.streakDays,
+      state.unreadNotificationsCount,
+      state.hasFamilyPersonalization,
+      state.familyMembers.length,
+      state.recipes.length,
+      featured?.id,
+      featured?.imageUrl,
+      featured != null && state.isRecipeSaved(featured),
+      state.posts.length,
+      latestPost?.id,
+      latestPost?.likes,
+      latestPost?.comments,
+      state.fridgeItems.length,
+      Object.hashAll(
+        state.fridgeItems.map((e) => Object.hash(e.id, e.isExpiringSoon, e.isExpired)),
+      ),
+      state.plannedRecipes.length,
+      state.shoppingItems.length,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sig = _computeSignature();
+    state.addListener(_onStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.removeListener(_onStateChanged);
+      widget.state.addListener(_onStateChanged);
+    }
+    _sig = _computeSignature();
+  }
+
+  @override
+  void dispose() {
+    state.removeListener(_onStateChanged);
+    super.dispose();
+  }
+
+  void _onStateChanged() {
+    if (!mounted) return;
+    final next = _computeSignature();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    super.build(context);
     final c = context.scColors;
     final t = context.scText;
-    return ListenableBuilder(
-      listenable: state,
-      builder: (context, _) {
-        final firstName = state.displayName.trim().isEmpty
-            ? 'Bạn'
-            : state.displayName.trim().split(' ').last;
-        final featured = state.recipes.isNotEmpty ? state.recipes.first : null;
-        final latestPost = state.posts.isNotEmpty ? state.posts.first : null;
-        final expiringItems =
-            state.fridgeItems.where((item) => item.isExpiringSoon && !item.isExpired).toList();
+    final firstName = state.displayName.trim().isEmpty
+        ? 'Bạn'
+        : state.displayName.trim().split(' ').last;
+    final featured = state.recipes.isNotEmpty ? state.recipes.first : null;
+    final latestPost = state.posts.isNotEmpty ? state.posts.first : null;
+    final expiringItems =
+        state.fridgeItems.where((item) => item.isExpiringSoon && !item.isExpired).toList();
 
-        return SafeArea(
+    return SafeArea(
       bottom: false,
       child: CustomScrollView(
         physics: const BouncingScrollPhysics(),
+        cacheExtent: 520,
         slivers: [
           // Header (Subtle Liquid Glass Layer + Circular Floating Controls)
           SliverPadding(
@@ -89,7 +167,7 @@ class HomeScreen extends StatelessWidget {
 
           // Search Bar
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 6, 22, 16),
+            padding: const EdgeInsets.fromLTRB(22, 4, 22, 12),
             sliver: SliverToBoxAdapter(
               child: SmartCookSearchBar(
                 readOnly: true,
@@ -126,12 +204,12 @@ class HomeScreen extends StatelessWidget {
                           const SmartCookFoodImage(
                             imagePath: 'assets/images/banners/home_hero.png',
                             title: 'Bữa ngon cho cả nhà',
-                            height: 212,
+                            height: 192,
                             width: double.infinity,
                             borderRadius: SmartCookRadius.xl,
                           ),
                           Container(
-                            height: 212,
+                            height: 192,
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
                                 begin: Alignment.centerLeft,
@@ -222,7 +300,7 @@ class HomeScreen extends StatelessWidget {
           // Nguyên liệu sắp hết hạn (nếu có)
           if (expiringItems.isNotEmpty) ...[
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(22, 16, 22, 0),
+              padding: const EdgeInsets.fromLTRB(22, 12, 22, 0),
               sliver: SliverToBoxAdapter(
                 child: SmartCookReveal(
                   delayMs: 40,
@@ -274,20 +352,53 @@ class HomeScreen extends StatelessWidget {
             ),
           ],
 
-          // Quick Actions (Colorful Minimalism với 3 sắc thái riêng)
-          const SliverPadding(
-            padding: EdgeInsets.fromLTRB(22, 22, 22, 12),
-            sliver: SliverToBoxAdapter(child: SectionTitle('Lối tắt cho căn bếp')),
+          // Lối tắt cho căn bếp (4 lối tắt chính gồm Quét hóa đơn + Hiện thêm tất cả chức năng mở rộng)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(22, 14, 22, 8),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                children: [
+                  const Expanded(child: SectionTitle('Lối tắt cho căn bếp')),
+                  LiquidGlassBox(
+                    key: const ValueKey('home-shortcuts-header-toggle'),
+                    level: LiquidGlassLevel.subtle,
+                    useBackdropFilter: false,
+                    onTap: () => setState(() => _shortcutsExpanded = !_shortcutsExpanded),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                    borderRadius: BorderRadius.circular(999),
+                    borderColor: c.primary.withValues(alpha: 0.35),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _shortcutsExpanded ? 'Thu gọn' : 'Hiện thêm',
+                          style: t.caption.copyWith(
+                            color: c.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        RotatedBox(
+                          quarterTurns: _shortcutsExpanded ? 2 : 0,
+                          child: SmartCookSvgIcon('chevron-down', size: 13, color: c.primary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 22),
             sliver: SliverToBoxAdapter(
               child: SmartCookReveal(
                 delayMs: 60,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _ShortcutCard(
+                child: Builder(
+                  builder: (context) {
+                    final allShortcuts = <_ShortcutEntry>[
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-fridge'),
                         title: 'Tủ lạnh',
                         subtitle: '${state.fridgeItems.length} nguyên liệu',
                         icon: 'fridge',
@@ -295,10 +406,8 @@ class HomeScreen extends StatelessWidget {
                         badgeColor: c.teal.withValues(alpha: c.isDark ? 0.20 : 0.14),
                         onTap: () => state.setTab(1),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _ShortcutCard(
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-planner'),
                         title: 'Thực đơn',
                         subtitle: 'Lên kế hoạch',
                         icon: 'calendar',
@@ -306,10 +415,8 @@ class HomeScreen extends StatelessWidget {
                         badgeColor: c.peach.withValues(alpha: c.isDark ? 0.20 : 0.16),
                         onTap: () => state.setTab(2),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _ShortcutCard(
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-shopping'),
                         title: 'Đi chợ',
                         subtitle: 'Còn ${state.shoppingItems.where((e) => !e.bought).length} món',
                         icon: 'cart',
@@ -320,14 +427,178 @@ class HomeScreen extends StatelessWidget {
                           smartCookPageRoute(context, ShoppingScreen(state: state)),
                         ),
                       ),
-                    ),
-                  ],
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-receipt'),
+                        title: 'Quét hóa đơn',
+                        subtitle: 'Nhập bill & giá',
+                        icon: 'scan',
+                        iconColor: c.primary,
+                        badgeColor: c.primary.withValues(alpha: c.isDark ? 0.22 : 0.14),
+                        onTap: () => Navigator.push(
+                          context,
+                          smartCookPageRoute(context, ReceiptScanScreen(state: state)),
+                        ),
+                      ),
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-barcode'),
+                        title: 'Quét mã vạch',
+                        subtitle: 'Tra dinh dưỡng',
+                        icon: 'barcode',
+                        iconColor: c.accent,
+                        badgeColor: c.accent.withValues(alpha: c.isDark ? 0.22 : 0.14),
+                        onTap: () => BarcodeScannerSheet.show(
+                          context,
+                          state: state,
+                          initialTarget: 'fridge',
+                        ),
+                      ),
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-mealprep'),
+                        title: 'Nấu cả mâm',
+                        subtitle: 'Ghép lịch song song',
+                        icon: 'timer',
+                        iconColor: c.accent,
+                        badgeColor: c.accent.withValues(alpha: c.isDark ? 0.20 : 0.14),
+                        onTap: () => Navigator.push(
+                          context,
+                          smartCookPageRoute(context, MealPrepTimelineScreen(state: state)),
+                        ),
+                      ),
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-zerowaste'),
+                        title: 'Chống lãng phí',
+                        subtitle: 'Zero-Waste tiết kiệm',
+                        icon: 'leaf',
+                        iconColor: c.success,
+                        badgeColor: c.success.withValues(alpha: c.isDark ? 0.20 : 0.14),
+                        onTap: () => Navigator.push(
+                          context,
+                          smartCookPageRoute(context, ZeroWasteScreen(state: state)),
+                        ),
+                      ),
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-family-group'),
+                        title: 'Gia đình chung',
+                        subtitle: 'Đồng bộ nhiều máy',
+                        icon: 'community',
+                        iconColor: c.teal,
+                        badgeColor: c.teal.withValues(alpha: c.isDark ? 0.20 : 0.14),
+                        onTap: () => Navigator.push(
+                          context,
+                          smartCookPageRoute(context, FamilyGroupScreen(state: state)),
+                        ),
+                      ),
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-monthly-report'),
+                        title: 'Báo cáo tháng',
+                        subtitle: 'Xuất PNG sức khỏe',
+                        icon: 'chart',
+                        iconColor: c.primaryDeep,
+                        badgeColor: c.primary.withValues(alpha: c.isDark ? 0.20 : 0.14),
+                        onTap: () => Navigator.push(
+                          context,
+                          smartCookPageRoute(context, MonthlyReportScreen(state: state)),
+                        ),
+                      ),
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-learning'),
+                        title: 'Học & Huy hiệu',
+                        subtitle: '${state.userExp} EXP • ${state.streakDays} ngày',
+                        icon: 'award',
+                        iconColor: c.honey,
+                        badgeColor: c.honey.withValues(alpha: c.isDark ? 0.20 : 0.16),
+                        onTap: () => Navigator.push(
+                          context,
+                          smartCookPageRoute(context, LearningHubScreen(state: state)),
+                        ),
+                      ),
+                      _ShortcutEntry(
+                        key: const ValueKey('home-shortcut-ai'),
+                        title: 'Trợ lý bếp AI',
+                        subtitle: 'Gợi ý món theo tủ',
+                        icon: 'ai',
+                        iconColor: c.primary,
+                        badgeColor: c.primary.withValues(alpha: c.isDark ? 0.20 : 0.14),
+                        onTap: () => Navigator.push(
+                          context,
+                          smartCookPageRoute(context, AiScreen(state: state)),
+                        ),
+                      ),
+                    ];
+
+                    const defaultCount = 4;
+                    final visible = _shortcutsExpanded
+                        ? allShortcuts
+                        : allShortcuts.take(defaultCount).toList();
+                    final extraCount = allShortcuts.length - defaultCount;
+
+                    final rows = <Widget>[];
+                    for (int i = 0; i < visible.length; i += 2) {
+                      final first = visible[i];
+                      final second = (i + 1 < visible.length) ? visible[i + 1] : null;
+                      rows.add(
+                        Padding(
+                          padding: EdgeInsets.only(bottom: i + 2 < visible.length ? 8 : 0),
+                          child: Row(
+                            children: [
+                              Expanded(child: _ShortcutCard.fromEntry(first)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: second != null
+                                    ? _ShortcutCard.fromEntry(second)
+                                    : const SizedBox.shrink(),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+
+                    return Column(
+                      children: [
+                        ...rows,
+                        if (extraCount > 0) ...[
+                          const SizedBox(height: 8),
+                          Center(
+                            child: LiquidGlassBox(
+                              key: const ValueKey('home-shortcuts-toggle-btn'),
+                              level: LiquidGlassLevel.subtle,
+                              useBackdropFilter: false,
+                              onTap: () => setState(() => _shortcutsExpanded = !_shortcutsExpanded),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                              borderRadius: BorderRadius.circular(999),
+                              borderColor: c.primary.withValues(alpha: 0.40),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  RotatedBox(
+                                    quarterTurns: _shortcutsExpanded ? 2 : 0,
+                                    child: SmartCookSvgIcon('chevron-down', size: 14, color: c.primary),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    _shortcutsExpanded
+                                        ? 'Thu gọn bớt chức năng'
+                                        : 'Hiện thêm ($extraCount chức năng)',
+                                    style: t.caption.copyWith(
+                                      color: c.primary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
           ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 12, 22, 0),
+            padding: const EdgeInsets.fromLTRB(22, 10, 22, 0),
             sliver: SliverToBoxAdapter(
               child: SmartCookCard(
                 onTap: () => Navigator.push(
@@ -336,7 +607,7 @@ class HomeScreen extends StatelessWidget {
                 ),
                 backgroundColor: c.primarySoft,
                 borderColor: c.primary.withValues(alpha: 0.28),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 borderRadius: SmartCookRadius.md,
                 child: Row(
                   children: [
@@ -381,7 +652,7 @@ class HomeScreen extends StatelessWidget {
 
           // Recommended / Trending Recipes (ưu tiên món phù hợp gia đình khi đã thiết lập)
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(22, 24, 22, 12),
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 8),
             sliver: SliverToBoxAdapter(
               child: SectionTitle(
                 state.hasFamilyPersonalization
@@ -605,8 +876,6 @@ class HomeScreen extends StatelessWidget {
         ],
       ),
     );
-      },
-    );
   }
 }
 
@@ -655,8 +924,9 @@ class _CircleAction extends StatelessWidget {
   }
 }
 
-class _ShortcutCard extends StatelessWidget {
-  const _ShortcutCard({
+class _ShortcutEntry {
+  const _ShortcutEntry({
+    this.key,
     required this.title,
     required this.subtitle,
     required this.icon,
@@ -664,6 +934,36 @@ class _ShortcutCard extends StatelessWidget {
     required this.badgeColor,
     required this.onTap,
   });
+
+  final Key? key;
+  final String title;
+  final String subtitle;
+  final String icon;
+  final Color iconColor;
+  final Color badgeColor;
+  final VoidCallback onTap;
+}
+
+class _ShortcutCard extends StatelessWidget {
+  const _ShortcutCard({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.iconColor,
+    required this.badgeColor,
+    required this.onTap,
+  });
+
+  factory _ShortcutCard.fromEntry(_ShortcutEntry e) => _ShortcutCard(
+        key: e.key,
+        title: e.title,
+        subtitle: e.subtitle,
+        icon: e.icon,
+        iconColor: e.iconColor,
+        badgeColor: e.badgeColor,
+        onTap: e.onTap,
+      );
 
   final String title;
   final String subtitle;
@@ -677,30 +977,42 @@ class _ShortcutCard extends StatelessWidget {
     final t = context.scText;
     return SmartCookCard(
       onTap: onTap,
-      padding: const EdgeInsets.all(12),
-      borderRadius: 18,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      borderRadius: 16,
+      child: Row(
         children: [
           Container(
-            width: 38,
-            height: 38,
+            width: 34,
+            height: 34,
             decoration: BoxDecoration(
               color: badgeColor,
-              borderRadius: BorderRadius.circular(13),
+              borderRadius: BorderRadius.circular(11),
             ),
             child: Center(
-              child: SmartCookSvgIcon(icon, size: 19, color: iconColor),
+              child: SmartCookSvgIcon(icon, size: 17, color: iconColor),
             ),
           ),
-          const SizedBox(height: 10),
-          Text(title, style: t.label.copyWith(fontSize: 13)),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: t.caption.copyWith(fontSize: 10.5),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.label.copyWith(fontSize: 12.5),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.caption.copyWith(fontSize: 10.5),
+                ),
+              ],
+            ),
           ),
         ],
       ),

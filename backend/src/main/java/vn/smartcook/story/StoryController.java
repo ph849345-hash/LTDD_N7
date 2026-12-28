@@ -31,8 +31,7 @@ public class StoryController {
     public Map<String, Object> listActiveStories(HttpServletRequest request) {
         UUID viewerId = getOptionalAccountId(request);
         List<TinKhoanhKhac> stories = storyRepo.findActiveStoriesVisibleTo(LocalDateTime.now(), viewerId);
-        List<Map<String, Object>> dtos = stories.stream().map(s -> toDto(s, viewerId)).toList();
-        return Map.of("stories", dtos);
+        return Map.of("stories", toDtosBatch(stories, viewerId));
     }
 
     @GetMapping("/user/{userId}")
@@ -41,8 +40,7 @@ public class StoryController {
             HttpServletRequest request) {
         UUID viewerId = getOptionalAccountId(request);
         List<TinKhoanhKhac> stories = storyRepo.findActiveByAuthorVisibleTo(LocalDateTime.now(), userId, viewerId);
-        List<Map<String, Object>> dtos = stories.stream().map(s -> toDto(s, viewerId)).toList();
-        return Map.of("stories", dtos);
+        return Map.of("stories", toDtosBatch(stories, viewerId));
     }
 
     @PostMapping
@@ -116,9 +114,46 @@ public class StoryController {
         return Map.of("message", "Đã xóa tin.");
     }
 
+    private List<Map<String, Object>> toDtosBatch(List<TinKhoanhKhac> stories, UUID viewerId) {
+        if (stories == null || stories.isEmpty()) return List.of();
+        List<UUID> storyIds = stories.stream().map(TinKhoanhKhac::getId).filter(Objects::nonNull).toList();
+        Set<UUID> viewedIds = new HashSet<>();
+        Map<UUID, Long> viewCounts = new HashMap<>();
+        if (viewerId != null && !storyIds.isEmpty()) {
+            List<UUID> batchViewed = viewRepo.findViewedStoryIdsByViewer(viewerId, storyIds);
+            if (batchViewed != null) viewedIds.addAll(batchViewed);
+            List<UUID> ownedIds = stories.stream()
+                    .filter(s -> s.getAuthor() != null && viewerId.equals(s.getAuthor().getId()))
+                    .map(TinKhoanhKhac::getId)
+                    .filter(Objects::nonNull)
+                    .toList();
+            if (!ownedIds.isEmpty()) {
+                List<Object[]> grouped = viewRepo.countViewsGroupedByStoryIds(ownedIds);
+                if (grouped != null) {
+                    for (Object[] row : grouped) {
+                        if (row != null && row.length >= 2 && row[0] instanceof UUID sid && row[1] instanceof Number cnt) {
+                            viewCounts.put(sid, cnt.longValue());
+                        }
+                    }
+                }
+            }
+        }
+        return stories.stream().map(s -> {
+            boolean isOwner = viewerId != null && s.getAuthor().getId().equals(viewerId);
+            boolean viewedByMe = viewedIds.contains(s.getId());
+            long count = viewCounts.getOrDefault(s.getId(), 0L);
+            return buildStoryDto(s, isOwner, viewedByMe, count);
+        }).toList();
+    }
+
     private Map<String, Object> toDto(TinKhoanhKhac s, UUID viewerId) {
         boolean isOwner = viewerId != null && s.getAuthor().getId().equals(viewerId);
         boolean viewedByMe = viewerId != null && viewRepo.existsByIdStoryIdAndIdViewerId(s.getId(), viewerId);
+        long viewsCount = isOwner ? viewRepo.countByIdStoryId(s.getId()) : 0L;
+        return buildStoryDto(s, isOwner, viewedByMe, viewsCount);
+    }
+
+    private Map<String, Object> buildStoryDto(TinKhoanhKhac s, boolean isOwner, boolean viewedByMe, long viewsCount) {
         Map<String, Object> m = new HashMap<>();
         m.put("id", s.getId().toString());
         m.put("authorId", s.getAuthor().getId().toString());
@@ -135,7 +170,7 @@ public class StoryController {
         m.put("viewedByMe", viewedByMe);
         m.put("isOwner", isOwner);
         if (isOwner) {
-            m.put("viewsCount", viewRepo.countByIdStoryId(s.getId()));
+            m.put("viewsCount", viewsCount);
         }
         return m;
     }

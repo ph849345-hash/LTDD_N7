@@ -7,6 +7,7 @@ import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
+import 'family_group_screen.dart';
 
 /// Màn hình Cá nhân hóa & Hồ sơ gia đình (Mục 3: Chức năng 4, 5, 6, 7, 8, 9, 10, 11).
 class FamilyPersonalizationScreen extends StatefulWidget {
@@ -214,6 +215,38 @@ class _FamilyPersonalizationScreenState extends State<FamilyPersonalizationScree
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
       children: [
+        SmartCookCard(
+          key: const ValueKey('family-pref-open-shared-group'),
+          onTap: () => Navigator.push(
+            context,
+            smartCookPageRoute(context, FamilyGroupScreen(state: widget.state)),
+          ),
+          backgroundColor: c.primarySoft,
+          borderColor: c.primary.withValues(alpha: 0.35),
+          padding: const EdgeInsets.all(14),
+          borderRadius: SmartCookRadius.lg,
+          child: Row(
+            children: [
+              SmartCookSvgIcon('community', size: 22, color: c.primary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Nhóm Gia đình dùng chung nhiều máy', style: t.label.copyWith(color: c.primaryDeep)),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Mời thành viên bằng mã 6 ký tự để dùng chung Tủ lạnh & Đi chợ thời gian thực.',
+                      style: t.caption.copyWith(color: c.primaryDeep),
+                    ),
+                  ],
+                ),
+              ),
+              SmartCookSvgIcon('chevron', size: 16, color: c.primary),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
         // 1. Sở thích ăn uống
         SmartCookCard(
           padding: const EdgeInsets.all(16),

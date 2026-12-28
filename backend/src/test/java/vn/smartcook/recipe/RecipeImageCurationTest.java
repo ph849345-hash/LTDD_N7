@@ -88,8 +88,7 @@ class RecipeImageCurationTest {
             try (OutputStream os = ex.getResponseBody()) { os.write(out); }
         });
         server.start();
-        try {
-            HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
             RecipeImageService imageService = new RecipeImageService(
                     tempDir, mapper, client, "serper-test", base + "/serper/images",
                     Duration.ofSeconds(3), base + "/wiki/", uri -> "127.0.0.1".equals(uri.getHost())
@@ -158,51 +157,52 @@ class RecipeImageCurationTest {
 
     @Test
     void fallsBackToAiGeneratedImageWithDistinctLabelAndNoRegeneration() {
-        HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
-        RecipeImageService imageService = new RecipeImageService(
-                tempDir, mapper, client, "", "http://127.0.0.1:9/serper",
-                Duration.ofSeconds(2), "http://127.0.0.1:9/wiki/", uri -> "127.0.0.1".equals(uri.getHost())
-        );
-        CongThucRepository recipeRepo = mock(CongThucRepository.class);
-        AnhCongThucRepository imageRepo = mock(AnhCongThucRepository.class);
-        GeminiVisionService visionService = mock(GeminiVisionService.class);
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
+            RecipeImageService imageService = new RecipeImageService(
+                    tempDir, mapper, client, "", "http://127.0.0.1:9/serper",
+                    Duration.ofSeconds(2), "http://127.0.0.1:9/wiki/", uri -> "127.0.0.1".equals(uri.getHost())
+            );
+            CongThucRepository recipeRepo = mock(CongThucRepository.class);
+            AnhCongThucRepository imageRepo = mock(AnhCongThucRepository.class);
+            GeminiVisionService visionService = mock(GeminiVisionService.class);
 
-        UUID recipeId = UUID.randomUUID();
-        CongThuc recipe = makeRecipe(recipeId, "Món lạ thử nghiệm X99", "Món ăn đặc biệt.");
+            UUID recipeId = UUID.randomUUID();
+            CongThuc recipe = makeRecipe(recipeId, "Món lạ thử nghiệm X99", "Món ăn đặc biệt.");
 
-        List<AnhCongThuc> savedImages = new ArrayList<>();
-        when(imageRepo.findFirstByRecipeIdAndVerificationStatusAndIsPrimaryTrue(recipeId, "VERIFIED"))
-                .thenAnswer(inv -> savedImages.stream().filter(i -> "VERIFIED".equals(i.getVerificationStatus()) && i.isPrimary()).findFirst());
-        when(imageRepo.findByRecipeIdOrderByIsPrimaryDescUpdatedAtDesc(recipeId))
-                .thenAnswer(inv -> savedImages);
-        when(imageRepo.existsByImageUrlAndRecipeIdNotAndVerificationStatusIn(anyString(), eq(recipeId), anyCollection()))
-                .thenReturn(false);
-        when(imageRepo.save(any(AnhCongThuc.class))).thenAnswer(inv -> {
-            AnhCongThuc a = inv.getArgument(0);
-            if (a.getId() == null) a.setId(UUID.randomUUID());
-            if (!savedImages.contains(a)) savedImages.add(a);
-            return a;
-        });
-        when(recipeRepo.save(any(CongThuc.class))).thenAnswer(inv -> inv.getArgument(0));
+            List<AnhCongThuc> savedImages = new ArrayList<>();
+            when(imageRepo.findFirstByRecipeIdAndVerificationStatusAndIsPrimaryTrue(recipeId, "VERIFIED"))
+                    .thenAnswer(inv -> savedImages.stream().filter(i -> "VERIFIED".equals(i.getVerificationStatus()) && i.isPrimary()).findFirst());
+            when(imageRepo.findByRecipeIdOrderByIsPrimaryDescUpdatedAtDesc(recipeId))
+                    .thenAnswer(inv -> savedImages);
+            when(imageRepo.existsByImageUrlAndRecipeIdNotAndVerificationStatusIn(anyString(), eq(recipeId), anyCollection()))
+                    .thenReturn(false);
+            when(imageRepo.save(any(AnhCongThuc.class))).thenAnswer(inv -> {
+                AnhCongThuc a = inv.getArgument(0);
+                if (a.getId() == null) a.setId(UUID.randomUUID());
+                if (!savedImages.contains(a)) savedImages.add(a);
+                return a;
+            });
+            when(recipeRepo.save(any(CongThuc.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        when(visionService.generateDishIllustration(eq("Món lạ thử nghiệm X99"), any(), anyList(), anyString(), anyString()))
-                .thenReturn(Optional.of(new GeneratedDishImage(fakeJpeg(4200, (byte) 0x33), "image/jpeg", "gemini-2.5-flash-image", "prompt")));
-        when(visionService.verifyDishImage(eq("Món lạ thử nghiệm X99"), any(), anyList(), anyString(), any(), anyString()))
-                .thenReturn(new VisionImageAuditResult(true, true, 0.88, "Món lạ thử nghiệm X99", List.of("trứng"), List.of()));
+            when(visionService.generateDishIllustration(eq("Món lạ thử nghiệm X99"), any(), anyList(), anyString(), anyString()))
+                    .thenReturn(Optional.of(new GeneratedDishImage(fakeJpeg(4200, (byte) 0x33), "image/jpeg", "gemini-2.5-flash-image", "prompt")));
+            when(visionService.verifyDishImage(eq("Món lạ thử nghiệm X99"), any(), anyList(), anyString(), any(), anyString()))
+                    .thenReturn(new VisionImageAuditResult(true, true, 0.88, "Món lạ thử nghiệm X99", List.of("trứng"), List.of()));
 
-        RecipeImageCurationService curation = new RecipeImageCurationService(recipeRepo, imageRepo, imageService, visionService);
-        RecipeImageCurationService.CurationResult first = curation.curateRecipeImage(recipe, false, true);
+            RecipeImageCurationService curation = new RecipeImageCurationService(recipeRepo, imageRepo, imageService, visionService);
+            RecipeImageCurationService.CurationResult first = curation.curateRecipeImage(recipe, false, true);
 
-        assertEquals("VERIFIED", first.verificationStatus());
-        assertEquals("AI_GENERATED", first.imageType());
-        assertTrue(first.aiGeneratedImage());
-        assertTrue(first.licenseInformation().contains("AI Illustration"));
-        assertTrue(first.newlyFetched());
+            assertEquals("VERIFIED", first.verificationStatus());
+            assertEquals("AI_GENERATED", first.imageType());
+            assertTrue(first.aiGeneratedImage());
+            assertTrue(first.licenseInformation().contains("AI Illustration"));
+            assertTrue(first.newlyFetched());
 
-        // Gọi lại lần 2 -> Tái sử dụng ảnh AI đã lưu, không tạo lại
-        RecipeImageCurationService.CurationResult second = curation.curateRecipeImage(recipe, false, true);
-        assertFalse(second.newlyFetched());
-        assertEquals(first.imageUrl(), second.imageUrl());
-        verify(visionService, times(1)).generateDishIllustration(anyString(), any(), anyList(), anyString(), anyString());
+            // Gọi lại lần 2 -> Tái sử dụng ảnh AI đã lưu, không tạo lại
+            RecipeImageCurationService.CurationResult second = curation.curateRecipeImage(recipe, false, true);
+            assertFalse(second.newlyFetched());
+            assertEquals(first.imageUrl(), second.imageUrl());
+            verify(visionService, times(1)).generateDishIllustration(anyString(), any(), anyList(), anyString(), anyString());
+        }
     }
 }

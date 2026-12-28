@@ -94,7 +94,8 @@ class CommunityScreen extends StatefulWidget {
   State<CommunityScreen> createState() => _CommunityScreenState();
 }
 
-class _CommunityScreenState extends State<CommunityScreen> {
+class _CommunityScreenState extends State<CommunityScreen>
+    with AutomaticKeepAliveClientMixin {
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchCtrl = TextEditingController();
   late final EngagementApi _engagement = EngagementApi(widget.state.api);
@@ -109,6 +110,9 @@ class _CommunityScreenState extends State<CommunityScreen> {
   int _filterPage = 0;
   String? _filterNextCursor;
   String? _filterError;
+  int _filterEpoch = 0;
+  Timer? _searchDebounce;
+  int _sig = 0;
 
   FeedRefreshStatus _refreshStatus = FeedRefreshStatus.idle;
   String? _refreshStatusMessage;
@@ -116,8 +120,41 @@ class _CommunityScreenState extends State<CommunityScreen> {
   double _lastScrollPixels = 0;
 
   @override
+  bool get wantKeepAlive => true;
+
+  int _computeSignature() {
+    final s = widget.state;
+    final posts = s.publicFeedPosts;
+    final stories = s.activeStories;
+    return Object.hash(
+      posts.length,
+      Object.hashAll(
+        posts.take(15).map((p) => Object.hash(
+              p.id,
+              p.likes,
+              p.comments,
+              p.liked,
+              p.bookmarked,
+              p.myReaction,
+              p.followingAuthor,
+              p.privacy,
+              p.text,
+            )),
+      ),
+      stories.length,
+      s.feedLoading,
+      s.feedLoadingMore,
+      s.feedHasMore,
+      s.feedError,
+      s.savedPosts.length,
+      s.displayName,
+    );
+  }
+
+  @override
   void initState() {
     super.initState();
+    _sig = _computeSignature();
     _scrollController.addListener(_onScroll);
     widget.state.addListener(_onStateChanged);
     if (widget.state.api.isConfigured && widget.state.posts.length <= 2) {
@@ -131,7 +168,23 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final next = _computeSignature();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
+  }
+
+  void _onSearchChanged(String _) {
+    _searchDebounce?.cancel();
+    if (!_hasActiveQueryOrFilter) {
+      _applyFilter();
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) _applyFilter();
+    });
   }
 
   bool get _hasActiveQueryOrFilter =>
@@ -141,9 +194,12 @@ class _CommunityScreenState extends State<CommunityScreen> {
       _searchCtrl.text.trim().isNotEmpty;
 
   Future<void> _applyFilter() async {
+    _searchDebounce?.cancel();
+    final epoch = ++_filterEpoch;
     if (!_hasActiveQueryOrFilter) {
       setState(() {
         _filteredFeed = null;
+        _filterLoading = false;
         _filterHasMore = false;
         _filterNextCursor = null;
         _filterError = null;
@@ -165,7 +221,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
         size: 10,
         fallbackPosts: widget.state.publicFeedPosts,
       );
-      if (mounted) {
+      if (mounted && epoch == _filterEpoch) {
         setState(() {
           _filteredFeed = res.posts;
           _filterHasMore = res.hasMore;
@@ -174,11 +230,13 @@ class _CommunityScreenState extends State<CommunityScreen> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && epoch == _filterEpoch) {
         setState(() => _filterError = e.toString().replaceFirst('Exception: ', ''));
       }
     } finally {
-      if (mounted) setState(() => _filterLoading = false);
+      if (mounted && epoch == _filterEpoch) {
+        setState(() => _filterLoading = false);
+      }
     }
   }
 
@@ -310,6 +368,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _refreshStatusTimer?.cancel();
     widget.state.removeListener(_onStateChanged);
     _scrollController.dispose();
@@ -549,6 +608,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final c = context.scColors;
     final t = context.scText;
     final blockedIds = EngagementApi.demoBlockedUsers.map((e) => e.userId).toSet();
@@ -720,7 +780,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
                       enableSuggestions: false,
                       textInputAction: TextInputAction.search,
                       onSubmitted: (_) => _applyFilter(),
-                      onChanged: (_) => _applyFilter(),
+                      onChanged: _onSearchChanged,
                       decoration: InputDecoration(
                         hintText: 'Tìm bài viết, món ăn, mẹo nấu hoặc tác giả...',
                         prefixIcon: const Padding(
@@ -1388,9 +1448,14 @@ class _CreateCommunityPostSheetState extends State<CreateCommunityPostSheet> {
     }
 
     final dishLabel = dish.isEmpty ? 'cơm nhà SmartCook' : dish;
-    final spoken = await smartCookVoiceService.listenVietnamese();
-    final draft = (spoken != null && spoken.isNotEmpty)
-        ? spoken
+    final outcome = await smartCookVoiceService.listenVietnameseWithFeedback();
+    if (!outcome.hasText && outcome.errorMessage != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(outcome.errorMessage!)),
+      );
+    }
+    final draft = outcome.hasText
+        ? outcome.text!.trim()
         : 'Hôm nay mình vào bếp chuẩn bị món $dishLabel. Vị hài hòa, dễ làm mà cực đưa cơm!\n\nMọi người cùng thử và chia sẻ bí quyết thêm nhé.\n#SmartCook #ComNhaViet';
     if (mounted) {
       setState(() {
@@ -2593,26 +2658,27 @@ class _PostCard extends StatelessWidget {
     final c = context.scColors;
     final t = context.scText;
 
-    return SmartCookCard(
-      padding: const EdgeInsets.all(16),
-      borderRadius: SmartCookRadius.lg,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          PostAuthorHeader(
-            post: post,
-            onAuthorTap: onAuthorTap,
-            onFollow: onFollow,
-            onBookmark: onBookmark,
-            timeFormatter: _formatPostTime,
-            onMenuSelected: (v) {
-              if (v == 'edit') onEdit?.call();
-              if (v == 'privacy') onTogglePrivacy?.call();
-              if (v == 'delete') onDelete?.call();
-              if (v == 'hide') onHide?.call();
-              if (v == 'report') onReport?.call();
-              if (v == 'block') onBlockAuthor?.call();
-            },
+    return RepaintBoundary(
+      child: SmartCookCard(
+        padding: const EdgeInsets.all(16),
+        borderRadius: SmartCookRadius.lg,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            PostAuthorHeader(
+              post: post,
+              onAuthorTap: onAuthorTap,
+              onFollow: onFollow,
+              onBookmark: onBookmark,
+              timeFormatter: _formatPostTime,
+              onMenuSelected: (v) {
+                if (v == 'edit') onEdit?.call();
+                if (v == 'privacy') onTogglePrivacy?.call();
+                if (v == 'delete') onDelete?.call();
+                if (v == 'hide') onHide?.call();
+                if (v == 'report') onReport?.call();
+                if (v == 'block') onBlockAuthor?.call();
+              },
             menuItems: (_) => [
               if (post.isOwner && onEdit != null)
                 const PopupMenuItem(value: 'edit', child: Text('Chỉnh sửa bài viết')),
@@ -2836,6 +2902,7 @@ class _PostCard extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
   }
 }

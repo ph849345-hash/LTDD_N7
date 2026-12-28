@@ -1352,10 +1352,9 @@ public class RecipeController {
         if (exists) {
             favoriteRepo.deleteByAccountIdAndRecipeId(accountId, id);
             return Map.of("saved", false, "message", "Đã xóa khỏi món yêu thích.");
-        } else {
-            favoriteRepo.save(new YeuThichCongThuc(accountId, id));
-            return Map.of("saved", true, "message", "Đã thêm vào món yêu thích.");
         }
+        favoriteRepo.save(new YeuThichCongThuc(accountId, id));
+        return Map.of("saved", true, "message", "Đã thêm vào món yêu thích.");
     }
 
     private record ReviewSummary(double averageRating, int count, int cookedTestedCount, Double accuracyAverage) {
@@ -1364,19 +1363,29 @@ public class RecipeController {
 
     private Map<UUID, ReviewSummary> loadReviewSummaries(List<CongThuc> recipes) {
         if (recipes.isEmpty()) return Map.of();
-        Map<UUID, List<DanhGiaCongThuc>> grouped = new HashMap<>();
-        List<DanhGiaCongThuc> all = reviewRepo.findAll();
-        Set<UUID> targetIds = recipes.stream().map(CongThuc::getId).collect(Collectors.toSet());
-        for (DanhGiaCongThuc rv : all) {
-            if (targetIds.contains(rv.getRecipeId())) {
-                grouped.computeIfAbsent(rv.getRecipeId(), k -> new ArrayList<>()).add(rv);
+        Set<UUID> targetIds = recipes.stream()
+                .map(CongThuc::getId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (targetIds.isEmpty()) return Map.of();
+
+        List<Object[]> agg = reviewRepo.summarizeByRecipeIds(targetIds);
+        if (agg != null && !agg.isEmpty()) {
+            Map<UUID, ReviewSummary> out = new HashMap<>(agg.size() * 2);
+            for (Object[] row : agg) {
+                if (row == null || row.length < 5 || !(row[0] instanceof UUID rid)) continue;
+                int count = row[1] instanceof Number n ? n.intValue() : 0;
+                double rawAvg = row[2] instanceof Number n ? n.doubleValue() : 4.8;
+                int cookedCount = row[3] instanceof Number n ? n.intValue() : 0;
+                Double accAvg = row[4] instanceof Number n
+                        ? Math.round(n.doubleValue() * 10.0) / 10.0
+                        : null;
+                double avg = count > 0 ? Math.round(rawAvg * 10.0) / 10.0 : 4.8;
+                out.put(rid, new ReviewSummary(avg, count, cookedCount, accAvg));
             }
+            return out;
         }
-        Map<UUID, ReviewSummary> out = new HashMap<>();
-        for (Map.Entry<UUID, List<DanhGiaCongThuc>> entry : grouped.entrySet()) {
-            out.put(entry.getKey(), summarizeReviews(entry.getValue()));
-        }
-        return out;
+        return Map.of();
     }
 
     private static ReviewSummary summarizeReviews(List<DanhGiaCongThuc> reviews) {

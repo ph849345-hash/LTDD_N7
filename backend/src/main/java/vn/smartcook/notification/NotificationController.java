@@ -19,6 +19,12 @@ public class NotificationController {
     private final ThongBaoRepository notifRepo;
     private final NguyenLieuRepository fridgeRepo;
     private final EngagementService engagementService;
+    private SmartNotificationScheduler smartScheduler;
+
+    @Autowired(required = false)
+    public void setSmartScheduler(SmartNotificationScheduler smartScheduler) {
+        this.smartScheduler = smartScheduler;
+    }
 
     public NotificationController(ThongBaoRepository notifRepo, NguyenLieuRepository fridgeRepo) {
         this(notifRepo, fridgeRepo, null);
@@ -43,12 +49,37 @@ public class NotificationController {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
         }
 
-        // Đồng bộ cảnh báo hạn sử dụng THẬT từ tủ lạnh của người dùng
-        syncRealFridgeExpiryNotifications(accountId);
-
-        List<ThongBao> list = notifRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
+        // Đồng bộ cảnh báo hạn sử dụng THẬT từ tủ lạnh của người dùng và dùng lại luôn danh sách đã đọc
+        List<ThongBao> list = syncRealFridgeExpiryNotifications(accountId);
+        if (smartScheduler != null) {
+            List<ThongBao> extra = smartScheduler.syncSmartRemindersForAccount(accountId);
+            if (!extra.isEmpty()) {
+                List<ThongBao> merged = new ArrayList<>(extra.size() + list.size());
+                merged.addAll(extra);
+                merged.addAll(list);
+                list = merged;
+            }
+        }
         List<Map<String, Object>> dtos = list.stream().map(this::toDto).toList();
         return Map.of("notifications", dtos);
+    }
+
+    @PostMapping("/sync-reminders")
+    @Transactional
+    public Map<String, Object> syncRemindersNow(HttpServletRequest request) {
+        UUID accountId = getAccountId(request);
+        if (accountId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
+        }
+        List<ThongBao> created = smartScheduler != null
+                ? smartScheduler.syncSmartRemindersForAccount(accountId)
+                : List.of();
+        List<ThongBao> all = notifRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
+        return Map.of(
+                "createdCount", created.size(),
+                "created", created.stream().map(this::toDto).toList(),
+                "notifications", all.stream().map(this::toDto).toList()
+        );
     }
 
     @PatchMapping("/{id}/read")
@@ -151,14 +182,14 @@ public class NotificationController {
         return map;
     }
 
-    private void syncRealFridgeExpiryNotifications(UUID accountId) {
+    private List<ThongBao> syncRealFridgeExpiryNotifications(UUID accountId) {
+        List<ThongBao> existing = notifRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
         if (engagementService != null && !engagementService.isNotificationEnabled(accountId, "expiry")) {
-            return;
+            return existing;
         }
         List<NguyenLieuTuLanh> fridgeItems = fridgeRepo.findByAccountIdOrderByExpiryDateAsc(accountId);
-        if (fridgeItems.isEmpty()) return;
+        if (fridgeItems.isEmpty()) return existing;
 
-        List<ThongBao> existing = notifRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
         Set<String> existingContents = new HashSet<>();
         for (ThongBao tb : existing) {
             if (tb.getContent() != null) {
@@ -197,8 +228,16 @@ public class NotificationController {
         }
 
         if (!toCreate.isEmpty()) {
-            notifRepo.saveAll(toCreate);
+            List<ThongBao> saved = notifRepo.saveAll(toCreate);
+            List<ThongBao> combined = new ArrayList<>(saved.size() + existing.size());
+            // Mới thêm đặt trước, giữ thứ tự createdAt giảm dần gần nhất
+            for (int i = saved.size() - 1; i >= 0; i--) {
+                combined.add(saved.get(i));
+            }
+            combined.addAll(existing);
+            return combined;
         }
+        return existing;
     }
 
     private Map<String, Object> toDto(ThongBao tb) {

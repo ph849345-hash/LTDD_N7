@@ -11,6 +11,7 @@ import java.util.UUID;
 @IdClass(TienTrinhBaiHoc.Pk.class)
 public class TienTrinhBaiHoc {
     public static class Pk implements Serializable {
+        private static final long serialVersionUID = 1L;
         private UUID accountId;
         private UUID lessonId;
 

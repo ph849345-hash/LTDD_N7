@@ -107,8 +107,13 @@ if exist "%ADB%" (
 
 set "RUN_WEB=0"
 set "RUN_ANDROID=0"
+set "BACKEND_ONLY=0"
 
-if /I "%MODE%"=="web" (
+if /I "%MODE%"=="backend" (
+    set "BACKEND_ONLY=1"
+) else if /I "%MODE%"=="api" (
+    set "BACKEND_ONLY=1"
+) else if /I "%MODE%"=="web" (
     set "RUN_WEB=1"
 ) else if /I "%MODE%"=="android" (
     set "RUN_ANDROID=1"
@@ -121,8 +126,11 @@ if /I "%MODE%"=="web" (
     echo   [1] Chay Flutter Web ^(Chrome/Edge - nhanh, muot^)
     echo   [2] Chay Android ^(Thiet bi/May ao^)
     echo   [3] Chay song song CA HAI ^(Web + Android^)
-    choice /C 123 /N /M "Chon che do (1/2/3): "
-    if errorlevel 3 (
+    echo   [4] Chi chay Full Backend ^(cho Dien thoai qua ZeroTier / LAN^)
+    choice /C 1234 /N /M "Chon che do (1/2/3/4): "
+    if errorlevel 4 (
+        set "BACKEND_ONLY=1"
+    ) else if errorlevel 3 (
         set "RUN_WEB=1"
         set "RUN_ANDROID=1"
     ) else if errorlevel 2 (
@@ -156,10 +164,12 @@ echo ============================================
 echo.
 echo Backend API:   http://localhost:%API_PORT%
 echo Health Check:  http://localhost:%API_PORT%/api/health
+powershell -NoProfile -Command "$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' }; foreach ($ip in $ips) { if ($ip.InterfaceAlias -match 'ZeroTier') { Write-Host ('ZeroTier IP:   ' + $ip.IPAddress + '  (http://' + $ip.IPAddress + ':%API_PORT%)') } elseif ($ip.InterfaceAlias -notmatch 'Loopback|vEthernet') { Write-Host ('Wi-Fi/LAN IP:  ' + $ip.IPAddress + '  (http://' + $ip.IPAddress + ':%API_PORT%)') } }"
 if "%RUN_WEB%"=="1" echo Web App:       http://localhost:5500
 if "%RUN_ANDROID%"=="1" echo Emulator API:  http://10.0.2.2:%API_PORT%
+if "%BACKEND_ONLY%"=="1" echo Che do:        Chi chay Full Backend + Database ^(ZeroTier / LAN^)
 echo.
-echo Tip: Chay "start-smartcook.bat web", "android", hoac "both" de mo nhanh.
+echo Tip: Chay "start-smartcook.bat backend", "web", "android", hoac "both".
 echo ============================================
 
 endlocal

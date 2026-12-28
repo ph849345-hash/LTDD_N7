@@ -100,6 +100,11 @@ class SmartCookSvgIcon extends StatelessWidget {
     'mic': '<rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3.5M8.5 21.5h7"/>',
     'crown': '<path d="M3 18h18l-1.5-10-4.5 4-3-6-3 6-4.5-4z" fill="currentColor" fill-opacity="0.22"/><path d="M3 18h18l-1.5-10-4.5 4-3-6-3 6-4.5-4z"/><path d="M4 21h16"/>',
     'trophy': '<path d="M6 4h12v5a6 6 0 0 1-12 0V4z" fill="currentColor" fill-opacity="0.18"/><path d="M6 4h12v5a6 6 0 0 1-12 0V4z"/><path d="M6 6H3.5a1.5 1.5 0 0 0-1.5 1.5v1A3.5 3.5 0 0 0 5.5 12H6"/><path d="M18 6h2.5A1.5 1.5 0 0 1 22 7.5v1A3.5 3.5 0 0 1 18.5 12H18"/><path d="M12 15v4M8 21h8"/>',
+    'award': '<circle cx="12" cy="9" r="5.5" fill="currentColor" fill-opacity="0.16"/><circle cx="12" cy="9" r="5.5"/><path d="M8.5 14 7 21l5-2.6L17 21l-1.5-7"/>',
+    'scan': '<path d="M4 8V5a1.5 1.5 0 0 1 1.5-1.5H8M16 3.5h2.5A1.5 1.5 0 0 1 20 5v3M20 16v3a1.5 1.5 0 0 1-1.5 1.5H16M8 20.5H5.5A1.5 1.5 0 0 1 4 19v-3"/><path d="M4 12h16"/>',
+    'barcode': '<path d="M3 7V5a1.5 1.5 0 0 1 1.5-1.5H7M17 3.5h2.5A1.5 1.5 0 0 1 21 5v2M21 17v2a1.5 1.5 0 0 1-1.5 1.5H17M7 20.5H4.5A1.5 1.5 0 0 1 3 19v-2"/><path d="M6.5 8v8M9.5 8v8M12 8v8M15 8v8M17.5 8v8"/>',
+    'receipt': '<path d="M6 3h12v18l-2.5-1.8L13 21l-2.5-1.8L8 21l-2-1.5z"/><path d="M9 8h6M9 12h6M9 16h3.5"/>',
+    'copy': '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5V4.5A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>',
     'leaf': '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" fill="currentColor" fill-opacity="0.2"/><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
   };
 

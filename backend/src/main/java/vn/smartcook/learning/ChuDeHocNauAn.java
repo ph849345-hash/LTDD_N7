@@ -1,6 +1,9 @@
 package vn.smartcook.learning;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.BatchSize;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 import java.util.*;
 
 @Entity
@@ -40,6 +43,8 @@ public class ChuDeHocNauAn {
     private String iconName = "book";
 
     @OneToMany(mappedBy = "topic", fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
+    @BatchSize(size = 32)
     @OrderBy("sortOrder ASC")
     private List<BaiHocNauAn> lessons = new ArrayList<>();
 

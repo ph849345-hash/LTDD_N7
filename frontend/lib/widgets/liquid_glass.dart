@@ -186,10 +186,15 @@ class LiquidGlassBox extends StatelessWidget {
     );
 
     if (shouldBlur) {
-      glassLayer = BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: effectiveBlur, sigmaY: effectiveBlur),
-        child: glassLayer,
+      final blurFilter = ImageFilter.blur(
+        sigmaX: effectiveBlur,
+        sigmaY: effectiveBlur,
       );
+      final canGroupBlur = spec.level == LiquidGlassLevel.subtle ||
+          spec.level == LiquidGlassLevel.standard;
+      glassLayer = canGroupBlur
+          ? BackdropFilter.grouped(filter: blurFilter, child: glassLayer)
+          : BackdropFilter(filter: blurFilter, child: glassLayer);
     }
 
     return Container(

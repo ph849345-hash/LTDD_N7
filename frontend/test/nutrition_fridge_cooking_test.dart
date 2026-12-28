@@ -185,4 +185,69 @@ void main() {
     expect(find.text('Trứng sốt cà chua'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('FridgeScreen collapses ingredient list over 4 items and toggles Hiện thêm / Thu gọn', (tester) async {
+    _setPhoneViewport(tester);
+    final state = AppState(apiService: ApiService(baseUrl: ''));
+    addTearDown(state.dispose);
+
+    final expiry = DateTime.now().add(const Duration(days: 5));
+    state.fridgeItems = List.generate(
+      7,
+      (i) => FridgeItem(
+        id: 'fr-$i',
+        name: 'Nguyên liệu mẫu ${i + 1}',
+        quantity: 1,
+        unit: 'hộp',
+        expiry: expiry,
+        category: i < 5 ? 'Rau củ' : 'Trái cây',
+      ),
+    );
+
+    await tester.pumpWidget(_wrapPhone(Scaffold(body: FridgeScreen(state: state))));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    // Mặc định chỉ hiển thị 4 mục đầu tiên và nút Hiện tất cả (7) ở tiêu đề
+    expect(find.text('Nguyên liệu mẫu 1'), findsOneWidget);
+    expect(find.text('Nguyên liệu mẫu 5'), findsNothing);
+    expect(find.text('Hiện tất cả (7)'), findsOneWidget);
+
+    // Cuộn tới nút Hiện thêm ở cuối danh sách (CustomScrollView render sliver lười theo vùng nhìn thấy)
+    final bottomToggle = find.byKey(const ValueKey('fridge-ingredients-toggle-btn'));
+    await tester.scrollUntilVisible(
+      bottomToggle,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Hiện thêm 3 nguyên liệu'), findsOneWidget);
+
+    // Nhấn nút Hiện thêm ở cuối danh sách để mở toàn bộ 7 nguyên liệu
+    await tester.ensureVisible(bottomToggle);
+    await tester.tap(bottomToggle);
+    await tester.pump();
+
+    // Cuộn kiểm tra item thứ 7 đã xuất hiện và nút Thu gọn bớt nằm ngay dưới cuối danh sách
+    await tester.scrollUntilVisible(
+      find.text('Nguyên liệu mẫu 7'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Nguyên liệu mẫu 7'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      bottomToggle,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Thu gọn bớt (7 nguyên liệu)'), findsOneWidget);
+
+    // Bấm Thu gọn bớt từ cuối danh sách để thu lại 4 mục ban đầu
+    await tester.ensureVisible(bottomToggle);
+    await tester.tap(bottomToggle);
+    await tester.pump();
+
+    expect(find.text('Nguyên liệu mẫu 7'), findsNothing);
+    expect(find.text('Hiện thêm 3 nguyên liệu'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

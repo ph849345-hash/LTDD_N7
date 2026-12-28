@@ -586,6 +586,7 @@ class PlannerDayTimelineSection extends StatelessWidget {
     required this.onRemoveMeal,
     required this.onAddDishToSlot,
     required this.onGenerateDayAi,
+    this.onStartMealPrep,
   });
 
   final int dayIndex;
@@ -598,6 +599,7 @@ class PlannerDayTimelineSection extends StatelessWidget {
   final void Function(int dayIndex, int flatIndex) onRemoveMeal;
   final void Function(MealSlot slot) onAddDishToSlot;
   final VoidCallback onGenerateDayAi;
+  final VoidCallback? onStartMealPrep;
 
   @override
   Widget build(BuildContext context) {
@@ -666,6 +668,25 @@ class PlannerDayTimelineSection extends StatelessWidget {
 
     return Column(
       children: [
+        if (onStartMealPrep != null && dayMeals.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: ActionChip(
+                key: const ValueKey('planner-cook-full-meal-btn'),
+                avatar: SmartCookSvgIcon('timer', size: 15, color: c.primary),
+                label: Text(
+                  'Nấu cả mâm (${dayMeals.map((e) => e.recipe.id).toSet().length} món)',
+                  style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700),
+                ),
+                backgroundColor: c.primarySoft,
+                side: BorderSide(color: c.primary.withValues(alpha: 0.35)),
+                onPressed: onStartMealPrep,
+              ),
+            ),
+          ),
+        ],
         for (int sIdx = 0; sIdx < MealSlot.values.length; sIdx++) ...[
           _TimelineSlotRow(
             slot: MealSlot.values[sIdx],

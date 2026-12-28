@@ -390,27 +390,26 @@ public class AiActionPreviewService {
             saveMap.put("slots", slots);
             saveMap.remove("idempotencyKey");
             return mealPlanService.savePlan(accountId, saveMap);
-        } else {
-            Map<String, Object> slot = new LinkedHashMap<>();
-            slot.put("dayOrder", dayOrder);
-            slot.put("mealType", mealType);
-            slot.put("dishName", finalDish);
-            slot.put("servings", servings);
-            if (recipe != null) {
-                slot.put("recipeId", recipe.getId().toString());
-                slot.put("imageUrl", recipe.getImageUrl());
-                slot.put("minutes", recipe.getMinutes());
-                slot.put("cost", recipe.getCost());
-            }
-            return mealPlanService.savePlan(accountId, Map.of(
-                    "title", "Thực đơn có món " + finalDish,
-                    "scope", "day",
-                    "daysCount", 1,
-                    "members", servings,
-                    "source", "ai_assistant",
-                    "slots", List.of(slot)
-            ));
         }
+        Map<String, Object> slot = new LinkedHashMap<>();
+        slot.put("dayOrder", dayOrder);
+        slot.put("mealType", mealType);
+        slot.put("dishName", finalDish);
+        slot.put("servings", servings);
+        if (recipe != null) {
+            slot.put("recipeId", recipe.getId().toString());
+            slot.put("imageUrl", recipe.getImageUrl());
+            slot.put("minutes", recipe.getMinutes());
+            slot.put("cost", recipe.getCost());
+        }
+        return mealPlanService.savePlan(accountId, Map.of(
+                "title", "Thực đơn có món " + finalDish,
+                "scope", "day",
+                "daysCount", 1,
+                "members", servings,
+                "source", "ai_assistant",
+                "slots", List.of(slot)
+        ));
     }
 
     private Map<String, Object> executeAddShoppingItems(UUID accountId, Map<String, Object> payload) {

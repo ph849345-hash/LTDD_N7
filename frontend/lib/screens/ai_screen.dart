@@ -290,18 +290,21 @@ class _AiScreenState extends State<AiScreen> {
       _listening = true;
     });
     await smartCookVoiceService.refreshCapabilities();
-    final spoken = await smartCookVoiceService.listenVietnamese();
+    final outcome = await smartCookVoiceService.listenVietnameseWithFeedback();
     if (!mounted) return;
     setState(() => _listening = false);
-    if (spoken == null || spoken.trim().isEmpty) {
+    if (!outcome.hasText) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Chưa nhận được giọng nói hoặc chưa cấp quyền Microphone. Bạn có thể thử lại hoặc nhập trực tiếp nhé!'),
+        SnackBar(
+          content: Text(
+            outcome.errorMessage ??
+                'Chưa nhận được giọng nói hoặc chưa cấp quyền Microphone. Bạn có thể thử lại hoặc nhập trực tiếp nhé!',
+          ),
         ),
       );
       return;
     }
-    final cleanSpoken = spoken.trim();
+    final cleanSpoken = outcome.text!.trim();
     final current = input.text.trimRight();
     final nextText = current.isEmpty ? cleanSpoken : '$current $cleanSpoken';
     input.value = TextEditingValue(
@@ -1299,6 +1302,8 @@ class _AiScreenState extends State<AiScreen> {
                               _pendingImage!.bytes,
                               width: 52,
                               height: 52,
+                              cacheWidth: 144,
+                              cacheHeight: 144,
                               fit: BoxFit.cover,
                             ),
                           ),

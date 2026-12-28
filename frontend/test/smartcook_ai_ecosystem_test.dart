@@ -752,7 +752,32 @@ class _FakeVoiceService implements VoiceService {
   bool get isTtsSupported => false;
 
   @override
+  bool get isHandsFreeSupported => false;
+
+  @override
+  bool get isHandsFreeActive => false;
+
+  @override
+  Stream<VoiceHandsFreeEvent> get handsFreeStream =>
+      const Stream<VoiceHandsFreeEvent>.empty();
+
+  @override
+  Future<bool> startHandsFree() async => false;
+
+  @override
+  Future<void> stopHandsFree() async {}
+
+  @override
   Future<void> refreshCapabilities() async {}
+
+  @override
+  Future<Map<String, dynamic>> getDiagnostics() async => {
+        'stt': true,
+        'tts': false,
+        'micGranted': true,
+        'viTtsReady': false,
+        'guide': 'Test mock sẵn sàng',
+      };
 
   @override
   Future<String?> listenVietnamese({
@@ -760,6 +785,13 @@ class _FakeVoiceService implements VoiceService {
     Duration timeout = const Duration(seconds: 8),
   }) async =>
       spokenText;
+
+  @override
+  Future<VoiceListenOutcome> listenVietnameseWithFeedback({
+    String prompt = '',
+    Duration timeout = const Duration(seconds: 8),
+  }) async =>
+      VoiceListenOutcome(text: spokenText);
 
   @override
   Future<bool> speak(String text) async => false;

@@ -144,7 +144,7 @@ class _StoryCreatorSheetState extends State<StoryCreatorSheet> {
                       fit: StackFit.expand,
                       children: [
                         if (_imageBytes != null)
-                          Image.memory(_imageBytes!, fit: BoxFit.cover),
+                          Image.memory(_imageBytes!, cacheWidth: 900, fit: BoxFit.cover),
                         if (_imageBytes != null)
                           Container(color: Colors.black.withValues(alpha: 0.25)),
                         Center(

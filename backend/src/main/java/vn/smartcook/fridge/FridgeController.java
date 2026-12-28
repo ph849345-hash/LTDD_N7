@@ -18,6 +18,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.common.GeminiVisionService;
+import vn.smartcook.kitchen.FamilyGroupService;
+import vn.smartcook.kitchen.FamilySyncEventService;
+import vn.smartcook.kitchen.ZeroWasteService;
 import vn.smartcook.learning.LearningAndProgressionService;
 import vn.smartcook.nutrition.HoSoSucKhoe;
 import vn.smartcook.nutrition.HoSoSucKhoeRepository;
@@ -54,6 +57,30 @@ public class FridgeController {
     private ThanhVienGiaDinhRepository familyMemberRepo;
     private LearningAndProgressionService learningService;
     private RecipeImageService recipeImageService;
+    private ZeroWasteService zeroWasteService;
+    private FamilyGroupService familyGroupService;
+    private FamilySyncEventService syncEventService;
+
+    @Autowired(required = false)
+    public void setSyncEventService(FamilySyncEventService syncEventService) {
+        this.syncEventService = syncEventService;
+    }
+
+    private void publishFridgeSync(UUID actorId, UUID groupId, String action, String summary) {
+        if (syncEventService == null) return;
+        UUID channel = groupId != null ? groupId : actorId;
+        syncEventService.publishToChannel(channel, actorId, "fridge", action, summary);
+    }
+
+    @Autowired(required = false)
+    public void setZeroWasteService(ZeroWasteService zeroWasteService) {
+        this.zeroWasteService = zeroWasteService;
+    }
+
+    @Autowired(required = false)
+    public void setFamilyGroupService(FamilyGroupService familyGroupService) {
+        this.familyGroupService = familyGroupService;
+    }
 
     @Autowired(required = false)
     public void setFamilyMemberRepo(ThanhVienGiaDinhRepository familyMemberRepo) {
@@ -101,14 +128,39 @@ public class FridgeController {
 
     private record PurgeOutcome(List<NguyenLieuTuLanh> activeItems, List<String> removedExpiredNames) { }
 
+    private UUID resolveGroupId(UUID accountId) {
+        return familyGroupService != null
+                ? familyGroupService.resolveActiveGroupId(accountId).orElse(null)
+                : null;
+    }
+
+    private List<NguyenLieuTuLanh> loadAllByScope(UUID accountId) {
+        UUID groupId = resolveGroupId(accountId);
+        return groupId != null
+                ? repository.findByFamilyGroupIdOrderByExpiryDateAsc(groupId)
+                : repository.findByAccountIdOrderByExpiryDateAsc(accountId);
+    }
+
+    private Optional<NguyenLieuTuLanh> findOwnedOrShared(UUID id, UUID accountId) {
+        UUID groupId = resolveGroupId(accountId);
+        if (groupId != null) {
+            Optional<NguyenLieuTuLanh> shared = repository.findByIdAndFamilyGroupId(id, groupId);
+            if (shared.isPresent()) return shared;
+        }
+        return repository.findByIdAndAccountId(id, accountId);
+    }
+
     private PurgeOutcome purgeExpiredItems(UUID accountId) {
-        List<NguyenLieuTuLanh> all = repository.findByAccountIdOrderByExpiryDateAsc(accountId);
+        List<NguyenLieuTuLanh> all = loadAllByScope(accountId);
         LocalDate today = LocalDate.now();
         List<NguyenLieuTuLanh> active = new ArrayList<>();
         List<String> removedNames = new ArrayList<>();
 
         for (NguyenLieuTuLanh item : all) {
             if (item.getExpiryDate() != null && item.getExpiryDate().isBefore(today)) {
+                if (zeroWasteService != null) {
+                    zeroWasteService.recordExpiredWaste(accountId, item.getFamilyGroupId(), item);
+                }
                 repository.delete(item);
                 removedNames.add(item.getName());
             } else {
@@ -167,6 +219,7 @@ public class FridgeController {
         UUID uid = accountId(request);
         NguyenLieuTuLanh item = new NguyenLieuTuLanh();
         item.setAccountId(uid);
+        item.setFamilyGroupId(resolveGroupId(uid));
         apply(item, body, true);
         if ((item.getImageUrl() == null || item.getImageUrl().isBlank()) && recipeImageService != null) {
             String resolved = recipeImageService.resolveOrFetchIngredientPhoto(
@@ -179,6 +232,7 @@ public class FridgeController {
         if (learningService != null) {
             learningService.recordIngredientCollected(uid);
         }
+        publishFridgeSync(uid, saved.getFamilyGroupId(), "add", "Đã thêm " + saved.getName());
         return Map.of("item", FridgeDto.from(saved));
     }
 
@@ -194,7 +248,7 @@ public class FridgeController {
                     "Nguyên liệu đã quá hạn sử dụng — vui lòng xóa hoặc chọn hạn sử dụng từ hôm nay trở đi."
             );
         }
-        NguyenLieuTuLanh item = repository.findByIdAndAccountId(id, accountId(request))
+        NguyenLieuTuLanh item = findOwnedOrShared(id, accountId(request))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nguyên liệu."));
         apply(item, body, false);
         if ((item.getImageUrl() == null || item.getImageUrl().isBlank()) && recipeImageService != null) {
@@ -204,14 +258,20 @@ public class FridgeController {
                 item.setImageUrl(resolved);
             }
         }
-        return Map.of("item", FridgeDto.from(repository.save(item)));
+        NguyenLieuTuLanh saved = repository.save(item);
+        publishFridgeSync(saved.getAccountId(), saved.getFamilyGroupId(), "update", "Đã cập nhật " + saved.getName());
+        return Map.of("item", FridgeDto.from(saved));
     }
 
     @DeleteMapping("/{id}")
     public Map<String, String> delete(@PathVariable UUID id, HttpServletRequest request) {
-        NguyenLieuTuLanh item = repository.findByIdAndAccountId(id, accountId(request))
+        UUID uid = accountId(request);
+        NguyenLieuTuLanh item = findOwnedOrShared(id, uid)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nguyên liệu."));
+        UUID grp = item.getFamilyGroupId();
+        String itemName = item.getName();
         repository.delete(item);
+        publishFridgeSync(uid, grp, "delete", "Đã xóa " + itemName);
         return Map.of("message", "Đã xóa nguyên liệu.");
     }
 
@@ -320,8 +380,7 @@ public class FridgeController {
         }
 
         // Sắp xếp theo hạn sử dụng sớm nhất (FEFO - dùng đồ sắp hết hạn trước)
-        List<NguyenLieuTuLanh> fridgeItems = new ArrayList<>(
-                repository.findByAccountIdOrderByExpiryDateAsc(accountId));
+        List<NguyenLieuTuLanh> fridgeItems = new ArrayList<>(loadAllByScope(accountId));
         Set<UUID> deletedIds = new HashSet<>();
         Set<UUID> updatedIds = new HashSet<>();
         List<Map<String, Object>> deductedLog = new ArrayList<>();
@@ -364,6 +423,10 @@ public class FridgeController {
 
                 if (currentQty.compareTo(deductInItemUnit.add(ZERO_EPSILON)) <= 0) {
                     actualDeducted = currentQty;
+                    if (zeroWasteService != null) {
+                        zeroWasteService.recordConsumedIngredient(
+                                accountId, item.getFamilyGroupId(), item, actualDeducted);
+                    }
                     deletedIds.add(item.getId());
                     repository.delete(item);
                     if (deductedByWeight && item.getWeightGrams() != null) {
@@ -393,6 +456,10 @@ public class FridgeController {
                         item.setWeightGrams(item.getWeightGrams().multiply(ratio).setScale(2, RoundingMode.HALF_UP));
                     }
                     item.setQuantity(nextQty);
+                    if (zeroWasteService != null) {
+                        zeroWasteService.recordConsumedIngredient(
+                                accountId, item.getFamilyGroupId(), item, actualDeducted);
+                    }
                     repository.save(item);
                     updatedIds.add(item.getId());
                     remainingToDeduct = BigDecimal.ZERO;
@@ -423,7 +490,7 @@ public class FridgeController {
             deductionLogRepo.save(record);
         }
 
-        List<FridgeDto> latestItems = repository.findByAccountIdOrderByExpiryDateAsc(accountId)
+        List<FridgeDto> latestItems = loadAllByScope(accountId)
                 .stream()
                 .map(FridgeDto::from)
                 .toList();
@@ -440,6 +507,9 @@ public class FridgeController {
         res.put("deductedItems", deductedLog);
         res.put("items", latestItems);
         res.put("message", summary);
+        if (!deductedLog.isEmpty()) {
+            publishFridgeSync(accountId, resolveGroupId(accountId), "consume", summary);
+        }
         return res;
     }
 

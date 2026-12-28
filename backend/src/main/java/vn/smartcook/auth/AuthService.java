@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -21,6 +22,12 @@ public class AuthService {
     private final OtpService otpService;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder(12);
     private final SecureRandom secureRandom = new SecureRandom();
+    private TokenAuthFilter tokenAuthFilter;
+
+    @Autowired(required = false)
+    public void setTokenAuthFilter(TokenAuthFilter tokenAuthFilter) {
+        this.tokenAuthFilter = tokenAuthFilter;
+    }
 
     @Value("${smartcook.session.access-token-hours:24}")
     private long tokenHours = 24;
@@ -169,6 +176,9 @@ public class AuthService {
             session.setRevoked(true);
             sessionRepository.save(session);
         });
+        if (tokenAuthFilter != null) {
+            tokenAuthFilter.invalidateTokenHash(hash);
+        }
     }
 
     @Transactional
@@ -269,6 +279,9 @@ public class AuthService {
             if (keepTokenHash != null && keepTokenHash.equals(s.getTokenHash())) continue;
             s.setRevoked(true);
             sessionRepository.save(s);
+            if (tokenAuthFilter != null) {
+                tokenAuthFilter.invalidateTokenHash(s.getTokenHash());
+            }
         }
     }
 

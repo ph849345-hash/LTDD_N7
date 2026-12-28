@@ -124,9 +124,7 @@ public class CommunityController {
                         newerRaw != null ? newerRaw : Collections.emptyList());
                 boolean hasMoreNewer = dedupNew.size() > safeSize;
                 List<BaiVietCongDong> sliced = hasMoreNewer ? dedupNew.subList(0, safeSize) : dedupNew;
-                List<Map<String, Object>> dtos = sliced.stream()
-                        .map(p -> toDto(p, viewerId, followingIds))
-                        .toList();
+                List<Map<String, Object>> dtos = toDtosBatch(sliced, viewerId, followingIds);
                 Map<String, Object> resp = new HashMap<>();
                 resp.put("posts", dtos);
                 resp.put("page", 0);
@@ -135,7 +133,6 @@ public class CommunityController {
                 resp.put("newCount", dtos.size());
                 resp.put("headCursor", !sliced.isEmpty() ? encodeCursor(sliced.get(0)) : afterCursor);
                 resp.put("nextCursor", null);
-                resp.put("serverTime", LocalDateTime.now().toString());
                 return resp;
             }
 
@@ -146,9 +143,7 @@ public class CommunityController {
                         olderRaw != null ? olderRaw : Collections.emptyList());
                 boolean hasMore = dedupOld.size() > safeSize;
                 List<BaiVietCongDong> sliced = hasMore ? dedupOld.subList(0, safeSize) : dedupOld;
-                List<Map<String, Object>> dtos = sliced.stream()
-                        .map(p -> toDto(p, viewerId, followingIds))
-                        .toList();
+                List<Map<String, Object>> dtos = toDtosBatch(sliced, viewerId, followingIds);
                 Map<String, Object> resp = new HashMap<>();
                 resp.put("posts", dtos);
                 resp.put("page", safePage);
@@ -157,7 +152,6 @@ public class CommunityController {
                 resp.put("nextPage", hasMore ? safePage + 1 : null);
                 resp.put("nextCursor", (hasMore && !sliced.isEmpty()) ? encodeCursor(sliced.get(sliced.size() - 1)) : null);
                 resp.put("headCursor", !sliced.isEmpty() ? encodeCursor(sliced.get(0)) : null);
-                resp.put("serverTime", LocalDateTime.now().toString());
                 return resp;
             }
 
@@ -170,9 +164,7 @@ public class CommunityController {
                     pageResult != null ? pageResult.getContent() : Collections.emptyList());
             boolean hasNext = pageResult != null && pageResult.hasNext();
             long totalElements = pageResult != null ? pageResult.getTotalElements() : pagePosts.size();
-            List<Map<String, Object>> dtos = pagePosts.stream()
-                    .map(p -> toDto(p, viewerId, followingIds))
-                    .toList();
+            List<Map<String, Object>> dtos = toDtosBatch(pagePosts, viewerId, followingIds);
             Map<String, Object> resp = new HashMap<>();
             resp.put("posts", dtos);
             resp.put("page", safePage);
@@ -184,7 +176,6 @@ public class CommunityController {
                     ? encodeCursor(pagePosts.get(pagePosts.size() - 1))
                     : null);
             resp.put("totalElements", totalElements);
-            resp.put("serverTime", LocalDateTime.now().toString());
             return resp;
         }
 
@@ -202,8 +193,21 @@ public class CommunityController {
                 .toList();
 
         List<BaiVietCongDong> ordered = new ArrayList<>(allPublic);
-        if ("trending".equals(normSort)) {
-            ordered.sort((a, b) -> Integer.compare(trendingScore(b), trendingScore(a)));
+        if ("trending".equals(normSort) && !ordered.isEmpty()) {
+            List<UUID> orderedIds = ordered.stream()
+                    .map(BaiVietCongDong::getId)
+                    .filter(Objects::nonNull)
+                    .toList();
+            Map<UUID, Integer> votesMap = engagementService != null
+                    ? engagementService.voteCountsByPostIds(orderedIds)
+                    : Collections.emptyMap();
+            Map<UUID, Integer> scores = new HashMap<>(ordered.size() * 2);
+            for (BaiVietCongDong p : ordered) {
+                scores.put(p.getId(), trendingScoreWithVotes(p, votesMap.getOrDefault(p.getId(), 0)));
+            }
+            ordered.sort((a, b) -> Integer.compare(
+                    scores.getOrDefault(b.getId(), 0),
+                    scores.getOrDefault(a.getId(), 0)));
         }
 
         List<BaiVietCongDong> sliced;
@@ -228,9 +232,7 @@ public class CommunityController {
             hasMore = to < ordered.size();
         }
 
-        List<Map<String, Object>> dtos = sliced.stream()
-                .map(p -> toDto(p, viewerId, followingIds))
-                .toList();
+        List<Map<String, Object>> dtos = toDtosBatch(sliced, viewerId, followingIds);
 
         Map<String, Object> resp = new HashMap<>();
         resp.put("posts", dtos);
@@ -243,7 +245,6 @@ public class CommunityController {
                 ? encodeCursor(sliced.get(sliced.size() - 1))
                 : null);
         resp.put("totalElements", ordered.size());
-        resp.put("serverTime", LocalDateTime.now().toString());
         return resp;
     }
 
@@ -347,9 +348,7 @@ public class CommunityController {
         Set<UUID> followingIds = viewerId == null
                 ? Collections.emptySet()
                 : new HashSet<>(followRepo.findFollowingIds(viewerId));
-        List<Map<String, Object>> dtos = pageResult.getContent().stream()
-                .map(p -> toDto(p, viewerId, followingIds))
-                .toList();
+        List<Map<String, Object>> dtos = toDtosBatch(pageResult.getContent(), viewerId, followingIds);
 
         Map<String, Object> resp = new HashMap<>();
         resp.put("posts", dtos);
@@ -611,16 +610,15 @@ public class CommunityController {
             byId.put(post.getId(), post);
         }
         Set<UUID> followingIds = new HashSet<>(followRepo.findFollowingIds(accountId));
-        List<Map<String, Object>> dtos = new ArrayList<>();
+        List<BaiVietCongDong> visible = new ArrayList<>(postIds.size());
         for (UUID postId : postIds) {
             BaiVietCongDong post = byId.get(postId);
             if (post == null) continue;
             boolean canView = !"private".equals(post.getPrivacy())
                     || (post.getAuthor() != null && post.getAuthor().getId().equals(accountId));
-            if (!canView) continue;
-            dtos.add(toDto(post, accountId, followingIds));
+            if (canView) visible.add(post);
         }
-        return Map.of("posts", dtos);
+        return Map.of("posts", toDtosBatch(visible, accountId, followingIds));
     }
 
     @PostMapping("/posts/{id}/bookmark")
@@ -923,24 +921,22 @@ public class CommunityController {
         if (accountId == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập.");
         }
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (BinhLuanBaiViet c : commentRepo.findAll()) {
-            if (c.getAuthor() != null && accountId.equals(c.getAuthor().getId())) {
-                BaiVietCongDong p = c.getPost();
-                List<String> commentImages = splitImageUrls(c.getImageUrl());
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", c.getId().toString());
-                m.put("postId", p != null ? p.getId().toString() : null);
-                m.put("postTitle", p != null ? p.getTitle() : "Bài viết");
-                m.put("content", c.getContent());
-                m.put("imageUrl", commentImages.isEmpty() ? null : commentImages.get(0));
-                m.put("imageUrls", commentImages);
-                m.put("pinned", c.isPinned());
-                m.put("createdAt", c.getCreatedAt().toString());
-                out.add(m);
-            }
+        List<BinhLuanBaiViet> myComments = commentRepo.findByAuthorIdOrderByCreatedAtDesc(accountId);
+        List<Map<String, Object>> out = new ArrayList<>(myComments.size());
+        for (BinhLuanBaiViet c : myComments) {
+            BaiVietCongDong p = c.getPost();
+            List<String> commentImages = splitImageUrls(c.getImageUrl());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", c.getId().toString());
+            m.put("postId", p != null ? p.getId().toString() : null);
+            m.put("postTitle", p != null ? p.getTitle() : "Bài viết");
+            m.put("content", c.getContent());
+            m.put("imageUrl", commentImages.isEmpty() ? null : commentImages.get(0));
+            m.put("imageUrls", commentImages);
+            m.put("pinned", c.isPinned());
+            m.put("createdAt", c.getCreatedAt().toString());
+            out.add(m);
         }
-        out.sort((a, b) -> String.valueOf(b.get("createdAt")).compareTo(String.valueOf(a.get("createdAt"))));
         return Map.of("comments", out);
     }
 
@@ -1034,11 +1030,72 @@ public class CommunityController {
         return postRepo.saveAll(samples);
     }
 
+    private List<Map<String, Object>> toDtosBatch(
+            List<BaiVietCongDong> posts,
+            UUID viewerId,
+            Set<UUID> followingIds
+    ) {
+        if (posts == null || posts.isEmpty()) return Collections.emptyList();
+        if (posts.size() == 1) {
+            return List.of(toDto(posts.get(0), viewerId, followingIds));
+        }
+
+        List<UUID> postIds = posts.stream().map(BaiVietCongDong::getId).filter(Objects::nonNull).toList();
+        Map<UUID, List<LuotThichBaiViet>> likesByPost = new HashMap<>(postIds.size() * 2);
+        List<LuotThichBaiViet> batchLikes = likeRepo.findByIdPostIdIn(postIds);
+        if (batchLikes != null) {
+            for (LuotThichBaiViet l : batchLikes) {
+                if (l.getId() != null && l.getId().getPostId() != null) {
+                    likesByPost.computeIfAbsent(l.getId().getPostId(), k -> new ArrayList<>()).add(l);
+                }
+            }
+        }
+
+        Set<UUID> bookmarkedPostIds = new HashSet<>();
+        if (viewerId != null && !postIds.isEmpty()) {
+            List<UUID> bIds = bookmarkRepo.findBookmarkedPostIds(viewerId, postIds);
+            if (bIds != null) bookmarkedPostIds.addAll(bIds);
+        }
+
+        Map<UUID, Integer> voteCounts = (engagementService != null && !postIds.isEmpty())
+                ? engagementService.voteCountsByPostIds(postIds)
+                : Collections.emptyMap();
+        Set<UUID> votedPostIds = (engagementService != null && viewerId != null && !postIds.isEmpty())
+                ? engagementService.votedPostIds(viewerId, postIds)
+                : Collections.emptySet();
+
+        List<Map<String, Object>> out = new ArrayList<>(posts.size());
+        for (BaiVietCongDong p : posts) {
+            List<LuotThichBaiViet> allLikes = likesByPost.getOrDefault(p.getId(), Collections.emptyList());
+            boolean bookmarked = bookmarkedPostIds.contains(p.getId());
+            int voteCount = voteCounts.getOrDefault(p.getId(), 0);
+            boolean voted = votedPostIds.contains(p.getId());
+            out.add(buildPostDto(p, viewerId, followingIds, allLikes, bookmarked, voteCount, voted, false));
+        }
+        return out;
+    }
+
     private Map<String, Object> toDto(BaiVietCongDong p, UUID viewerId, Set<UUID> followingIds) {
+        List<LuotThichBaiViet> allLikes = likeRepo.findByIdPostId(p.getId());
+        boolean bookmarked = viewerId != null && bookmarkRepo.existsByIdPostIdAndIdAccountId(p.getId(), viewerId);
+        int voteCount = engagementService != null ? engagementService.voteCount(p.getId()) : 0;
+        boolean voted = engagementService != null && engagementService.hasVoted(viewerId, p.getId());
+        return buildPostDto(p, viewerId, followingIds, allLikes, bookmarked, voteCount, voted, true);
+    }
+
+    private Map<String, Object> buildPostDto(
+            BaiVietCongDong p,
+            UUID viewerId,
+            Set<UUID> followingIds,
+            List<LuotThichBaiViet> allLikes,
+            boolean bookmarked,
+            int voteCount,
+            boolean voted,
+            boolean allowFallbackExistsCheck
+    ) {
         List<String> imageUrls = splitImageUrls(p.getImageUrl());
         String primaryImage = imageUrls.isEmpty() ? null : imageUrls.get(0);
         UUID authorId = p.getAuthor() != null ? p.getAuthor().getId() : null;
-        List<LuotThichBaiViet> allLikes = likeRepo.findByIdPostId(p.getId());
         String myReaction = null;
         if (viewerId != null) {
             for (LuotThichBaiViet like : allLikes) {
@@ -1047,13 +1104,13 @@ public class CommunityController {
                     break;
                 }
             }
-            if (myReaction == null && likeRepo.existsByIdPostIdAndIdAccountId(p.getId(), viewerId)) {
+            if (allowFallbackExistsCheck && myReaction == null
+                    && likeRepo.existsByIdPostIdAndIdAccountId(p.getId(), viewerId)) {
                 myReaction = "love";
             }
         }
         boolean liked = myReaction != null;
         Map<String, Integer> reactionCounts = buildReactionMapFromList(allLikes, p.getLikes());
-        boolean bookmarked = viewerId != null && bookmarkRepo.existsByIdPostIdAndIdAccountId(p.getId(), viewerId);
         boolean followingAuthor = authorId != null && followingIds.contains(authorId);
         boolean isOwner = viewerId != null && authorId != null && viewerId.equals(authorId);
 
@@ -1086,11 +1143,16 @@ public class CommunityController {
         map.put("postType", p.getPostType());
         map.put("shares", p.getShares());
         map.put("videoUrl", p.getVideoUrl());
-        map.put("voteCount", engagementService != null ? engagementService.voteCount(p.getId()) : 0);
-        map.put("voted", engagementService != null && engagementService.hasVoted(viewerId, p.getId()));
+        map.put("voteCount", voteCount);
+        map.put("voted", voted);
         map.put("comments", p.getComments() != null ? p.getComments().size() : 0);
         map.put("createdAt", p.getCreatedAt().toString());
         return map;
+    }
+
+    private int trendingScoreWithVotes(BaiVietCongDong p, int votes) {
+        int comments = p.getComments() != null ? p.getComments().size() : 0;
+        return p.getLikes() * 2 + comments * 3 + p.getShares() * 2 + votes * 2;
     }
 
     private boolean matchesSearch(BaiVietCongDong p, String query) {
@@ -1100,12 +1162,6 @@ public class CommunityController {
         String text = p.getContent() != null ? p.getContent().toLowerCase(Locale.ROOT) : "";
         String dish = p.getDishName() != null ? p.getDishName().toLowerCase(Locale.ROOT) : "";
         return author.contains(query) || title.contains(query) || text.contains(query) || dish.contains(query);
-    }
-
-    private int trendingScore(BaiVietCongDong p) {
-        int comments = p.getComments() != null ? p.getComments().size() : 0;
-        int votes = engagementService != null ? engagementService.voteCount(p.getId()) : 0;
-        return p.getLikes() * 2 + comments * 3 + p.getShares() * 2 + votes * 2;
     }
 
     private String resolvePostTitle(String postType, String dishName) {

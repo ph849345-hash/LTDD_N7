@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" fill="none">
+  <rect x="6" y="6" width="108" height="108" rx="26" stroke="#FFFFFF" stroke-width="3.8"/>
+  <path d="M21 68A38 35 0 0 1 31 37" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M91 23.4L92.6 27.4L96.6 29L92.6 30.6L91 34.6L89.4 30.6L85.4 29L89.4 27.4Z" fill="#FFFFFF"/>
+  <path d="M95 37.6L96 40L98.4 41L96 42L95 44.4L94 42L91.6 41L94 40Z" fill="#FFFFFF"/>
+  <path d="M41 44C30 40 31 25 44 24C48 14 67 14 71 24C83 25 84 39 74 44L72 52Q58 48 43 52Z" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M79 60L58 50L36 61C27 66 29 77 43 76C55 75 76 69 78 80C80 90 62 95 42 93" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="53" y="58" width="4.2" height="4.2" fill="#FFFFFF"/>
+  <rect x="59" y="58" width="4.2" height="4.2" fill="#FFFFFF"/>
+  <rect x="53" y="64" width="4.2" height="4.2" fill="#FFFFFF"/>
+  <rect x="59" y="64" width="4.2" height="4.2" fill="#FFFFFF"/>
+  <path d="M79 86C82 74 91 66 99 65C97 76 89 84 79 86Z" stroke="#FFFFFF" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M81 95C86 87 93 83 99 82C96 90 90 94 81 95Z" stroke="#FFFFFF" stroke-width="2.4" stroke-linejoin="round"/>
+</svg>

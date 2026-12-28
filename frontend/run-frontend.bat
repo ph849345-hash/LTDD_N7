@@ -32,10 +32,16 @@ set "ADB=%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"
 
 REM Ensure adb server is started before checking devices (khong tu mo gia lap doc lap)
 set "HAS_DEVICE=0"
+set "IS_EMULATOR=0"
+set "DEVICE_ID="
 if exist "%ADB%" (
     "%ADB%" start-server >nul 2>&1
     for /f "skip=1 tokens=1,2" %%A in ('"%ADB%" devices') do (
-        if "%%B"=="device" set "HAS_DEVICE=1"
+        if "%%B"=="device" (
+            set "HAS_DEVICE=1"
+            set "DEVICE_ID=%%A"
+            echo %%A | findstr /B /I "emulator-" >nul && set "IS_EMULATOR=1"
+        )
     )
 )
 
@@ -45,7 +51,7 @@ if "%HAS_DEVICE%"=="0" (
     echo.
     exit /b 0
 ) else (
-    echo [OK] Android device/emulator detected.
+    echo [OK] Android device/emulator detected ^(%DEVICE_ID%^).
 )
 
 if not exist "%FRONTEND_DIR%.dart_tool" (
@@ -61,10 +67,17 @@ if exist "%ROOT_DIR%backend\.env" (
     )
 )
 
+set "TARGET_API_URL=http://10.0.2.2:%API_PORT%"
+if "%IS_EMULATOR%"=="0" (
+    "%ADB%" -s "%DEVICE_ID%" reverse tcp:%API_PORT% tcp:%API_PORT% >nul 2>&1
+    set "TARGET_API_URL=http://127.0.0.1:%API_PORT%"
+    echo [OK] Physical Android phone detected - enabled USB adb reverse tcp:%API_PORT%.
+)
+
 echo [INFO] Waiting briefly for Backend port %API_PORT%...
 powershell -NoProfile -Command "$i=0; while ($i -lt 20) { try { $r = Invoke-WebRequest -Uri http://127.0.0.1:%API_PORT%/api/health -UseBasicParsing -TimeoutSec 1; if ($r.StatusCode -eq 200) { Write-Host '[OK] Backend API is UP!'; break } } catch {}; Start-Sleep -Seconds 2; $i++ }"
 
 echo.
-echo [INFO] Launching SmartCook Flutter App (API: http://10.0.2.2:%API_PORT%)...
+echo [INFO] Launching SmartCook Flutter App ^(API: %TARGET_API_URL%^)...
 echo.
-call flutter run --dart-define=API_BASE_URL=http://10.0.2.2:%API_PORT%
+call flutter run --dart-define=API_BASE_URL=%TARGET_API_URL%

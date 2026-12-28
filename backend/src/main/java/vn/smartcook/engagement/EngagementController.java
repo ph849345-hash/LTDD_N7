@@ -49,25 +49,37 @@ public class EngagementController {
                     m.put("badgeIcon", rs.getString("bieu_tuong"));
                     m.put("startDate", String.valueOf(rs.getDate("ngay_bat_dau")));
                     m.put("endDate", String.valueOf(rs.getDate("ngay_ket_thuc")));
-                    Integer participants = jdbc.queryForObject(
-                            "SELECT COUNT(*) FROM tham_gia_thu_thach WHERE thu_thach_id = ?", Integer.class, id);
-                    m.put("participantsCount", participants == null ? 0 : participants);
+                    m.put("participantsCount", 0);
                     m.put("joined", false);
                     m.put("progress", 0);
                     m.put("completed", false);
-                    if (viewerId != null) {
-                        jdbc.query(
-                                "SELECT so_mon_da_nau, hoan_thanh FROM tham_gia_thu_thach "
-                                        + "WHERE thu_thach_id = ? AND tai_khoan_id = ?",
-                                r2 -> {
-                                    m.put("joined", true);
-                                    m.put("progress", r2.getInt("so_mon_da_nau"));
-                                    m.put("completed", r2.getBoolean("hoan_thanh"));
-                                },
-                                id, viewerId.toString());
-                    }
                     return m;
                 });
+        if (!list.isEmpty()) {
+            Map<String, Map<String, Object>> byId = new LinkedHashMap<>(list.size() * 2);
+            for (Map<String, Object> item : list) {
+                byId.put(String.valueOf(item.get("id")), item);
+            }
+            jdbc.query(
+                    "SELECT thu_thach_id, COUNT(*) FROM tham_gia_thu_thach GROUP BY thu_thach_id",
+                    rs -> {
+                        Map<String, Object> item = byId.get(rs.getString(1).toLowerCase());
+                        if (item != null) item.put("participantsCount", rs.getInt(2));
+                    });
+            if (viewerId != null) {
+                jdbc.query(
+                        "SELECT thu_thach_id, so_mon_da_nau, hoan_thanh FROM tham_gia_thu_thach WHERE tai_khoan_id = ?",
+                        rs -> {
+                            Map<String, Object> item = byId.get(rs.getString("thu_thach_id").toLowerCase());
+                            if (item != null) {
+                                item.put("joined", true);
+                                item.put("progress", rs.getInt("so_mon_da_nau"));
+                                item.put("completed", rs.getBoolean("hoan_thanh"));
+                            }
+                        },
+                        viewerId.toString());
+            }
+        }
         return Map.of("challenges", list);
     }
 
@@ -292,22 +304,6 @@ public class EngagementController {
                         + "ORDER BY h.thoi_gian_bat_dau DESC",
                 (rs, i) -> {
                     String id = rs.getString("id").toLowerCase();
-                    List<Map<String, Object>> album = jdbc.query(
-                            "SELECT p.tai_khoan_id, u.ho_ten, u.anh_dai_dien_url, p.anh_url, p.ghi_chu, p.ngay_tham_gia "
-                                    + "FROM tham_gia_nau_cung p LEFT JOIN tai_khoan u ON u.id = p.tai_khoan_id "
-                                    + "WHERE p.hoat_dong_id = ? ORDER BY p.ngay_tham_gia DESC",
-                            (r2, j) -> {
-                                Map<String, Object> a = new LinkedHashMap<>();
-                                a.put("userId", r2.getString("tai_khoan_id").toLowerCase());
-                                a.put("userName", r2.getString("ho_ten") != null ? r2.getString("ho_ten") : "Thành viên SmartCook");
-                                a.put("avatarUrl", r2.getString("anh_dai_dien_url"));
-                                a.put("imageUrl", r2.getString("anh_url"));
-                                a.put("note", r2.getString("ghi_chu") != null ? r2.getString("ghi_chu") : "");
-                                a.put("joinedAt", String.valueOf(r2.getTimestamp("ngay_tham_gia")));
-                                return a;
-                            }, id);
-                    boolean joined = viewerId != null && album.stream()
-                            .anyMatch(a -> viewerId.toString().equalsIgnoreCase(String.valueOf(a.get("userId"))));
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", id);
                     m.put("title", rs.getString("tieu_de"));
@@ -315,11 +311,42 @@ public class EngagementController {
                     m.put("dishName", rs.getString("ten_mon"));
                     m.put("startAt", String.valueOf(rs.getTimestamp("thoi_gian_bat_dau")));
                     m.put("hostName", rs.getString("ho_ten") != null ? rs.getString("ho_ten") : "SmartCook Community");
-                    m.put("participantsCount", album.size());
-                    m.put("joined", joined);
-                    m.put("album", album);
+                    m.put("participantsCount", 0);
+                    m.put("joined", false);
+                    m.put("album", new ArrayList<>());
                     return m;
                 });
+        if (!events.isEmpty()) {
+            Map<String, Map<String, Object>> byId = new LinkedHashMap<>(events.size() * 2);
+            for (Map<String, Object> ev : events) {
+                byId.put(String.valueOf(ev.get("id")), ev);
+            }
+            String viewerStr = viewerId != null ? viewerId.toString() : null;
+            jdbc.query(
+                    "SELECT p.hoat_dong_id, p.tai_khoan_id, u.ho_ten, u.anh_dai_dien_url, p.anh_url, p.ghi_chu, p.ngay_tham_gia "
+                            + "FROM tham_gia_nau_cung p LEFT JOIN tai_khoan u ON u.id = p.tai_khoan_id "
+                            + "ORDER BY p.ngay_tham_gia DESC",
+                    rs -> {
+                        String evId = rs.getString("hoat_dong_id").toLowerCase();
+                        Map<String, Object> ev = byId.get(evId);
+                        if (ev == null) return;
+                        String uid = rs.getString("tai_khoan_id").toLowerCase();
+                        @SuppressWarnings("unchecked")
+                        List<Map<String, Object>> album = (List<Map<String, Object>>) ev.get("album");
+                        Map<String, Object> a = new LinkedHashMap<>();
+                        a.put("userId", uid);
+                        a.put("userName", rs.getString("ho_ten") != null ? rs.getString("ho_ten") : "Thành viên SmartCook");
+                        a.put("avatarUrl", rs.getString("anh_dai_dien_url"));
+                        a.put("imageUrl", rs.getString("anh_url"));
+                        a.put("note", rs.getString("ghi_chu") != null ? rs.getString("ghi_chu") : "");
+                        a.put("joinedAt", String.valueOf(rs.getTimestamp("ngay_tham_gia")));
+                        album.add(a);
+                        ev.put("participantsCount", album.size());
+                        if (viewerStr != null && viewerStr.equalsIgnoreCase(uid)) {
+                            ev.put("joined", true);
+                        }
+                    });
+        }
         return Map.of("events", events);
     }
 

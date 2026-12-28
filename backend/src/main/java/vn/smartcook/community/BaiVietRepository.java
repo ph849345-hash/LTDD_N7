@@ -1,6 +1,7 @@
 package vn.smartcook.community;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
@@ -51,4 +52,7 @@ public interface BaiVietRepository extends JpaRepository<BaiVietCongDong, UUID> 
     long countByAuthorId(UUID authorId);
 
     long countByAuthorIdAndPrivacy(UUID authorId, String privacy);
+
+    @Query("SELECT b.author.id, COUNT(b) FROM BaiVietCongDong b WHERE b.privacy = 'public' AND b.author.id IN :authorIds GROUP BY b.author.id")
+    List<Object[]> countPublicPostsGrouped(@Param("authorIds") Collection<UUID> authorIds);
 }

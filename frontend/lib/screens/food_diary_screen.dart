@@ -11,6 +11,7 @@ import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/barcode_scanner_sheet.dart';
 
 /// Màn hình Nhật ký dinh dưỡng theo ngày: tổng calo/macro so với mục tiêu cá nhân,
 /// phân nhóm 4 bữa (Sáng/Trưa/Tối/Phụ), thêm thực phẩm thủ công từ kho USDA và xóa bản ghi.
@@ -305,21 +306,37 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
         actions: [
           IconButton(
             tooltip: 'Quét ảnh món ăn bằng AI',
+            visualDensity: VisualDensity.compact,
             onPressed: _scanMealPhotoAi,
             icon: SmartCookSvgIcon('camera', size: 19, color: c.primary),
           ),
           IconButton(
+            key: const ValueKey('diary-barcode-btn'),
+            tooltip: 'Quét mã vạch sản phẩm',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => BarcodeScannerSheet.show(
+              context,
+              state: widget.state,
+              initialTarget: 'diary',
+              onAddedToDiary: _load,
+            ),
+            icon: SmartCookSvgIcon('barcode', size: 19, color: c.primary),
+          ),
+          IconButton(
             tooltip: 'Thống kê 7 ngày',
+            visualDensity: VisualDensity.compact,
             onPressed: () => setState(() => _showWeekly = !_showWeekly),
             icon: SmartCookSvgIcon('chart', size: 19, color: _showWeekly ? c.primary : c.textSecondary),
           ),
           IconButton(
             tooltip: 'Chỉnh mục tiêu calo ngày',
+            visualDensity: VisualDensity.compact,
             onPressed: _openCustomizeGoalDialog,
             icon: SmartCookSvgIcon('settings', size: 19, color: c.textSecondary),
           ),
           IconButton(
             tooltip: 'Thêm thực phẩm thủ công',
+            visualDensity: VisualDensity.compact,
             onPressed: _openAddManualFoodSheet,
             icon: SmartCookSvgIcon('plus', size: 20, color: c.primary),
           ),
@@ -546,11 +563,34 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
             );
           }),
 
-          SmartCookButton(
-            label: 'Thêm thực phẩm thủ công (USDA)',
-            icon: 'plus',
-            secondary: true,
-            onPressed: _openAddManualFoodSheet,
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: SmartCookButton(
+                  label: 'Thêm thủ công (USDA)',
+                  icon: 'plus',
+                  secondary: true,
+                  onPressed: _openAddManualFoodSheet,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: SmartCookButton(
+                  key: const ValueKey('diary-barcode-bottom-btn'),
+                  label: 'Mã vạch',
+                  icon: 'barcode',
+                  secondary: true,
+                  onPressed: () => BarcodeScannerSheet.show(
+                    context,
+                    state: widget.state,
+                    initialTarget: 'diary',
+                    onAddedToDiary: _load,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

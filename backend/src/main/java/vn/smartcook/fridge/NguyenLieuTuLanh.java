@@ -19,6 +19,9 @@ public class NguyenLieuTuLanh {
     @Column(name = "tai_khoan_id", nullable = false)
     private UUID accountId;
 
+    @Column(name = "nhom_gia_dinh_id")
+    private UUID familyGroupId;
+
     @Column(name = "ten_nguyen_lieu", nullable = false, length = 150)
     private String name;
 
@@ -86,6 +89,8 @@ public class NguyenLieuTuLanh {
     public void setId(UUID id) { this.id = id; }
     public UUID getAccountId() { return accountId; }
     public void setAccountId(UUID accountId) { this.accountId = accountId; }
+    public UUID getFamilyGroupId() { return familyGroupId; }
+    public void setFamilyGroupId(UUID familyGroupId) { this.familyGroupId = familyGroupId; }
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
     public BigDecimal getQuantity() { return quantity; }

@@ -10,12 +10,14 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.common.AiChatContext;
 import vn.smartcook.common.AiController;
@@ -72,10 +74,23 @@ public class SmartCookAiHubService {
     private final LearningAndProgressionService learningService;
     private final LichSuQuetDinhDuongRepository scanRepo;
     private vn.smartcook.recipe.RecipeImageCurationService imageCurationService;
+    private TransactionTemplate transactionTemplate;
 
     @Autowired(required = false)
     public void setImageCurationService(vn.smartcook.recipe.RecipeImageCurationService imageCurationService) {
         this.imageCurationService = imageCurationService;
+    }
+
+    @Autowired(required = false)
+    public void setTransactionTemplate(TransactionTemplate transactionTemplate) {
+        this.transactionTemplate = transactionTemplate;
+    }
+
+    private <T> T runInTx(Supplier<T> work) {
+        if (transactionTemplate == null) {
+            return work.get();
+        }
+        return transactionTemplate.execute(status -> work.get());
     }
 
     @Autowired
@@ -133,7 +148,6 @@ public class SmartCookAiHubService {
             Map<String, Object> learningOverview
     ) { }
 
-    @Transactional
     public Map<String, Object> processChat(
             UUID accountId,
             UUID requestedSessionId,
@@ -144,7 +158,15 @@ public class SmartCookAiHubService {
         return processChat(accountId, requestedSessionId, rawMessage, clientContext, clientHistory, null, null);
     }
 
-    @Transactional
+    private record PreparedChatTurn(
+            PhienHoiThoaiAi session,
+            Map<String, Object> workingCtx,
+            TinNhanHoiThoaiAi userMsg,
+            AuthoritativeUserContext authCtx,
+            List<Map<String, String>> recentHistory,
+            Map<String, Object> earlyGuardResponse
+    ) { }
+
     public Map<String, Object> processChat(
             UUID accountId,
             UUID requestedSessionId,
@@ -156,64 +178,78 @@ public class SmartCookAiHubService {
     ) {
         PromptSanitizer.SanitizeResult sanitized = PromptSanitizer.sanitizeUserInput(rawMessage, 2500);
         List<String> safeImages = sanitizeImageUrls(imageUrls);
-        String cleanMessage = sanitized.cleanText();
-        if (cleanMessage.isEmpty() && !safeImages.isEmpty()) {
-            cleanMessage = "Phân tích hình ảnh mình vừa gửi";
-        }
+        final String cleanMessage = (sanitized.cleanText().isEmpty() && !safeImages.isEmpty())
+                ? "Phân tích hình ảnh mình vừa gửi"
+                : sanitized.cleanText();
         if (cleanMessage.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng nhập nội dung hoặc đính kèm ảnh để hỏi Trợ lý AI.");
         }
 
-        PhienHoiThoaiAi session = loadOrCreateSession(accountId, requestedSessionId, cleanMessage);
-        Map<String, Object> workingCtx = parseJsonMap(session.getWorkingContextJson());
+        // Bước 1: Mở giao dịch DB ngắn để nạp/tạo phiên, lưu câu hỏi người dùng & đọc ngữ cảnh (không giữ DB connection khi gọi LLM)
+        PreparedChatTurn prep = runInTx(() -> {
+            PhienHoiThoaiAi session = loadOrCreateSession(accountId, requestedSessionId, cleanMessage);
+            Map<String, Object> workingCtx = parseJsonMap(session.getWorkingContextJson());
 
-        // Lưu tin nhắn người dùng vào hội thoại kèm metadata ảnh đính kèm để khôi phục 100% khi tải lại
-        TinNhanHoiThoaiAi userMsg = new TinNhanHoiThoaiAi();
-        userMsg.setSessionId(session.getId());
-        userMsg.setRole("user");
-        userMsg.setContent(cleanMessage);
-        userMsg.setRichContent(cleanMessage);
-        try {
-            Map<String, Object> userMeta = new LinkedHashMap<>();
-            userMeta.put("conversationId", session.getId().toString());
-            boolean textEmpty = sanitized.cleanText().isEmpty();
-            userMeta.put("messageType", safeImages.isEmpty() ? "TEXT" : (textEmpty ? "IMAGE" : "TEXT_WITH_IMAGE"));
-            if (!safeImages.isEmpty()) {
-                userMeta.put("imageAttachments", safeImages.stream()
-                        .map(u -> Map.<String, Object>of("url", u, "alt", "Ảnh người dùng gửi"))
-                        .toList());
+            TinNhanHoiThoaiAi userMsg = new TinNhanHoiThoaiAi();
+            userMsg.setSessionId(session.getId());
+            userMsg.setRole("user");
+            userMsg.setContent(cleanMessage);
+            userMsg.setRichContent(cleanMessage);
+            try {
+                Map<String, Object> userMeta = new LinkedHashMap<>();
+                userMeta.put("conversationId", session.getId().toString());
+                boolean textEmpty = sanitized.cleanText().isEmpty();
+                userMeta.put("messageType", safeImages.isEmpty() ? "TEXT" : (textEmpty ? "IMAGE" : "TEXT_WITH_IMAGE"));
+                if (!safeImages.isEmpty()) {
+                    userMeta.put("imageAttachments", safeImages.stream()
+                            .map(u -> Map.<String, Object>of("url", u, "alt", "Ảnh người dùng gửi"))
+                            .toList());
+                }
+                userMsg.setMetadataJson(objectMapper.writeValueAsString(userMeta));
+            } catch (Exception ignored) { }
+            userMsg = messageRepo.save(userMsg);
+
+            if (sanitized.suspiciousInjection()) {
+                String guardReply = "🛡️ Mình chỉ hỗ trợ nấu ăn, thực đơn, dinh dưỡng, học làm bếp và gợi ý cộng đồng trong phạm vi tài khoản của bạn. Mình không thể bỏ qua quy tắc bảo mật hay tự cấp quyền VIP/dữ liệu hệ thống.";
+                Map<String, Object> guardRes = finalizeAssistantTurn(session, workingCtx, AiIntent.GENERAL_COOKING_QUESTION,
+                        guardReply, guardReply, "guard", null, null, null, null,
+                        Map.of("userMessageId", userMsg.getId().toString()),
+                        List.of("Tìm món từ nguyên liệu có sẵn", "Lập thực đơn 7 ngày", "Kiểm tra chủ đề học nấu ăn"));
+                return new PreparedChatTurn(session, workingCtx, userMsg, null, List.of(), guardRes);
             }
-            userMsg.setMetadataJson(objectMapper.writeValueAsString(userMeta));
-        } catch (Exception ignored) { }
-        userMsg = messageRepo.save(userMsg);
 
-        if (sanitized.suspiciousInjection()) {
-            String guardReply = "🛡️ Mình chỉ hỗ trợ nấu ăn, thực đơn, dinh dưỡng, học làm bếp và gợi ý cộng đồng trong phạm vi tài khoản của bạn. Mình không thể bỏ qua quy tắc bảo mật hay tự cấp quyền VIP/dữ liệu hệ thống.";
-            return finalizeAssistantTurn(session, workingCtx, AiIntent.GENERAL_COOKING_QUESTION,
-                    guardReply, guardReply, "guard", null, null, null, null,
-                    Map.of("userMessageId", userMsg.getId().toString()),
-                    List.of("Tìm món từ nguyên liệu có sẵn", "Lập thực đơn 7 ngày", "Kiểm tra chủ đề học nấu ăn"));
+            AuthoritativeUserContext authCtx = loadAuthoritativeContext(accountId);
+            List<Map<String, String>> recentHistory = mergeRecentHistory(
+                    session.getId(), userMsg.getId(), cleanMessage, clientHistory);
+            return new PreparedChatTurn(session, workingCtx, userMsg, authCtx, recentHistory, null);
+        });
+
+        if (prep.earlyGuardResponse() != null) {
+            return prep.earlyGuardResponse();
         }
 
-        AuthoritativeUserContext authCtx = loadAuthoritativeContext(accountId, clientContext);
-        List<Map<String, String>> recentHistory = mergeRecentHistory(session.getId(), clientHistory);
+        final PhienHoiThoaiAi session = prep.session();
+        final Map<String, Object> workingCtx = prep.workingCtx();
+        final TinNhanHoiThoaiAi userMsg = prep.userMsg();
+        final AuthoritativeUserContext authCtx = prep.authCtx();
+        final List<Map<String, String>> recentHistory = prep.recentHistory();
 
         if (!safeImages.isEmpty()) {
             HubTurnResult imgResult = handleImageChatTurn(
-                    accountId, session.getId(), cleanMessage, safeImages, mode, authCtx, workingCtx, recentHistory);
+                    accountId, cleanMessage, safeImages, authCtx, workingCtx, recentHistory);
             Map<String, Object> extraWithUser = new LinkedHashMap<>();
             if (imgResult.extra() != null) extraWithUser.putAll(imgResult.extra());
             extraWithUser.put("userMessageId", userMsg.getId().toString());
-            return finalizeAssistantTurn(
+            return runInTx(() -> finalizeAssistantTurn(
                     session, workingCtx, AiIntent.GENERAL_COOKING_QUESTION,
                     imgResult.plainReply(), imgResult.richReply(), imgResult.provider(), imgResult.modelUsed(),
                     imgResult.cardType(), imgResult.cards(), imgResult.actionPreview(), extraWithUser,
-                    imgResult.suggestions());
+                    imgResult.suggestions()));
         }
 
         AiIntent intent = detectIntent(cleanMessage, recentHistory, workingCtx, clientContext);
 
-        // Điều phối từng luồng chuyên biệt nhưng thống nhất qua một lớp Hub chung
+        // Bước 2: Gọi Gemini / Serper / logic gợi ý NGOÀI transaction để không giữ kết nối HikariCP
         HubTurnResult result = switch (intent) {
             case GET_BMI_INFORMATION -> handleBmiIntent(accountId, session.getId(), cleanMessage, authCtx);
             case FIND_RECIPES_BY_INGREDIENTS -> handleFindByIngredients(accountId, session.getId(), cleanMessage, authCtx, workingCtx);
@@ -229,8 +265,8 @@ public class SmartCookAiHubService {
             case COOKING_GUIDANCE, SET_COOKING_TIMER, COOKING_TROUBLESHOOTING, FIND_INGREDIENT_SUBSTITUTE ->
                     handleCookingAssistance(accountId, session.getId(), cleanMessage, intent, authCtx, workingCtx, clientContext, recentHistory);
             case CHECK_TOPIC_UNLOCK, CHECK_LEARNING_PROGRESS, LEARNING_GUIDANCE, GENERATE_COOKING_QUIZ ->
-                    handleLearningAndUnlock(accountId, cleanMessage, intent, authCtx, workingCtx);
-            case GENERATE_COMMUNITY_POST -> handleCommunityPostDraft(accountId, session.getId(), cleanMessage, clientContext, authCtx);
+                    handleLearningAndUnlock(cleanMessage, intent, authCtx, workingCtx);
+            case GENERATE_COMMUNITY_POST -> handleCommunityPostDraft(accountId, session.getId(), cleanMessage, clientContext);
             case EMOTIONAL_SUPPORT, CASUAL_CHAT, GENERAL_COOKING_QUESTION ->
                     handleGeneralOrEmotionalChat(cleanMessage, intent, authCtx, recentHistory);
         };
@@ -239,7 +275,8 @@ public class SmartCookAiHubService {
         if (result.extra() != null) extra.putAll(result.extra());
         extra.put("userMessageId", userMsg.getId().toString());
 
-        return finalizeAssistantTurn(
+        // Bước 3: Lưu câu trả lời AI & ngữ cảnh làm việc trong giao dịch DB ngắn
+        return runInTx(() -> finalizeAssistantTurn(
                 session,
                 workingCtx,
                 intent,
@@ -252,11 +289,10 @@ public class SmartCookAiHubService {
                 result.actionPreview(),
                 extra,
                 result.suggestions()
-        );
+        ));
     }
 
     /** Chụp / gửi ảnh bữa ăn đã nấu -> phân tích món + tra USDA + lưu `lich_su_quet_dinh_duong` + tạo Action Preview. */
-    @Transactional
     public Map<String, Object> recognizeMealAndStageLog(
             UUID accountId,
             byte[] imageBytes,
@@ -266,7 +302,6 @@ public class SmartCookAiHubService {
         return recognizeMealAndStageLog(accountId, imageBytes, mimeType, mealTypeHint, null, null, null);
     }
 
-    @Transactional
     public Map<String, Object> recognizeMealAndStageLog(
             UUID accountId,
             byte[] imageBytes,
@@ -401,86 +436,91 @@ public class SmartCookAiHubService {
         scan.setTotalSugar(bd(totalMacros.sugar()));
         scan.setTotalSodiumMg(bd(totalMacros.sodiumMg()));
         scan.setDetails(details);
-        scan = scanRepo.save(scan);
+        final LichSuQuetDinhDuong pendingScan = scan;
+        final MacroValues finalMacros = totalMacros;
+        // Lưu kết quả scan + Action Preview trong giao dịch DB ngắn sau khi đã nhận phản hồi từ Gemini
+        return runInTx(() -> {
+            LichSuQuetDinhDuong savedScan = scanRepo.save(pendingScan);
 
-        String mealType = FoodDiaryService.normalizeMealType(
-                mealTypeHint != null && !mealTypeHint.isBlank() ? mealTypeHint : inferMealTypeByTime());
-        Map<String, Object> actionPayload = new LinkedHashMap<>();
-        actionPayload.put("scanHistoryId", scan.getId().toString());
-        actionPayload.put("mealDate", LocalDate.now().toString());
-        actionPayload.put("mealType", mealType);
-        actionPayload.put("note", mealNote.isEmpty() ? "Nhận diện từ ảnh bữa ăn (ước tính tham khảo)" : mealNote);
-        actionPayload.put("totalCalories", totalMacros.calories());
-        actionPayload.put("estimated", previewItems.stream().anyMatch(p -> Boolean.TRUE.equals(p.get("estimated"))));
-        actionPayload.put("items", previewItems);
+            String mealType = FoodDiaryService.normalizeMealType(
+                    mealTypeHint != null && !mealTypeHint.isBlank() ? mealTypeHint : inferMealTypeByTime());
+            Map<String, Object> actionPayload = new LinkedHashMap<>();
+            actionPayload.put("scanHistoryId", savedScan.getId().toString());
+            actionPayload.put("mealDate", LocalDate.now().toString());
+            actionPayload.put("mealType", mealType);
+            actionPayload.put("note", mealNote.isEmpty() ? "Nhận diện từ ảnh bữa ăn (ước tính tham khảo)" : mealNote);
+            actionPayload.put("totalCalories", finalMacros.calories());
+            actionPayload.put("estimated", previewItems.stream().anyMatch(p -> Boolean.TRUE.equals(p.get("estimated"))));
+            actionPayload.put("items", previewItems);
 
-        HanhDongAiChoXacNhan staged = actionPreviewService.stageAction(
-                accountId,
-                null,
-                AiActionPreviewService.ACTION_SAVE_NUTRITION_LOG,
-                "Ghi nhận dinh dưỡng: " + dishTitle,
-                Math.round(totalMacros.calories()) + " kcal (ước tính tham khảo từ ảnh)",
-                actionPayload
-        );
+            HanhDongAiChoXacNhan staged = actionPreviewService.stageAction(
+                    accountId,
+                    null,
+                    AiActionPreviewService.ACTION_SAVE_NUTRITION_LOG,
+                    "Ghi nhận dinh dưỡng: " + dishTitle,
+                    Math.round(finalMacros.calories()) + " kcal (ước tính tham khảo từ ảnh)",
+                    actionPayload
+            );
 
-        String disclaimer = "Số liệu khẩu phần từ ảnh chỉ là ước tính tham khảo; bạn có thể chỉnh gram/khẩu phần trước khi Lưu.";
-        UUID responseSessionId = requestedSessionId;
-        if (savedImageUrl != null && !savedImageUrl.isBlank()) {
-            String uText = (userMessage != null && !userMessage.isBlank())
-                    ? userMessage.trim()
-                    : "Đã gửi ảnh bữa ăn để AI ước tính dinh dưỡng.";
-            PhienHoiThoaiAi session = loadOrCreateSession(accountId, requestedSessionId, uText);
-            responseSessionId = session.getId();
-            staged.setSessionId(session.getId());
-            actionPreviewService.saveAction(staged);
+            String disclaimer = "Số liệu khẩu phần từ ảnh chỉ là ước tính tham khảo; bạn có thể chỉnh gram/khẩu phần trước khi Lưu.";
+            UUID responseSessionId = requestedSessionId;
+            if (savedImageUrl != null && !savedImageUrl.isBlank()) {
+                String uText = (userMessage != null && !userMessage.isBlank())
+                        ? userMessage.trim()
+                        : "Đã gửi ảnh bữa ăn để AI ước tính dinh dưỡng.";
+                PhienHoiThoaiAi session = loadOrCreateSession(accountId, requestedSessionId, uText);
+                responseSessionId = session.getId();
+                staged.setSessionId(session.getId());
+                actionPreviewService.saveAction(staged);
 
-            TinNhanHoiThoaiAi uMsg = new TinNhanHoiThoaiAi();
-            uMsg.setSessionId(session.getId());
-            uMsg.setRole("user");
-            uMsg.setContent(uText);
-            uMsg.setRichContent(uText);
-            try {
-                uMsg.setMetadataJson(objectMapper.writeValueAsString(Map.of(
-                        "conversationId", session.getId().toString(),
-                        "messageType", "IMAGE",
-                        "imageAttachments", List.of(Map.of("url", savedImageUrl, "alt", dishTitle))
-                )));
-            } catch (Exception ignored) { }
-            messageRepo.save(uMsg);
+                TinNhanHoiThoaiAi uMsg = new TinNhanHoiThoaiAi();
+                uMsg.setSessionId(session.getId());
+                uMsg.setRole("user");
+                uMsg.setContent(uText);
+                uMsg.setRichContent(uText);
+                try {
+                    uMsg.setMetadataJson(objectMapper.writeValueAsString(Map.of(
+                            "conversationId", session.getId().toString(),
+                            "messageType", "IMAGE",
+                            "imageAttachments", List.of(Map.of("url", savedImageUrl, "alt", dishTitle))
+                    )));
+                } catch (Exception ignored) { }
+                messageRepo.save(uMsg);
 
-            String aiRich = "🍽️ **Nhận diện món ăn:** **" + dishTitle + "**\n"
-                    + "• Năng lượng ước tính: **" + Math.round(totalMacros.calories()) + " kcal**"
-                    + " • Đạm **" + totalMacros.protein() + "g**"
-                    + " • Carb **" + totalMacros.carb() + "g**"
-                    + " • Béo **" + totalMacros.fat() + "g**\n"
-                    + "⚠️ *" + disclaimer + "*\n"
-                    + "👇 Bạn hãy chỉnh khẩu phần và bấm **Lưu Nhật ký** bên dưới nếu muốn ghi nhận nhé!";
-            TinNhanHoiThoaiAi aMsg = new TinNhanHoiThoaiAi();
-            aMsg.setSessionId(session.getId());
-            aMsg.setRole("assistant");
-            aMsg.setIntent(AiIntent.ADD_NUTRITION_LOG.name());
-            aMsg.setContent(GeminiVisionService.cleanAiChatText(aiRich));
-            aMsg.setRichContent(GeminiVisionService.formatRichAiChatText(aiRich));
-            aMsg.setActionId(staged.getId());
-            try {
-                aMsg.setMetadataJson(objectMapper.writeValueAsString(Map.of(
-                        "conversationId", session.getId().toString(),
-                        "messageType", "CARD",
-                        "cardType", "NutritionLogPreview"
-                )));
-            } catch (Exception ignored) { }
-            messageRepo.save(aMsg);
-        }
+                String aiRich = "🍽️ **Nhận diện món ăn:** **" + dishTitle + "**\n"
+                        + "• Năng lượng ước tính: **" + Math.round(finalMacros.calories()) + " kcal**"
+                        + " • Đạm **" + finalMacros.protein() + "g**"
+                        + " • Carb **" + finalMacros.carb() + "g**"
+                        + " • Béo **" + finalMacros.fat() + "g**\n"
+                        + "⚠️ *" + disclaimer + "*\n"
+                        + "👇 Bạn hãy chỉnh khẩu phần và bấm **Lưu Nhật ký** bên dưới nếu muốn ghi nhận nhé!";
+                TinNhanHoiThoaiAi aMsg = new TinNhanHoiThoaiAi();
+                aMsg.setSessionId(session.getId());
+                aMsg.setRole("assistant");
+                aMsg.setIntent(AiIntent.ADD_NUTRITION_LOG.name());
+                aMsg.setContent(GeminiVisionService.cleanAiChatText(aiRich));
+                aMsg.setRichContent(GeminiVisionService.formatRichAiChatText(aiRich));
+                aMsg.setActionId(staged.getId());
+                try {
+                    aMsg.setMetadataJson(objectMapper.writeValueAsString(Map.of(
+                            "conversationId", session.getId().toString(),
+                            "messageType", "CARD",
+                            "cardType", "NutritionLogPreview"
+                    )));
+                } catch (Exception ignored) { }
+                messageRepo.save(aMsg);
+            }
 
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("scanHistoryId", scan.getId().toString());
-        out.put("dishName", dishTitle);
-        out.put("totals", totalMacros);
-        out.put("disclaimer", disclaimer);
-        out.put("actionPreview", actionPreviewService.toDto(staged));
-        if (responseSessionId != null) out.put("sessionId", responseSessionId.toString());
-        if (savedImageUrl != null && !savedImageUrl.isBlank()) out.put("imageUrl", savedImageUrl);
-        return out;
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("scanHistoryId", savedScan.getId().toString());
+            out.put("dishName", dishTitle);
+            out.put("totals", finalMacros);
+            out.put("disclaimer", disclaimer);
+            out.put("actionPreview", actionPreviewService.toDto(staged));
+            if (responseSessionId != null) out.put("sessionId", responseSessionId.toString());
+            if (savedImageUrl != null && !savedImageUrl.isBlank()) out.put("imageUrl", savedImageUrl);
+            return out;
+        });
     }
 
     @Transactional
@@ -577,10 +617,9 @@ public class SmartCookAiHubService {
         if (dishName != null) clientCtx.put("dishName", dishName);
         if (imageUrl != null) clientCtx.put("imageUrl", imageUrl);
         if (privacy != null) clientCtx.put("privacy", privacy);
-        AuthoritativeUserContext authCtx = loadAuthoritativeContext(accountId, clientCtx);
         HubTurnResult res = handleCommunityPostDraft(accountId, null,
                 (description == null || description.isBlank() ? ("Chia sẻ món " + (dishName != null ? dishName : "ngon hôm nay")) : description),
-                clientCtx, authCtx);
+                clientCtx);
         return Map.of(
                 "reply", res.plainReply(),
                 "richReply", res.richReply(),
@@ -652,7 +691,7 @@ public class SmartCookAiHubService {
         if (weightKg == null && heightCm == null) {
             if (ctx.healthProfile() == null) {
                 String text = "📏 Để mình tính chỉ số **BMI** chuẩn xác cho bạn, hãy nhắn giúp mình **chiều cao và cân nặng** nhé (ví dụ: *\"Mình cao 1m70, nặng 75kg\"*)!";
-                return simpleRichResult(AiIntent.GET_BMI_INFORMATION, text, "backend_logic",
+                return simpleRichResult(text, "backend_logic",
                         List.of("Mình cao 1m70, nặng 65kg", "Cập nhật hồ sơ sức khỏe"));
             }
             HoSoSucKhoe h = ctx.healthProfile();
@@ -673,13 +712,13 @@ public class SmartCookAiHubService {
         if (weightKg == null || heightCm == null) {
             String missing = weightKg == null ? "cân nặng (kg)" : "chiều cao (cm hoặc 1mXX)";
             String text = "📏 Mình cần thêm thông tin **" + missing + "** để tính BMI chính xác (BMI = Cân nặng / Chiều cao²). Bạn bổ sung giúp mình nhé!";
-            return simpleRichResult(AiIntent.GET_BMI_INFORMATION, text, "backend_logic",
+            return simpleRichResult(text, "backend_logic",
                     List.of("Mình cao 1m70, nặng 65kg", "Mình cao 1m60, nặng 52kg"));
         }
 
         if (heightCm < 50 || heightCm > 250 || weightKg < 10 || weightKg > 350) {
             String text = "⚠️ Giá trị **chiều cao (" + heightCm + " cm)** hoặc **cân nặng (" + weightKg + " kg)** chưa nằm trong ngưỡng hợp lệ. Bạn kiểm tra và nhập lại giúp mình nhé!";
-            return simpleRichResult(AiIntent.GET_BMI_INFORMATION, text, "backend_logic", List.of("Mình cao 1m70, nặng 70kg"));
+            return simpleRichResult(text, "backend_logic", List.of("Mình cao 1m70, nặng 70kg"));
         }
 
         int age = ctx.healthProfile() != null ? ctx.healthProfile().getAge() : 25;
@@ -872,7 +911,7 @@ public class SmartCookAiHubService {
                 }
                 rich.append("\n");
             }
-            if (actionDto != null) {
+            if (actionDto != null && topRecipe != null) {
                 rich.append("\n👇 Bạn có thể bấm xem chi tiết từng món hoặc xác nhận thêm **").append(topRecipe.getName()).append("** vào Thực đơn bên dưới!");
             }
         }
@@ -1131,7 +1170,7 @@ public class SmartCookAiHubService {
 
         if (collected.isEmpty()) {
             String rich = "🛒 Bạn hãy cho mình biết **món/nguyên liệu muốn mua** (ví dụ: *\"Mua 500g thịt bò, 5 quả trứng\"*) hoặc bảo **\"Tạo danh sách mua sắm từ thực đơn\"**, mình sẽ tự **gộp trùng, quy đổi đơn vị và trừ đồ có sẵn** trong tủ lạnh cho bạn!";
-            return simpleRichResult(AiIntent.CREATE_SHOPPING_LIST, rich, "backend_logic",
+            return simpleRichResult(rich, "backend_logic",
                     List.of("Tạo danh sách mua sắm từ thực đơn hiện tại", "Mua thêm 500g thịt heo, 1 bó rau muống"));
         }
 
@@ -1175,7 +1214,7 @@ public class SmartCookAiHubService {
         List<Map<String, Object>> extracted = extractEatenFoodsStructured(message);
         if (extracted.isEmpty()) {
             String rich = "🍽️ Để mình ước tính dinh dưỡng và tạo thẻ **Nhật ký ăn uống**, bạn hãy nhắn rõ món đã ăn nhé (ví dụ: *\"Sáng nay mình ăn 1 ổ bánh mì thịt và 1 ly cà phê sữa\"*)!";
-            return simpleRichResult(AiIntent.ADD_NUTRITION_LOG, rich, "backend_logic",
+            return simpleRichResult(rich, "backend_logic",
                     List.of("Sáng nay ăn 1 ổ bánh mì thịt và 1 ly cà phê sữa", "Trưa nay ăn 1 tô phở bò"));
         }
 
@@ -1515,7 +1554,7 @@ public class SmartCookAiHubService {
 
         if (targets.isEmpty()) {
             String askReply = "📸 Mình chưa thấy danh sách món ăn cụ thể nào ở lượt vừa rồi. Bạn muốn xem hình ảnh món nào (ví dụ: *\"Cho xem hình Phở bò\"* hoặc bảo mình *\"Đề xuất thực đơn cân bằng dinh dưỡng\"* trước nhé)?";
-            return simpleRichResult(AiIntent.SHOW_DISH_IMAGES, askReply, "smartcook_images",
+            return simpleRichResult(askReply, "smartcook_images",
                     List.of("Đề xuất thực đơn cân bằng dinh dưỡng", "Tìm món từ nguyên liệu trong tủ lạnh"));
         }
 
@@ -1593,10 +1632,8 @@ public class SmartCookAiHubService {
 
     private HubTurnResult handleImageChatTurn(
             UUID accountId,
-            UUID sessionId,
             String cleanMessage,
             List<String> safeImages,
-            String mode,
             AuthoritativeUserContext ctx,
             Map<String, Object> workingCtx,
             List<Map<String, String>> recentHistory
@@ -1605,12 +1642,12 @@ public class SmartCookAiHubService {
         byte[] imageBytes = resolveLocalAiChatImageBytes(primaryUrl);
         if (imageBytes == null || imageBytes.length == 0) {
             String missingReply = "⚠️ Không đọc được dữ liệu hình ảnh vừa tải lên máy chủ. Bạn vui lòng chọn hoặc chụp lại ảnh rồi gửi thử nhé!";
-            return simpleRichResult(AiIntent.GENERAL_COOKING_QUESTION, missingReply, "backend_logic",
+            return simpleRichResult(missingReply, "backend_logic",
                     List.of("Thử gửi lại ảnh món ăn", "Hôm nay nấu gì?"));
         }
         if (!properties.isReady()) {
             String offlineReply = "📸 Mình đã lưu hình ảnh bạn gửi trong lịch sử hội thoại, nhưng hệ thống AI Vision trên Backend chưa được cấu hình (`AI_API_KEY`). Hãy bật AI Key để mình nhận diện và tư vấn trực tiếp từ ảnh của bạn nhé!";
-            return simpleRichResult(AiIntent.GENERAL_COOKING_QUESTION, offlineReply, "fallback",
+            return simpleRichResult(offlineReply, "fallback",
                     List.of("Gợi ý món từ nguyên liệu", "Hôm nay nấu gì?"));
         }
 
@@ -1651,12 +1688,11 @@ public class SmartCookAiHubService {
         }
 
         String failReply = "📷 Mình đã lưu bức ảnh của bạn vào cuộc trò chuyện, nhưng AI Vision tạm bận chưa phân tích chi tiết được lúc này. Bạn có thể mô tả ngắn tên món hoặc thử lại sau vài giây nhé!";
-        return simpleRichResult(AiIntent.GENERAL_COOKING_QUESTION, failReply, "fallback",
+        return simpleRichResult(failReply, "fallback",
                 List.of("Thử phân tích lại", "Tìm món theo nguyên liệu"));
     }
 
     private HubTurnResult handleLearningAndUnlock(
-            UUID accountId,
             String message,
             AiIntent intent,
             AuthoritativeUserContext ctx,
@@ -1751,8 +1787,7 @@ public class SmartCookAiHubService {
             UUID accountId,
             UUID sessionId,
             String message,
-            Map<String, Object> clientContext,
-            AuthoritativeUserContext ctx
+            Map<String, Object> clientContext
     ) {
         String dishName = clientContext != null && clientContext.get("dishName") != null
                 ? clientContext.get("dishName").toString().trim()
@@ -1852,7 +1887,7 @@ public class SmartCookAiHubService {
 
     // ------------------------------------------------------------------ Context & Intent Helpers
 
-    private AuthoritativeUserContext loadAuthoritativeContext(UUID accountId, Map<String, Object> clientContext) {
+    private AuthoritativeUserContext loadAuthoritativeContext(UUID accountId) {
         LocalDate today = LocalDate.now();
         List<NguyenLieuTuLanh> fridge = fridgeRepo.findByAccountIdOrderByExpiryDateAsc(accountId).stream()
                 .filter(f -> f.getExpiryDate() == null || !f.getExpiryDate().isBefore(today))
@@ -2304,18 +2339,54 @@ public class SmartCookAiHubService {
         return sessionRepo.save(created);
     }
 
-    private List<Map<String, String>> mergeRecentHistory(UUID sessionId, List<Map<String, String>> clientHistory) {
+    private List<Map<String, String>> mergeRecentHistory(
+            UUID sessionId,
+            UUID currentUserMsgId,
+            String cleanCurrentMessage,
+            List<Map<String, String>> clientHistory
+    ) {
+        List<TinNhanHoiThoaiAi> recentDesc = messageRepo.findTop9BySessionIdOrderByCreatedAtDesc(sessionId);
+        if (recentDesc != null && !recentDesc.isEmpty()) {
+            List<Map<String, String>> chronological = new ArrayList<>(8);
+            for (int i = recentDesc.size() - 1; i >= 0; i--) {
+                TinNhanHoiThoaiAi msg = recentDesc.get(i);
+                if (msg == null) continue;
+                if (currentUserMsgId != null && currentUserMsgId.equals(msg.getId())) continue;
+                if (chronological.size() >= 8) {
+                    chronological.remove(0);
+                }
+                chronological.add(Map.of(
+                        "role", msg.getRole() != null ? msg.getRole() : "user",
+                        "text", msg.getContent() != null ? msg.getContent() : ""));
+            }
+            return chronological;
+        }
         List<TinNhanHoiThoaiAi> stored = messageRepo.findBySessionIdOrderByCreatedAtAsc(sessionId);
-        if (!stored.isEmpty()) {
-            int start = Math.max(0, stored.size() - 8);
+        if (stored != null && !stored.isEmpty()) {
             List<Map<String, String>> list = new ArrayList<>();
+            int start = Math.max(0, stored.size() - 9);
             for (int i = start; i < stored.size(); i++) {
                 TinNhanHoiThoaiAi msg = stored.get(i);
-                list.add(Map.of("role", msg.getRole(), "text", msg.getContent()));
+                if (msg == null) continue;
+                if (currentUserMsgId != null && currentUserMsgId.equals(msg.getId())) continue;
+                if (list.size() >= 8) list.remove(0);
+                list.add(Map.of(
+                        "role", msg.getRole() != null ? msg.getRole() : "user",
+                        "text", msg.getContent() != null ? msg.getContent() : ""));
             }
             return list;
         }
-        return clientHistory != null ? clientHistory : List.of();
+        if (clientHistory == null || clientHistory.isEmpty()) return List.of();
+        List<Map<String, String>> out = new ArrayList<>(clientHistory);
+        if (!out.isEmpty() && cleanCurrentMessage != null) {
+            Map<String, String> last = out.get(out.size() - 1);
+            if (last != null
+                    && "user".equalsIgnoreCase(last.get("role"))
+                    && cleanCurrentMessage.trim().equals(String.valueOf(last.get("text")).trim())) {
+                out.remove(out.size() - 1);
+            }
+        }
+        return out;
     }
 
     private Map<String, Object> finalizeAssistantTurn(
@@ -2393,7 +2464,7 @@ public class SmartCookAiHubService {
             List<String> suggestions
     ) { }
 
-    private HubTurnResult simpleRichResult(AiIntent intent, String rich, String provider, List<String> suggestions) {
+    private HubTurnResult simpleRichResult(String rich, String provider, List<String> suggestions) {
         return new HubTurnResult(
                 GeminiVisionService.cleanAiChatText(rich),
                 GeminiVisionService.formatRichAiChatText(rich),
@@ -2914,7 +2985,7 @@ public class SmartCookAiHubService {
                     .append(s.getOrDefault("minutes", 20)).append(" phút\n");
         }
         rich.append("\n💡 Bạn muốn mình hướng dẫn từng bước cho món nào?");
-        return simpleRichResult(AiIntent.COOKING_GUIDANCE, rich.toString(), "smartcook_db",
+        return simpleRichResult(rich.toString(), "smartcook_db",
                 List.of("Hướng dẫn làm món " + easiest.get("dishName"), "Có hình mấy món đó không?"));
     }
 

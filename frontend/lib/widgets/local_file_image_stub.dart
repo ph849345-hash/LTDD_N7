@@ -5,6 +5,8 @@ Widget? buildPlatformLocalFileImage({
   required String path,
   double? width,
   double? height,
+  int? cacheWidth,
+  int? cacheHeight,
   required BoxFit fit,
   required ImageErrorWidgetBuilder errorBuilder,
 }) {

@@ -5,6 +5,9 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import org.hibernate.annotations.BatchSize;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 import vn.smartcook.auth.TaiKhoan;
 
 @Entity
@@ -57,6 +60,8 @@ public class BaiVietCongDong {
     private UUID linkedRecipeId;
 
     @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
+    @BatchSize(size = 32)
     @OrderBy("createdAt ASC")
     private List<BinhLuanBaiViet> comments = new ArrayList<>();
 

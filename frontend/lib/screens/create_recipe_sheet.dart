@@ -303,7 +303,13 @@ class _CreateRecipeSheetState extends State<CreateRecipeSheet> {
                 if (_imageBytes != null) ...[
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: Image.memory(_imageBytes!, height: 150, width: double.infinity, fit: BoxFit.cover),
+                    child: Image.memory(
+                      _imageBytes!,
+                      height: 150,
+                      width: double.infinity,
+                      cacheHeight: 360,
+                      fit: BoxFit.cover,
+                    ),
                   ),
                   const SizedBox(height: 8),
                 ],

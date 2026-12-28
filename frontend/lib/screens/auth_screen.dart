@@ -7,6 +7,7 @@ import '../widgets/common.dart';
 import '../widgets/culinary_flow_waves.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/server_connection_sheet.dart';
 import '../widgets/smartcook_logo.dart';
 
 /// Màn hình Đăng nhập / Đăng ký SmartCook theo concept **CULINARY FLOW – Dòng Chảy Ẩm Thực**.
@@ -457,80 +458,97 @@ class _AuthScreenState extends State<AuthScreen>
   Widget _buildTopBrandRow(BuildContext context) {
     final c = context.scColors;
     final glassActive = context.scGlass.enabled;
-    final badgeText = widget.state.demoMode ? 'DEMO MODE' : 'API CONNECTED';
 
-    return Row(
-      children: [
-        SmartCookLogo(
-          variant: SmartCookLogoVariant.full,
-          size: 40,
-          titleColor: Colors.white,
-          subtitle: 'Bếp nhà mỗi ngày',
-          subtitleColor: Colors.white.withValues(alpha: 0.86),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: glassActive
-                  ? LiquidGlassBox(
-                      level: LiquidGlassLevel.subtle,
-                      useBackdropFilter: false,
-                      borderRadius: BorderRadius.circular(999),
-                      tintColor: Colors.white.withValues(alpha: c.isDark ? 0.16 : 0.22),
-                      borderColor: Colors.white.withValues(alpha: 0.45),
-                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: widget.state.demoMode
-                                  ? const Color(0xFFFBBF24)
-                                  : const Color(0xFF86EFAC),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            badgeText,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  : Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.24),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.32),
-                        ),
-                      ),
-                      child: Text(
-                        badgeText,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                    ),
+    return ListenableBuilder(
+      listenable: widget.state,
+      builder: (context, _) {
+        final badgeText = widget.state.demoMode ? 'DEMO MODE' : 'API CONNECTED';
+        return Row(
+          children: [
+            SmartCookLogo(
+              variant: SmartCookLogoVariant.full,
+              size: 40,
+              titleColor: Colors.white,
+              subtitle: 'Bếp nhà mỗi ngày',
+              subtitleColor: Colors.white.withValues(alpha: 0.86),
             ),
-          ),
-        ),
-      ],
+            const SizedBox(width: 8),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Semantics(
+                    button: true,
+                    label: 'Cấu hình IP máy chủ SmartCook',
+                    child: InkWell(
+                      key: const ValueKey('auth-server-config-btn'),
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => ServerConnectionSheet.show(
+                        context,
+                        state: widget.state,
+                      ),
+                      child: glassActive
+                          ? LiquidGlassBox(
+                              level: LiquidGlassLevel.subtle,
+                              useBackdropFilter: false,
+                              borderRadius: BorderRadius.circular(999),
+                              tintColor: Colors.white.withValues(alpha: c.isDark ? 0.16 : 0.22),
+                              borderColor: Colors.white.withValues(alpha: 0.45),
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: widget.state.demoMode
+                                          ? const Color(0xFFFBBF24)
+                                          : const Color(0xFF86EFAC),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    badgeText,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.24),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.32),
+                                ),
+                              ),
+                              child: Text(
+                                badgeText,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 

@@ -6,6 +6,8 @@ Widget? buildPlatformLocalFileImage({
   required String path,
   double? width,
   double? height,
+  int? cacheWidth,
+  int? cacheHeight,
   required BoxFit fit,
   required ImageErrorWidgetBuilder errorBuilder,
 }) {
@@ -13,7 +15,10 @@ Widget? buildPlatformLocalFileImage({
     File(path),
     width: width,
     height: height,
+    cacheWidth: cacheWidth,
+    cacheHeight: cacheHeight,
     fit: fit,
+    gaplessPlayback: true,
     errorBuilder: errorBuilder,
   );
 }

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="200" viewBox="0 0 220 200" fill="none">
+  <defs>
+    <linearGradient id="sc_bg_pr2" x1="10" y1="8" x2="110" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#289F48"/>
+      <stop offset="100%" stop-color="#034818"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(50 12)">
+    <rect x="4" y="4" width="112" height="112" rx="28" fill="url(#sc_bg_pr2)"/>
+    <rect x="6" y="6" width="108" height="108" rx="26" stroke="#A7F3A0" stroke-opacity="0.48" stroke-width="1.5"/>
+    <path d="M21 68A38 35 0 0 1 31 37" stroke="#FFF2B8" stroke-width="2.8" stroke-linecap="round"/>
+    <path d="M91 23.4L92.6 27.4L96.6 29L92.6 30.6L91 34.6L89.4 30.6L85.4 29L89.4 27.4Z" fill="#F6CA44"/>
+    <path d="M95 37.6L96 40L98.4 41L96 42L95 44.4L94 42L91.6 41L94 40Z" fill="#F6CA44"/>
+    <path d="M41 44C30 40 31 25 44 24C48 14 67 14 71 24C83 25 84 39 74 44L72 52Q58 48 43 52Z" fill="#FFFDF5"/>
+    <path d="M79 60L58 50L36 61C27 66 29 77 43 76C55 75 76 69 78 80C80 90 62 95 42 93" stroke="#FFFDF5" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="53" y="58" width="4.2" height="4.2" rx="0.8" fill="#F6CA44"/>
+    <rect x="59" y="58" width="4.2" height="4.2" rx="0.8" fill="#F6CA44"/>
+    <rect x="53" y="64" width="4.2" height="4.2" rx="0.8" fill="#F6CA44"/>
+    <rect x="59" y="64" width="4.2" height="4.2" rx="0.8" fill="#F6CA44"/>
+    <path d="M79 86C82 74 91 66 99 65C97 76 89 84 79 86Z" fill="#8FE032"/>
+    <path d="M81 95C86 87 93 83 99 82C96 90 90 94 81 95Z" fill="#63C824"/>
+  </g>
+  <text x="110" y="162" text-anchor="middle" fill="#0D2318" font-family="Be Vietnam Pro, sans-serif" font-size="30" font-weight="800" letter-spacing="-0.6">Smart<tspan fill="#0E732D">Cook</tspan></text>
+  <text x="110" y="182" text-anchor="middle" fill="#4E7060" font-family="Be Vietnam Pro, sans-serif" font-size="10.5" font-weight="700" letter-spacing="2.2">CULINARY AI STUDIO</text>
+</svg>

@@ -11,6 +11,7 @@ import java.util.UUID;
 @IdClass(MoKhoaChuDeGiaoDien.Pk.class)
 public class MoKhoaChuDeGiaoDien {
     public static class Pk implements Serializable {
+        private static final long serialVersionUID = 1L;
         private UUID accountId;
         private String themeKey;
 

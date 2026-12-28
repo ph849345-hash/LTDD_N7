@@ -104,6 +104,11 @@ public class RecipeImageService {
     private final String wikiViBaseUrl;
     private final Predicate<URI> uriValidator;
 
+    private static final HttpClient SHARED_HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(4))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
+
     @Autowired
     public RecipeImageService(
             ObjectMapper objectMapper,
@@ -116,10 +121,7 @@ public class RecipeImageService {
                         .toAbsolutePath()
                         .normalize(),
                 objectMapper,
-                HttpClient.newBuilder()
-                        .connectTimeout(Duration.ofSeconds(4))
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .build(),
+                SHARED_HTTP_CLIENT,
                 serperApiKey,
                 serperUrl,
                 Duration.ofSeconds(Math.max(2, Math.min(15, serperTimeoutSeconds))),
@@ -425,6 +427,59 @@ public class RecipeImageService {
     }
 
     /**
+     * Liệt kê toàn bộ tên tệp hợp lệ (>= MIN_THUMB_IMAGE_BYTES) trong một thư mục lưu trữ để audit O(1) thay vì N syscalls.
+     */
+    public Set<String> listAccessibleFilesForPrefix(String urlPrefix) {
+        Path targetDir = switch (urlPrefix) {
+            case "/api/recipes/images/" -> uploadDir;
+            case "/api/learning/images/" -> uploadDir.getParent() != null
+                    ? uploadDir.getParent().resolve("lessons").toAbsolutePath().normalize()
+                    : Paths.get("uploads", "lessons").toAbsolutePath().normalize();
+            case "/api/fridge/images/" -> uploadDir.getParent() != null
+                    ? uploadDir.getParent().resolve("ingredients").toAbsolutePath().normalize()
+                    : Paths.get("uploads", "ingredients").toAbsolutePath().normalize();
+            default -> null;
+        };
+        if (targetDir == null || !Files.isDirectory(targetDir)) return Collections.emptySet();
+        Set<String> files = new HashSet<>();
+        try (var stream = Files.list(targetDir)) {
+            stream.filter(Files::isRegularFile).forEach(p -> {
+                try {
+                    if (Files.size(p) >= MIN_THUMB_IMAGE_BYTES && p.getFileName() != null) {
+                        files.add(p.getFileName().toString());
+                    }
+                } catch (Exception ignored) { }
+            });
+        } catch (Exception ignored) { }
+        return files;
+    }
+
+    public boolean isLocalUploadAccessibleFast(
+            String imageUrl,
+            Set<String> recipeFiles,
+            Set<String> lessonFiles,
+            Set<String> fridgeFiles
+    ) {
+        if (imageUrl == null || imageUrl.isBlank()) return false;
+        String trimmed = imageUrl.trim();
+        if (trimmed.startsWith("/api/recipes/images/")) {
+            String name = trimmed.substring("/api/recipes/images/".length());
+            return recipeFiles.contains(name);
+        }
+        if (trimmed.startsWith("/api/learning/images/")) {
+            String name = trimmed.substring("/api/learning/images/".length());
+            return lessonFiles.contains(name);
+        }
+        if (trimmed.startsWith("/api/fridge/images/")) {
+            String name = trimmed.substring("/api/fridge/images/".length());
+            return fridgeFiles.contains(name);
+        }
+        return !trimmed.startsWith("svg-dish:")
+                && !trimmed.endsWith("food_hero.png")
+                && !trimmed.endsWith("home_hero.png");
+    }
+
+    /**
      * Kiểm tra một đường dẫn ảnh lưu cục bộ (dưới /api/recipes/images/ hoặc /api/learning/images/) có tồn tại & đọc được không.
      */
     public boolean isLocalUploadAccessible(String imageUrl) {
@@ -474,35 +529,28 @@ public class RecipeImageService {
             }
             HttpResponse<InputStream> imgResp = httpClient.send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
             int status = imgResp.statusCode();
-            if (status >= 300 && status < 400) {
-                try (InputStream ignored = imgResp.body()) {
+            try (InputStream bodyStream = imgResp.body()) {
+                if (status >= 300 && status < 400) {
+                    Optional<String> location = imgResp.headers().firstValue("Location");
+                    if (location.isEmpty() || hop == MAX_REDIRECTS) return Optional.empty();
+                    URI next = current.resolve(location.get().trim());
+                    if (!uriValidator.test(next)) return Optional.empty();
+                    current = next;
+                    continue;
                 }
-                Optional<String> location = imgResp.headers().firstValue("Location");
-                if (location.isEmpty() || hop == MAX_REDIRECTS) return Optional.empty();
-                URI next = current.resolve(location.get().trim());
-                if (!uriValidator.test(next)) return Optional.empty();
-                current = next;
-                continue;
-            }
-            if (status < 200 || status >= 300 || imgResp.body() == null) {
-                if (imgResp.body() != null) {
-                    try (InputStream ignored = imgResp.body()) {}
+                if (status < 200 || status >= 300 || bodyStream == null) {
+                    return Optional.empty();
                 }
-                return Optional.empty();
+                String contentType = imgResp.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
+                if (!contentType.isEmpty()
+                        && (contentType.contains("text/html") || contentType.contains("svg") || contentType.contains("gif"))) {
+                    return Optional.empty();
+                }
+                byte[] bytes = readBoundedBytes(bodyStream, MAX_IMAGE_BYTES);
+                if (bytes == null || bytes.length < minBytes) return Optional.empty();
+                if (detectImageExtension(bytes) == null) return Optional.empty();
+                return Optional.of(bytes);
             }
-            String contentType = imgResp.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
-            if (!contentType.isEmpty()
-                    && (contentType.contains("text/html") || contentType.contains("svg") || contentType.contains("gif"))) {
-                try (InputStream ignored = imgResp.body()) {}
-                return Optional.empty();
-            }
-            byte[] bytes;
-            try (InputStream in = imgResp.body()) {
-                bytes = readBoundedBytes(in, MAX_IMAGE_BYTES);
-            }
-            if (bytes == null || bytes.length < minBytes) return Optional.empty();
-            if (detectImageExtension(bytes) == null) return Optional.empty();
-            return Optional.of(bytes);
         }
         return Optional.empty();
     }
@@ -1144,35 +1192,28 @@ public class RecipeImageService {
             }
             HttpResponse<InputStream> imgResp = httpClient.send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
             int status = imgResp.statusCode();
-            if (status >= 300 && status < 400) {
-                try (InputStream ignored = imgResp.body()) {
-                    // close stream before redirecting
-                }
-                Optional<String> location = imgResp.headers().firstValue("Location");
-                if (location.isEmpty() || hop == MAX_REDIRECTS) return null;
-                URI next = current.resolve(location.get().trim());
-                if (!uriValidator.test(next)) return null;
-                current = next;
-                continue;
-            }
-
-            if (status < 200 || status >= 300 || imgResp.body() == null) {
-                if (imgResp.body() != null) {
-                    try (InputStream ignored = imgResp.body()) {}
-                }
-                return null;
-            }
-
-            String contentType = imgResp.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
-            if (!contentType.isEmpty()
-                    && (contentType.contains("text/html") || contentType.contains("svg") || contentType.contains("gif"))) {
-                try (InputStream ignored = imgResp.body()) {}
-                return null;
-            }
-
             byte[] bytes;
-            try (InputStream in = imgResp.body()) {
-                bytes = readBoundedBytes(in, MAX_IMAGE_BYTES);
+            try (InputStream bodyStream = imgResp.body()) {
+                if (status >= 300 && status < 400) {
+                    Optional<String> location = imgResp.headers().firstValue("Location");
+                    if (location.isEmpty() || hop == MAX_REDIRECTS) return null;
+                    URI next = current.resolve(location.get().trim());
+                    if (!uriValidator.test(next)) return null;
+                    current = next;
+                    continue;
+                }
+
+                if (status < 200 || status >= 300 || bodyStream == null) {
+                    return null;
+                }
+
+                String contentType = imgResp.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
+                if (!contentType.isEmpty()
+                        && (contentType.contains("text/html") || contentType.contains("svg") || contentType.contains("gif"))) {
+                    return null;
+                }
+
+                bytes = readBoundedBytes(bodyStream, MAX_IMAGE_BYTES);
             }
             if (bytes == null || bytes.length < minBytes) return null;
 

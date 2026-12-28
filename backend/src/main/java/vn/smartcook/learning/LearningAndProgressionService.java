@@ -96,8 +96,27 @@ public class LearningAndProgressionService {
             )
     );
 
+    private static final long TOPIC_CACHE_TTL_MS = 5 * 60 * 1000L;
+
+    private record TopicCatalogCache(List<ChuDeHocNauAn> topics, long loadedAtMillis) { }
+
     private final TienTrinhNguoiDungRepository progressionRepo;
     private final MoKhoaChuDeGiaoDienRepository unlockedThemeRepo;
+    private volatile TopicCatalogCache topicCatalogCache;
+
+    private List<ChuDeHocNauAn> getTopicsCached() {
+        long now = System.currentTimeMillis();
+        TopicCatalogCache snap = topicCatalogCache;
+        if (snap != null && (now - snap.loadedAtMillis()) < TOPIC_CACHE_TTL_MS) {
+            return snap.topics();
+        }
+        List<ChuDeHocNauAn> fresh = topicRepo.findAllByOrderBySortOrderAsc();
+        if (fresh != null && !fresh.isEmpty()) {
+            topicCatalogCache = new TopicCatalogCache(List.copyOf(fresh), now);
+            return fresh;
+        }
+        return fresh != null ? fresh : List.of();
+    }
     private final ChuDeHocNauAnRepository topicRepo;
     private final BaiHocNauAnRepository lessonRepo;
     private final TienTrinhBaiHocRepository lessonProgressRepo;
@@ -179,7 +198,8 @@ public class LearningAndProgressionService {
         boolean isVip = acc != null && acc.isVipActive();
         String vipExp = (acc != null && acc.getVipExpiresAt() != null) ? acc.getVipExpiresAt().toString() : null;
 
-        int savedCount = favoriteRepo.findByAccountId(accountId).size();
+        long favCountRaw = favoriteRepo.countByAccountId(accountId);
+        int savedCount = favCountRaw > 0 ? (int) favCountRaw : favoriteRepo.findByAccountId(accountId).size();
         int reviewedCount = countReviewsByUser(accountId);
         int badgesCount = countBadges(accountId);
         int completedChallenges = countCompletedChallenges(accountId);
@@ -218,7 +238,7 @@ public class LearningAndProgressionService {
     @Transactional
     public Map<String, Object> getLearningOverview(UUID accountId) {
         ProgressionSnapshotDto snap = getProgressionSnapshot(accountId);
-        List<ChuDeHocNauAn> topics = topicRepo.findAllByOrderBySortOrderAsc();
+        List<ChuDeHocNauAn> topics = getTopicsCached();
         Set<UUID> completedLessonIds = lessonProgressRepo.findByAccountId(accountId).stream()
                 .map(TienTrinhBaiHoc::getLessonId)
                 .collect(Collectors.toSet());
@@ -504,7 +524,7 @@ public class LearningAndProgressionService {
         userProg.setExp(userProg.getExp() + lesson.getRewardExp());
         progressionRepo.save(userProg);
 
-        List<String> newlyUnlockedTopics = detectNewlyUnlockedTopics(accountId, topic.getCode());
+        List<String> newlyUnlockedTopics = detectNewlyUnlockedTopics(topic.getCode());
         for (String tTitle : newlyUnlockedTopics) {
             createUnlockNotification(accountId, "Mở khóa chủ đề học mới!",
                     "Chúc mừng! Bạn đã đủ điều kiện mở khóa chủ đề \"" + tTitle + "\".", topic.getId());
@@ -534,6 +554,14 @@ public class LearningAndProgressionService {
         TienTrinhNguoiDung p = getOrCreateProgression(accountId);
         p.setCollectedIngredientsTotal(p.getCollectedIngredientsTotal() + 1);
         p.setExp(p.getExp() + 15);
+        progressionRepo.save(p);
+    }
+
+    @Transactional
+    public void recordZeroWasteRescued(UUID accountId, int rescuedCount) {
+        if (accountId == null || rescuedCount <= 0) return;
+        TienTrinhNguoiDung p = getOrCreateProgression(accountId);
+        p.setExp(p.getExp() + rescuedCount * 15);
         progressionRepo.save(p);
     }
 
@@ -762,7 +790,7 @@ public class LearningAndProgressionService {
         Set<UUID> doneIds = lessonProgressRepo.findByAccountId(accountId).stream()
                 .map(TienTrinhBaiHoc::getLessonId).collect(Collectors.toSet());
         Set<String> res = new HashSet<>();
-        for (ChuDeHocNauAn t : topicRepo.findAllByOrderBySortOrderAsc()) {
+        for (ChuDeHocNauAn t : getTopicsCached()) {
             if (!t.getLessons().isEmpty() && t.getLessons().stream().anyMatch(l -> doneIds.contains(l.getId()))) {
                 res.add(t.getCode());
                 res.add(t.getCode() + ":started");
@@ -771,9 +799,9 @@ public class LearningAndProgressionService {
         return res;
     }
 
-    private List<String> detectNewlyUnlockedTopics(UUID accountId, String completedTopicCode) {
+    private List<String> detectNewlyUnlockedTopics(String completedTopicCode) {
         List<String> unlocked = new ArrayList<>();
-        for (ChuDeHocNauAn t : topicRepo.findAllByOrderBySortOrderAsc()) {
+        for (ChuDeHocNauAn t : getTopicsCached()) {
             if ("CONDITION".equalsIgnoreCase(t.getAccessType())
                     && completedTopicCode.equalsIgnoreCase(t.getPrerequisiteTopicCode())) {
                 unlocked.add(t.getTitle());

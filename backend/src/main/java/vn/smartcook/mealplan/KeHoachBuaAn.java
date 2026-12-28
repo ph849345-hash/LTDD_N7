@@ -1,6 +1,9 @@
 package vn.smartcook.mealplan;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.BatchSize;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -13,6 +16,9 @@ public class KeHoachBuaAn {
 
     @Column(name = "tai_khoan_id", nullable = false)
     private UUID accountId;
+
+    @Column(name = "nhom_gia_dinh_id")
+    private UUID familyGroupId;
 
     @Column(name = "tieu_de", nullable = false, length = 200)
     private String title = "Thực đơn cá nhân";
@@ -63,6 +69,8 @@ public class KeHoachBuaAn {
     private LocalDateTime updatedAt;
 
     @OneToMany(mappedBy = "mealPlan", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
+    @BatchSize(size = 32)
     @OrderBy("dayOrder ASC, mealType ASC")
     private List<ChiTietKeHoachBuaAn> items = new ArrayList<>();
 
@@ -83,6 +91,8 @@ public class KeHoachBuaAn {
     public void setId(UUID id) { this.id = id; }
     public UUID getAccountId() { return accountId; }
     public void setAccountId(UUID accountId) { this.accountId = accountId; }
+    public UUID getFamilyGroupId() { return familyGroupId; }
+    public void setFamilyGroupId(UUID familyGroupId) { this.familyGroupId = familyGroupId; }
     public String getTitle() { return title; }
     public void setTitle(String title) { this.title = title; }
     public String getScope() { return scope; }

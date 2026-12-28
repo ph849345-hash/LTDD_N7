@@ -472,10 +472,16 @@ void main() {
 
         final nav = tester.widget<SmartCookBottomNavigation>(navFinder);
         expect(nav.currentIndex, equals(i));
-        final pill = tester.widget<AnimatedPositioned>(
-          find.descendant(of: navFinder, matching: find.byType(AnimatedPositioned)),
+        final orbFinder = find.descendant(
+          of: navFinder,
+          matching: find.byKey(const ValueKey('smart-nav-sliding-orb')),
         );
-        expect(pill.left, closeTo(i * pill.width!, 0.01));
+        expect(orbFinder, findsOneWidget);
+        final orbBox = tester.getRect(orbFinder);
+        final tabCenter = tester.getCenter(
+          find.descendant(of: navFinder, matching: find.text(labels[i])),
+        );
+        expect(orbBox.center.dx, closeTo(tabCenter.dx, 2.5));
       }
 
       // Chuyển tab qua state.setTab (ví dụ bấm lối tắt từ trang Khám phá)

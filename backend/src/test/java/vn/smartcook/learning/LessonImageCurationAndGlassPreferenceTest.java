@@ -71,8 +71,7 @@ class LessonImageCurationAndGlassPreferenceTest {
         });
         server.start();
 
-        try {
-            HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
             RecipeImageService imageService = new RecipeImageService(
                     tempDir.resolve("recipes"), mapper, client, "serper-test", base + "/serper/images",
                     Duration.ofSeconds(3), base + "/wiki/", uri -> "127.0.0.1".equals(uri.getHost())

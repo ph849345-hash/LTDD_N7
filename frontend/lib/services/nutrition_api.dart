@@ -5,14 +5,16 @@ import '../core/dietary_matcher.dart';
 import '../models/app_models.dart';
 import '../models/nutrition_models.dart';
 import 'api_service.dart';
+import 'offline_sync_service.dart';
 
 /// Client REST API cho phân hệ Dinh dưỡng & Hồ sơ sức khỏe (`/api/nutrition/**`).
 /// Hỗ trợ lưu tạm trên SharedPreferences khi ứng dụng chạy Demo Mode offline (không cấu hình API_BASE_URL).
 class NutritionApi {
-  NutritionApi(this.api, {http.Client? client}) : _client = client ?? http.Client();
+  NutritionApi(this.api, {http.Client? client}) : _client = client ?? api.client;
 
   final ApiService api;
   final http.Client _client;
+  final OfflineSyncService _offlineSync = OfflineSyncService();
 
   static const Duration _timeout = Duration(seconds: 12);
   static const String _demoPrefsKey = 'smartcook_demo_health_v2';
@@ -1129,12 +1131,23 @@ class NutritionApi {
       );
     }
 
+    final dateKey = _formatDate(target);
     final uri = Uri.parse('${api.baseUrl}/api/nutrition/diary').replace(
-      queryParameters: {'date': _formatDate(target)},
+      queryParameters: {'date': dateKey},
     );
-    final resp = await _client.get(uri, headers: _headers()).timeout(_timeout);
-    if (resp.statusCode >= 400) _throwHttpError(resp, 'Không tải được nhật ký dinh dưỡng.');
-    return DailyFoodDiary.fromJson(_decode(resp), baseUrl: api.baseUrl);
+    try {
+      final resp = await _client.get(uri, headers: _headers()).timeout(_timeout);
+      if (resp.statusCode >= 400) _throwHttpError(resp, 'Không tải được nhật ký dinh dưỡng.');
+      final decoded = _decode(resp);
+      await _offlineSync.saveDiaryJsonSnapshot(dateKey, decoded);
+      return DailyFoodDiary.fromJson(decoded, baseUrl: api.baseUrl);
+    } catch (e) {
+      final cached = await _offlineSync.loadDiaryJsonSnapshot(dateKey);
+      if (cached != null) {
+        return DailyFoodDiary.fromJson(cached, baseUrl: api.baseUrl);
+      }
+      rethrow;
+    }
   }
 
   Future<void> deleteDiaryEntry(String entryId) async {

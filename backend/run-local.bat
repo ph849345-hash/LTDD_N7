@@ -44,6 +44,9 @@ echo.
 echo [INFO] JAVA_HOME   = %JAVA_HOME%
 echo [INFO] SERVER_PORT = %SERVER_PORT%
 
+powershell -NoProfile -Command "$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' }; foreach ($ip in $ips) { if ($ip.InterfaceAlias -match 'ZeroTier') { Write-Host ('[ZeroTier IP] http://' + $ip.IPAddress + ':%SERVER_PORT%  (Nhap ' + $ip.IPAddress + ' vao App)') } elseif ($ip.InterfaceAlias -notmatch 'Loopback|vEthernet') { Write-Host ('[Wi-Fi/LAN  ] http://' + $ip.IPAddress + ':%SERVER_PORT%  (' + $ip.InterfaceAlias + ')') } }; $fw = Get-NetFirewallRule -DisplayName 'SmartCook Backend %SERVER_PORT%' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' }; if (-not $fw) { Write-Host '[FIREWALL   ] Chua mo cong %SERVER_PORT%. Neu dien thoai ZeroTier/Wi-Fi bi timeout, hay chay tools\mo-cong-firewall-8081.bat (Run as admin).' }"
+echo.
+
 REM Check if SmartCook Backend is already running on configured port
 powershell -NoProfile -Command "try { $r = Invoke-WebRequest -Uri http://127.0.0.1:%SERVER_PORT%/api/health -UseBasicParsing -TimeoutSec 1; if ($r.StatusCode -eq 200 -and $r.Content -match 'SmartCook API') { exit 0 } else { exit 1 } } catch { exit 1 }"
 if %errorlevel%==0 (

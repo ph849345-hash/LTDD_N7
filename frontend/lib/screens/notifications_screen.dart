@@ -39,6 +39,25 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         title: const Text('Thông báo'),
         actions: [
           IconButton(
+            tooltip: 'Kiểm tra nhắc nhở tủ lạnh & thực đơn ngay',
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              final created = await widget.state.syncSmartNotificationReminders();
+              if (!mounted) return;
+              setState(() {});
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    created > 0
+                        ? 'Đã tạo và đẩy $created nhắc nhở mới về hạn sử dụng / thực đơn.'
+                        : 'Đã kiểm tra xong, hiện chưa có nhắc nhở mới thêm.',
+                  ),
+                ),
+              );
+            },
+            icon: const SmartCookSvgIcon('bell', size: 19),
+          ),
+          IconButton(
             tooltip: 'Cài đặt thông báo',
             onPressed: () => Navigator.push(
               context,

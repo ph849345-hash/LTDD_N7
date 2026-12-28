@@ -6,4 +6,6 @@ import java.util.UUID;
 
 public interface BinhLuanRepository extends JpaRepository<BinhLuanBaiViet, UUID> {
     List<BinhLuanBaiViet> findByPostIdOrderByCreatedAtAsc(UUID postId);
+
+    List<BinhLuanBaiViet> findByAuthorIdOrderByCreatedAtDesc(UUID authorId);
 }

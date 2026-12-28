@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -57,7 +58,9 @@ class RecipeImageServiceTest {
         server.createContext("/serper/images", ex -> {
             serperCalls.incrementAndGet();
             receivedKey.set(ex.getRequestHeaders().getFirst("X-API-KEY"));
-            receivedBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            try (InputStream reqBody = ex.getRequestBody()) {
+                receivedBody.set(new String(reqBody.readAllBytes(), StandardCharsets.UTF_8));
+            }
             String json = """
                     {
                       "images": [
@@ -86,8 +89,7 @@ class RecipeImageServiceTest {
             try (OutputStream os = ex.getResponseBody()) { os.write(out); }
         });
         server.start();
-        try {
-            HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
             RecipeImageService svc = new RecipeImageService(
                     tempDir, mapper, client, "test-serper-key", base + "/serper/images",
                     Duration.ofSeconds(3), base + "/wiki/", uri -> true
@@ -157,8 +159,7 @@ class RecipeImageServiceTest {
             try (OutputStream os = ex.getResponseBody()) { os.write(out); }
         });
         server.start();
-        try {
-            HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
             RecipeImageService svc = new RecipeImageService(
                     tempDir, mapper, client, "k", base + "/serper/images",
                     Duration.ofSeconds(3), base + "/wiki/", uri -> true
@@ -201,8 +202,7 @@ class RecipeImageServiceTest {
             try (OutputStream os = ex.getResponseBody()) { os.write(out); }
         });
         server.start();
-        try {
-            HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
             RecipeImageService svc = new RecipeImageService(
                     tempDir, mapper, client, "", base + "/serper/images",
                     Duration.ofSeconds(3), base + "/wiki/", uri -> true
@@ -285,8 +285,7 @@ class RecipeImageServiceTest {
             try (OutputStream os = ex.getResponseBody()) { os.write(out); }
         });
         server.start();
-        try {
-            HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
             RecipeImageService svc = new RecipeImageService(
                     tempDir.resolve("recipes"), mapper, client, "test-key", base + "/serper/images",
                     Duration.ofSeconds(3), base + "/wiki/", uri -> true

@@ -17,12 +17,47 @@ class AiRecipeException implements Exception {
 /// API client: giao tiếp với Spring Boot Backend qua REST API.
 class ApiService {
   ApiService({String? baseUrl, http.Client? client})
-      : baseUrl = baseUrl ?? const String.fromEnvironment('API_BASE_URL'),
+      : _baseUrl = normalizeServerUrl(
+          baseUrl ?? const String.fromEnvironment('API_BASE_URL'),
+        ),
         _client = client ?? http.Client();
 
-  final String baseUrl;
+  String _baseUrl;
   final http.Client _client;
   String? accessToken;
+
+  String get baseUrl => _baseUrl;
+
+  void setBaseUrl(String? rawUrl) {
+    _baseUrl = normalizeServerUrl(rawUrl ?? '');
+  }
+
+  /// Chuẩn hóa chuỗi người dùng nhập (ví dụ `10.52.202.102`, `192.168.1.5:8081`,
+  /// `https://...ngrok-free.app/`) thành URL gốc hợp lệ không có dấu `/` cuối.
+  static String normalizeServerUrl(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return '';
+    while (s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    if (s.isEmpty) return '';
+    final lower = s.toLowerCase();
+    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+      final slashIdx = s.indexOf('/');
+      final hostPart = slashIdx >= 0 ? s.substring(0, slashIdx) : s;
+      final restPart = slashIdx >= 0 ? s.substring(slashIdx) : '';
+      final hasPort = hostPart.contains(':');
+      s = hasPort ? 'http://$hostPart$restPart' : 'http://$hostPart:8081$restPart';
+    }
+    return s;
+  }
+
+  /// Dùng chung 1 persistent `http.Client` (keep-alive) và đóng khi `AppState.dispose()`.
+  http.Client get client => _client;
+
+  void close() {
+    _client.close();
+  }
 
   bool get isConfigured => baseUrl.trim().isNotEmpty;
 
@@ -39,7 +74,54 @@ class ApiService {
   Map<String, String> get _headers => {
         'Content-Type': 'application/json; charset=utf-8',
         if (accessToken != null) 'Authorization': 'Bearer $accessToken',
+        if (_baseUrl.toLowerCase().contains('ngrok'))
+          'ngrok-skip-browser-warning': 'true',
       };
+
+  /// Kiểm tra kết nối tới máy chủ SmartCook Backend qua `/api/health`.
+  Future<({bool ok, String url, String message})> checkHealth([String? candidateUrl]) async {
+    final target = candidateUrl != null ? normalizeServerUrl(candidateUrl) : _baseUrl;
+    if (target.isEmpty) {
+      return (
+        ok: false,
+        url: '',
+        message: 'Chưa nhập địa chỉ IP máy chủ (VD: 10.52.202.102 hoặc 127.0.0.1).',
+      );
+    }
+    try {
+      final resp = await _client.get(
+        Uri.parse('$target/api/health'),
+        headers: {
+          'Accept': 'application/json',
+          if (target.toLowerCase().contains('ngrok'))
+            'ngrok-skip-browser-warning': 'true',
+        },
+      ).timeout(const Duration(seconds: 4));
+
+      if (resp.statusCode == 200) {
+        final text = utf8.decode(resp.bodyBytes);
+        if (text.contains('SmartCook') || text.contains('"UP"')) {
+          return (
+            ok: true,
+            url: target,
+            message: 'Kết nối thành công tới $target!',
+          );
+        }
+      }
+      return (
+        ok: false,
+        url: target,
+        message: 'Máy chủ phản hồi mã HTTP ${resp.statusCode} (không phải SmartCook API).',
+      );
+    } catch (_) {
+      return (
+        ok: false,
+        url: target,
+        message:
+            'Không kết nối được tới $target. Kiểm tra Backend cổng 8081 đang chạy, điện thoại đã bật ZeroTier/cùng Wi-Fi và đã mở Windows Firewall cổng 8081.',
+      );
+    }
+  }
 
   // Auth
   Future<Map<String, dynamic>> login(String identifier, String password) async {
@@ -1062,7 +1144,7 @@ class ApiService {
   }
 
   Future<List<dynamic>> getBookmarkedPosts() async {
-    final response = await http
+    final response = await _client
         .get(Uri.parse('$baseUrl/api/community/bookmarks'), headers: _headers)
         .timeout(const Duration(seconds: 15));
     final body = _decode(response);
@@ -1073,7 +1155,7 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> toggleBookmarkCommunityPost(String id) async {
-    final response = await http
+    final response = await _client
         .post(Uri.parse('$baseUrl/api/community/posts/$id/bookmark'), headers: _headers)
         .timeout(const Duration(seconds: 10));
     final body = _decode(response);

@@ -57,25 +57,29 @@ class _SmartCookThemeArtworkState extends State<SmartCookThemeArtwork>
         !widget.season.requiresUnlock ||
         !motionEnabled ||
         ctrl == null) {
-      return CustomPaint(
-        painter: _ThemeArtworkPainter(
-          season: widget.season,
-          palette: widget.palette,
-          phase: 0.5,
+      return RepaintBoundary(
+        child: CustomPaint(
+          painter: _ThemeArtworkPainter(
+            season: widget.season,
+            palette: widget.palette,
+            phase: 0.5,
+          ),
+          child: const SizedBox.expand(),
         ),
-        child: const SizedBox.expand(),
       );
     }
 
-    return AnimatedBuilder(
-      animation: ctrl,
-      builder: (_, __) => CustomPaint(
-        painter: _ThemeArtworkPainter(
-          season: widget.season,
-          palette: widget.palette,
-          phase: ctrl.value,
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: ctrl,
+        builder: (_, __) => CustomPaint(
+          painter: _ThemeArtworkPainter(
+            season: widget.season,
+            palette: widget.palette,
+            phase: ctrl.value,
+          ),
+          child: const SizedBox.expand(),
         ),
-        child: const SizedBox.expand(),
       ),
     );
   }

@@ -8,6 +8,7 @@ import '../widgets/decorative_scaffold.dart';
 import '../widgets/horizontal_bar.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/kitchen_share_sheet.dart';
 
 String _formatShoppingVnd(int amount) {
   final s = amount.abs().toString();
@@ -89,10 +90,33 @@ const Map<String, List<_ShoppingSubstitute>> _cheaperSubstitutesMap = {
 class _ShoppingScreenState extends State<ShoppingScreen> {
   String _filter = 'Tất cả';
   final Set<String> _expandedGroups = {};
+  int _sig = 0;
+
+  int _computeSignature() {
+    final s = widget.state;
+    return Object.hash(
+      s.shoppingItems.length,
+      Object.hashAll(
+        s.shoppingItems.map((i) => Object.hash(
+              i.id,
+              i.name,
+              i.bought,
+              i.price,
+              i.actualPrice,
+              i.amount,
+              i.unit,
+              i.sourceNote,
+            )),
+      ),
+      s.fridgeItems.length,
+      s.pendingOfflineOpsCount,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _sig = _computeSignature();
     widget.state.addListener(_onStateChanged);
   }
 
@@ -103,7 +127,12 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final next = _computeSignature();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
   }
 
   Future<void> _showAddItemDialog() async {
@@ -453,6 +482,16 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
         actions: [
           if (allItems.isNotEmpty)
             IconButton(
+              key: const ValueKey('shopping-share-btn'),
+              tooltip: 'Chia sẻ & Xuất ảnh đi chợ',
+              onPressed: () => KitchenShareSheet.showShopping(
+                context,
+                items: allItems,
+              ),
+              icon: SmartCookSvgIcon('share', size: 19, color: c.primary),
+            ),
+          if (allItems.isNotEmpty)
+            IconButton(
               tooltip: 'Dọn danh sách đi chợ',
               onPressed: _showCleanupDialog,
               icon: SmartCookSvgIcon('trash', size: 19, color: c.error),
@@ -674,6 +713,45 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
               onPressed: _handleDeductFridge,
             ),
           ),
+          if (widget.state.pendingOfflineOpsCount > 0) ...[
+            const SizedBox(height: 10),
+            SmartCookCard(
+              key: const ValueKey('shopping-offline-sync-banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              borderRadius: SmartCookRadius.md,
+              backgroundColor: c.warning.withValues(alpha: 0.12),
+              borderColor: c.warning.withValues(alpha: 0.45),
+              child: Row(
+                children: [
+                  SmartCookSvgIcon('spark', size: 17, color: c.warning),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Đang lưu ngoại tuyến ${widget.state.pendingOfflineOpsCount} thay đổi — sẽ tự đồng bộ khi có mạng.',
+                      style: t.caption.copyWith(color: c.textPrimary, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final synced = await widget.state.syncPendingOfflineOperations();
+                      if (!mounted) return;
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            synced > 0
+                                ? 'Đã đồng bộ $synced thay đổi ngoại tuyến lên máy chủ.'
+                                : 'Chưa kết nối được máy chủ, dữ liệu vẫn đang được giữ an toàn ngoại tuyến.',
+                          ),
+                        ),
+                      );
+                    },
+                    child: Text('Đồng bộ', style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700)),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           if (filteredItems.isEmpty)
             const SmartCookEmptyState(

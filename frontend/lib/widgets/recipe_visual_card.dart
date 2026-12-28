@@ -13,7 +13,8 @@ import 'sc_icon.dart';
 /// Thẻ công thức trực quan chuẩn 16:9 dùng trong SmartCook AI & gợi ý món ăn.
 /// Đảm bảo hiển thị rõ ảnh đã xác minh (hoặc placeholder an toàn + nhãn "Ảnh minh họa AI"),
 /// thông số dinh dưỡng / mức khớp nguyên liệu và 4 nút thao tác thực tế.
-class RecipeVisualCard extends StatelessWidget {
+/// Chỉ rebuild khi chính công thức hoặc trạng thái yêu thích của nó thay đổi.
+class RecipeVisualCard extends StatefulWidget {
   const RecipeVisualCard({
     super.key,
     required this.state,
@@ -35,6 +36,13 @@ class RecipeVisualCard extends StatelessWidget {
   final bool isAiRecipeIdea;
   final String heroTagPrefix;
 
+  @override
+  State<RecipeVisualCard> createState() => _RecipeVisualCardState();
+}
+
+class _RecipeVisualCardState extends State<RecipeVisualCard> {
+  int _sig = 0;
+
   static String _formatCost(int cost) {
     if (cost <= 0) return '';
     final s = cost.toString();
@@ -48,34 +56,76 @@ class RecipeVisualCard extends StatelessWidget {
   }
 
   Recipe _resolveLatestRecipe() {
-    if (recipe.id.isNotEmpty) {
-      for (final r in state.recipes) {
-        if (r.id == recipe.id) return r;
+    if (widget.recipe.id.isNotEmpty) {
+      for (final r in widget.state.recipes) {
+        if (r.id == widget.recipe.id) return r;
       }
     }
-    return recipe;
+    return widget.recipe;
+  }
+
+  int _computeSignature() {
+    final r = _resolveLatestRecipe();
+    return Object.hash(
+      r.id,
+      r.imageUrl,
+      r.imageType,
+      r.verificationStatus,
+      r.cost,
+      widget.state.isRecipeSaved(r),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sig = _computeSignature();
+    widget.state.addListener(_onStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant RecipeVisualCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.removeListener(_onStateChanged);
+      widget.state.addListener(_onStateChanged);
+    }
+    _sig = _computeSignature();
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onStateChanged);
+    super.dispose();
+  }
+
+  void _onStateChanged() {
+    if (!mounted) return;
+    final next = _computeSignature();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final c = context.scColors;
-        final t = context.scText;
-        final resolved = _resolveLatestRecipe();
-        final isSaved = state.isRecipeSaved(resolved);
-        final costText = _formatCost(resolved.cost);
+    final c = context.scColors;
+    final t = context.scText;
+    final resolved = _resolveLatestRecipe();
+    final isSaved = widget.state.isRecipeSaved(resolved);
+    final costText = _formatCost(resolved.cost);
 
-        return Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          child: LiquidGlassBox(
-            level: LiquidGlassLevel.standard,
-            borderRadius: BorderRadius.circular(18),
-            padding: const EdgeInsets.all(10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+    return RepaintBoundary(
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        child: LiquidGlassBox(
+          level: LiquidGlassLevel.standard,
+          borderRadius: BorderRadius.circular(18),
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
                 // 1. Ảnh món ăn nổi bật tỷ lệ 16:9
                 Stack(
                   children: [
@@ -94,28 +144,28 @@ class RecipeVisualCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (isAiRecipeIdea || matchPercent != null)
-                      Positioned(
-                        top: 8,
-                        left: 8,
-                        child: Wrap(
-                          spacing: 6,
-                          children: [
-                            if (matchPercent != null)
-                              _OverlayPill(
-                                label: 'Khớp $matchPercent%',
-                                bg: c.primary.withValues(alpha: 0.90),
-                                fg: Colors.white,
-                              ),
-                            if (isAiRecipeIdea)
-                              _OverlayPill(
-                                label: 'Công thức AI gợi ý',
-                                bg: Colors.black.withValues(alpha: 0.72),
-                                fg: Colors.amberAccent,
-                              ),
-                          ],
-                        ),
+                  if (widget.isAiRecipeIdea || widget.matchPercent != null)
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      child: Wrap(
+                        spacing: 6,
+                        children: [
+                          if (widget.matchPercent != null)
+                            _OverlayPill(
+                              label: 'Khớp ${widget.matchPercent}%',
+                              bg: c.primary.withValues(alpha: 0.90),
+                              fg: Colors.white,
+                            ),
+                          if (widget.isAiRecipeIdea)
+                            _OverlayPill(
+                              label: 'Công thức AI gợi ý',
+                              bg: Colors.black.withValues(alpha: 0.72),
+                              fg: Colors.amberAccent,
+                            ),
+                        ],
                       ),
+                    ),
                     Positioned(
                       top: 8,
                       right: 8,
@@ -158,120 +208,119 @@ class RecipeVisualCard extends StatelessWidget {
                     _MetaItem(icon: 'clock', text: '${resolved.minutes} phút', color: c.textSecondary),
                     _MetaItem(icon: 'chef-hat', text: resolved.difficulty, color: c.textSecondary),
                     _MetaItem(icon: 'community', text: '${resolved.servings} người', color: c.textSecondary),
-                    if (caloriesPerServing != null && caloriesPerServing! > 0)
-                      _MetaItem(
-                        icon: 'flame',
-                        text: '~${caloriesPerServing!.round()} kcal/người',
-                        color: c.primary,
-                      ),
-                    if (costText.isNotEmpty)
-                      _MetaItem(
-                        icon: 'serving',
-                        text: costText,
-                        color: c.primaryDeep,
-                      ),
-                  ],
-                ),
-
-                // 3. Nguyên liệu đang có & nguyên liệu còn thiếu
-                if (matchedIngredients.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    'Đang có: ${matchedIngredients.take(5).join(', ')}',
-                    style: t.caption.copyWith(color: c.success, fontWeight: FontWeight.w600),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  if (widget.caloriesPerServing != null && widget.caloriesPerServing! > 0)
+                    _MetaItem(
+                      icon: 'flame',
+                      text: '~${widget.caloriesPerServing!.round()} kcal/người',
+                      color: c.primary,
+                    ),
+                  if (costText.isNotEmpty)
+                    _MetaItem(
+                      icon: 'serving',
+                      text: costText,
+                      color: c.primaryDeep,
+                    ),
                 ],
-                if (missingIngredients.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Còn thiếu: ${missingIngredients.take(5).join(', ')}',
-                    style: t.caption.copyWith(color: c.warning, fontWeight: FontWeight.w600),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
+              ),
 
-                const SizedBox(height: 10),
-                // 4. Hàng nút thao tác đầy đủ
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: () => _openRecipe(context, resolved),
-                      icon: const SmartCookSvgIcon('recipe', size: 14, color: Colors.white),
-                      label: const Text('Xem công thức'),
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                        textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () => _handleToggleFavorite(context, resolved),
-                      icon: SmartCookSvgIcon(
-                        'heart',
-                        selected: isSaved,
-                        size: 14,
-                        color: isSaved ? c.error : c.primary,
-                        selectedColor: c.error,
-                      ),
-                      label: Text(isSaved ? 'Đã thích' : 'Yêu thích'),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                        textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () => _promptAddToMealPlan(context, resolved),
-                      icon: SmartCookSvgIcon('calendar', size: 14, color: c.primary),
-                      label: const Text('Thêm thực đơn'),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                        textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () => _openShoppingSheet(context, resolved),
-                      icon: SmartCookSvgIcon('cart', size: 14, color: c.primary),
-                      label: Text(
-                        missingIngredients.isNotEmpty
-                            ? 'Cần mua (${missingIngredients.length})'
-                            : 'Nguyên liệu mua',
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                        textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: () => Navigator.push(
-                        context,
-                        smartCookPageRoute(
-                          context,
-                          StepCookingScreen(recipe: resolved, state: state),
-                        ),
-                      ),
-                      icon: SmartCookSvgIcon('play', size: 13, color: c.primary),
-                      label: const Text('Bắt đầu nấu'),
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ],
+              // 3. Nguyên liệu đang có & nguyên liệu còn thiếu
+              if (widget.matchedIngredients.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Đang có: ${widget.matchedIngredients.take(5).join(', ')}',
+                  style: t.caption.copyWith(color: c.success, fontWeight: FontWeight.w600),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
-            ),
+              if (widget.missingIngredients.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Còn thiếu: ${widget.missingIngredients.take(5).join(', ')}',
+                  style: t.caption.copyWith(color: c.warning, fontWeight: FontWeight.w600),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+
+              const SizedBox(height: 10),
+              // 4. Hàng nút thao tác đầy đủ
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => _openRecipe(context, resolved),
+                    icon: const SmartCookSvgIcon('recipe', size: 14, color: Colors.white),
+                    label: const Text('Xem công thức'),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _handleToggleFavorite(context, resolved),
+                    icon: SmartCookSvgIcon(
+                      'heart',
+                      selected: isSaved,
+                      size: 14,
+                      color: isSaved ? c.error : c.primary,
+                      selectedColor: c.error,
+                    ),
+                    label: Text(isSaved ? 'Đã thích' : 'Yêu thích'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _promptAddToMealPlan(context, resolved),
+                    icon: SmartCookSvgIcon('calendar', size: 14, color: c.primary),
+                    label: const Text('Thêm thực đơn'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _openShoppingSheet(context, resolved),
+                    icon: SmartCookSvgIcon('cart', size: 14, color: c.primary),
+                    label: Text(
+                      widget.missingIngredients.isNotEmpty
+                          ? 'Cần mua (${widget.missingIngredients.length})'
+                          : 'Nguyên liệu mua',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => Navigator.push(
+                      context,
+                      smartCookPageRoute(
+                        context,
+                        StepCookingScreen(recipe: resolved, state: widget.state),
+                      ),
+                    ),
+                    icon: SmartCookSvgIcon('play', size: 13, color: c.primary),
+                    label: const Text('Bắt đầu nấu'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -280,16 +329,16 @@ class RecipeVisualCard extends StatelessWidget {
       context,
       smartCookPageRoute(
         context,
-        RecipeDetailScreen(state: state, recipe: resolved),
+        RecipeDetailScreen(state: widget.state, recipe: resolved),
       ),
     );
   }
 
   Future<void> _handleToggleFavorite(BuildContext context, Recipe resolved) async {
     try {
-      await state.toggleSaved(resolved);
+      await widget.state.toggleSaved(resolved);
       if (!context.mounted) return;
-      final savedNow = state.isRecipeSaved(resolved);
+      final savedNow = widget.state.isRecipeSaved(resolved);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -342,7 +391,7 @@ class RecipeVisualCard extends StatelessWidget {
     );
     if (slot == null) return;
     final dayIdx = (DateTime.now().weekday - 1).clamp(0, 6);
-    await state.addSingleRecipeToMealPlan(resolved, slot: slot, dayIndex: dayIdx);
+    await widget.state.addSingleRecipeToMealPlan(resolved, slot: slot, dayIndex: dayIdx);
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -352,8 +401,8 @@ class RecipeVisualCard extends StatelessWidget {
   }
 
   Future<void> _openShoppingSheet(BuildContext context, Recipe resolved) async {
-    final List<String> items = missingIngredients.isNotEmpty
-        ? missingIngredients
+    final List<String> items = widget.missingIngredients.isNotEmpty
+        ? widget.missingIngredients
         : resolved.ingredients.map((i) => '${i.name} (${i.amount} ${i.unit})').toList();
 
     if (items.isEmpty) {
@@ -376,7 +425,7 @@ class RecipeVisualCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                missingIngredients.isNotEmpty
+                widget.missingIngredients.isNotEmpty
                     ? 'Nguyên liệu còn thiếu – ${resolved.name}'
                     : 'Nguyên liệu cho món ${resolved.name}',
                 style: ctx.scText.h3,
@@ -408,7 +457,7 @@ class RecipeVisualCard extends StatelessWidget {
                             if (!selected[i]) continue;
                             final cleanName = items[i].split('(').first.trim();
                             if (cleanName.isEmpty) continue;
-                            await state.addShoppingItem(
+                            await widget.state.addShoppingItem(
                               cleanName,
                               1,
                               'phần',

@@ -25,5 +25,6 @@
         "NO_PROXY": "127.0.0.1,localhost",
         "HTTP_PROXY": "",
         "HTTPS_PROXY": ""
-    }
+    },
+    "java.configuration.updateBuildConfiguration": "interactive"
 }

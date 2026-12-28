@@ -241,34 +241,36 @@ class FridgeControllerTest {
         Arrays.fill(dummyJpg, 4, dummyJpg.length, (byte) 0x2B);
         Files.write(ingredientsDir.resolve("ing-dau-tay.jpg"), dummyJpg);
 
-        RecipeImageService imageService = new RecipeImageService(
-                tempDir.resolve("recipes"),
-                new ObjectMapper(),
-                HttpClient.newHttpClient(),
-                "",
-                "https://google.serper.dev/images",
-                Duration.ofSeconds(3),
-                "https://vi.wikipedia.org/api/rest_v1/page/summary/",
-                uri -> false
-        );
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            RecipeImageService imageService = new RecipeImageService(
+                    tempDir.resolve("recipes"),
+                    new ObjectMapper(),
+                    client,
+                    "",
+                    "https://google.serper.dev/images",
+                    Duration.ofSeconds(3),
+                    "https://vi.wikipedia.org/api/rest_v1/page/summary/",
+                    uri -> false
+            );
 
-        NguyenLieuTuLanh strawberry = makeFridgeItem(
-                uid, "Dâu tây", 1, "hộp", "Trái cây", LocalDate.now(), LocalDate.now().plusDays(3));
-        assertNull(strawberry.getImageUrl());
-        when(fridgeRepo.findByAccountIdOrderByExpiryDateAsc(uid)).thenReturn(List.of(strawberry));
-        when(fridgeRepo.save(any(NguyenLieuTuLanh.class))).thenAnswer(inv -> inv.getArgument(0));
+            NguyenLieuTuLanh strawberry = makeFridgeItem(
+                    uid, "Dâu tây", 1, "hộp", "Trái cây", LocalDate.now(), LocalDate.now().plusDays(3));
+            assertNull(strawberry.getImageUrl());
+            when(fridgeRepo.findByAccountIdOrderByExpiryDateAsc(uid)).thenReturn(List.of(strawberry));
+            when(fridgeRepo.save(any(NguyenLieuTuLanh.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        FridgeController ctrl = new FridgeController(fridgeRepo, recipeRepo, ai);
-        ctrl.setRecipeImageService(imageService);
+            FridgeController ctrl = new FridgeController(fridgeRepo, recipeRepo, ai);
+            ctrl.setRecipeImageService(imageService);
 
-        Map<String, Object> res = ctrl.list(authReq(uid));
-        List<FridgeController.FridgeDto> dtos = (List<FridgeController.FridgeDto>) res.get("items");
-        assertEquals(1, dtos.size());
-        assertEquals("/api/fridge/images/ing-dau-tay.jpg", dtos.get(0).imageUrl());
-        verify(fridgeRepo, times(1)).save(strawberry);
+            Map<String, Object> res = ctrl.list(authReq(uid));
+            List<FridgeController.FridgeDto> dtos = (List<FridgeController.FridgeDto>) res.get("items");
+            assertEquals(1, dtos.size());
+            assertEquals("/api/fridge/images/ing-dau-tay.jpg", dtos.get(0).imageUrl());
+            verify(fridgeRepo, times(1)).save(strawberry);
 
-        FridgeImageController imgCtrl = new FridgeImageController(imageService);
-        var imgResp = imgCtrl.serveIngredientImage("ing-dau-tay.jpg");
-        assertEquals(200, imgResp.getStatusCode().value());
+            FridgeImageController imgCtrl = new FridgeImageController(imageService);
+            var imgResp = imgCtrl.serveIngredientImage("ing-dau-tay.jpg");
+            assertEquals(200, imgResp.getStatusCode().value());
+        }
     }
 }

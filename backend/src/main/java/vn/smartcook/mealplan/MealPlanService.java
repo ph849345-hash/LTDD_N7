@@ -16,6 +16,8 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.fridge.FridgeController;
 import vn.smartcook.fridge.NguyenLieuRepository;
 import vn.smartcook.fridge.NguyenLieuTuLanh;
+import vn.smartcook.kitchen.FamilyGroupService;
+import vn.smartcook.kitchen.FamilySyncEventService;
 import vn.smartcook.nutrition.FoodDiaryService;
 import vn.smartcook.nutrition.HoSoSucKhoe;
 import vn.smartcook.nutrition.HoSoSucKhoeRepository;
@@ -54,6 +56,24 @@ public class MealPlanService {
     private final RecipeNutritionService recipeNutritionService;
     private final ShoppingController shoppingController;
     private final ObjectMapper objectMapper;
+    private FamilyGroupService familyGroupService;
+    private FamilySyncEventService syncEventService;
+
+    @Autowired(required = false)
+    public void setSyncEventService(FamilySyncEventService syncEventService) {
+        this.syncEventService = syncEventService;
+    }
+
+    private void publishPlanSync(UUID actorId, KeHoachBuaAn plan, String action, String summary) {
+        if (syncEventService == null || plan == null) return;
+        UUID ch = plan.getFamilyGroupId() != null ? plan.getFamilyGroupId() : actorId;
+        syncEventService.publishToChannel(ch, actorId, "meal_plan", action, summary);
+    }
+
+    @Autowired(required = false)
+    public void setFamilyGroupService(FamilyGroupService familyGroupService) {
+        this.familyGroupService = familyGroupService;
+    }
 
     @Autowired
     public MealPlanService(
@@ -145,16 +165,26 @@ public class MealPlanService {
     }
 
     public Map<String, Object> getActivePlan(UUID accountId, LocalDate requestedWeekStart) {
+        UUID groupId = familyGroupService != null
+                ? familyGroupService.resolveActiveGroupId(accountId).orElse(null)
+                : null;
         if (requestedWeekStart != null) {
             LocalDate normalizedMonday = requestedWeekStart.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
-            Optional<KeHoachBuaAn> weekPlan = planRepo.findFirstByAccountIdAndWeekStartDateOrderByUpdatedAtDesc(
-                    accountId, normalizedMonday);
+            Optional<KeHoachBuaAn> weekPlan = groupId != null
+                    ? planRepo.findFirstByFamilyGroupIdAndWeekStartDateOrderByUpdatedAtDesc(groupId, normalizedMonday)
+                    : Optional.empty();
+            if (weekPlan.isEmpty()) {
+                weekPlan = planRepo.findFirstByAccountIdAndWeekStartDateOrderByUpdatedAtDesc(
+                        accountId, normalizedMonday);
+            }
             if (weekPlan.isPresent()) {
                 return Map.of("hasPlan", true, "weekStart", normalizedMonday.toString(), "plan", toDto(weekPlan.get()));
             }
             LocalDate currentMonday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
             if (normalizedMonday.equals(currentMonday)) {
-                Optional<KeHoachBuaAn> legacyActive = planRepo.findFirstByAccountIdAndActiveTrueOrderByUpdatedAtDesc(accountId)
+                Optional<KeHoachBuaAn> legacyActive = (groupId != null
+                        ? planRepo.findFirstByFamilyGroupIdAndActiveTrueOrderByUpdatedAtDesc(groupId)
+                        : planRepo.findFirstByAccountIdAndActiveTrueOrderByUpdatedAtDesc(accountId))
                         .filter(p -> p.getWeekStartDate() == null);
                 if (legacyActive.isPresent()) {
                     return Map.of("hasPlan", true, "weekStart", normalizedMonday.toString(), "plan", toDto(legacyActive.get()));
@@ -162,7 +192,12 @@ public class MealPlanService {
             }
             return Map.of("hasPlan", false, "weekStart", normalizedMonday.toString());
         }
-        Optional<KeHoachBuaAn> active = planRepo.findFirstByAccountIdAndActiveTrueOrderByUpdatedAtDesc(accountId);
+        Optional<KeHoachBuaAn> active = groupId != null
+                ? planRepo.findFirstByFamilyGroupIdAndActiveTrueOrderByUpdatedAtDesc(groupId)
+                : Optional.empty();
+        if (active.isEmpty()) {
+            active = planRepo.findFirstByAccountIdAndActiveTrueOrderByUpdatedAtDesc(accountId);
+        }
         return active.map(p -> Map.<String, Object>of("hasPlan", true, "plan", toDto(p)))
                 .orElseGet(() -> Map.of("hasPlan", false));
     }
@@ -469,6 +504,9 @@ public class MealPlanService {
 
         KeHoachBuaAn plan = new KeHoachBuaAn();
         plan.setAccountId(accountId);
+        if (familyGroupService != null) {
+            plan.setFamilyGroupId(familyGroupService.resolveActiveGroupId(accountId).orElse(null));
+        }
         plan.setTitle(clip(strOrDefault(payload.get("title"), "Thực đơn SmartCook"), 200));
         plan.setScope("day".equalsIgnoreCase(strOrDefault(payload.get("scope"), "week")) ? "day" : "week");
         plan.setDaysCount(clampInt(payload.get("daysCount"), 7, 1, 14));
@@ -540,6 +578,7 @@ public class MealPlanService {
         }
         plan.setItems(items);
         KeHoachBuaAn saved = planRepo.save(plan);
+        publishPlanSync(accountId, saved, "save", "Đã cập nhật thực đơn \"" + saved.getTitle() + "\"");
         return Map.of(
                 "plan", toDto(saved),
                 "duplicateSkipped", false,
@@ -589,6 +628,7 @@ public class MealPlanService {
             }
         }
         planRepo.save(plan);
+        publishPlanSync(accountId, plan, "swap", "Đã đổi món " + target.getDishName());
         return Map.of("plan", toDto(plan), "message", "Đã cập nhật bữa ăn.");
     }
 
@@ -633,7 +673,10 @@ public class MealPlanService {
                 detail.setStepsJson(objectMapper.writeValueAsString(r.getSteps().stream().map(BuocNau::getContent).toList()));
             } catch (Exception ignored) { }
         } else {
-            String dishName = body != null && body.get("dishName") != null ? body.get("dishName").toString().trim() : "";
+            if (body == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng chọn hoặc nhập tên món ăn.");
+            }
+            String dishName = body.get("dishName") != null ? body.get("dishName").toString().trim() : "";
             if (dishName.isEmpty()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng chọn hoặc nhập tên món ăn.");
             }
@@ -645,6 +688,7 @@ public class MealPlanService {
 
         plan.getItems().add(detail);
         KeHoachBuaAn saved = planRepo.save(plan);
+        publishPlanSync(accountId, saved, "add_slot", "Đã thêm món " + detail.getDishName());
         return Map.of("plan", toDto(saved), "message", "Đã thêm món \"" + detail.getDishName() + "\" vào kế hoạch.");
     }
 
@@ -656,6 +700,7 @@ public class MealPlanService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy bữa ăn cần xóa.");
         }
         planRepo.save(plan);
+        publishPlanSync(accountId, plan, "delete_slot", "Đã xóa 1 món khỏi thực đơn");
         return Map.of("plan", toDto(plan), "message", "Đã xóa món khỏi thực đơn.");
     }
 

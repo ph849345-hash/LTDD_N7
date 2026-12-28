@@ -23,7 +23,8 @@ class ProfileScreen extends StatefulWidget {
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
-class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProviderStateMixin {
+class _ProfileScreenState extends State<ProfileScreen>
+    with SingleTickerProviderStateMixin, AutomaticKeepAliveClientMixin {
   late final TabController _tabController;
   List<CommunityPost> _serverMyPosts = [];
   List<Recipe> _serverMyRecipes = [];
@@ -34,17 +35,47 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   int _page = 0;
   String _privacyFilter = 'all';
   String _recipePrivacyFilter = 'all';
+  int _sig = 0;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  int _computeSignature() {
+    final s = widget.state;
+    final prof = s.effectiveMyProfile;
+    return Object.hash(
+      s.displayName,
+      prof.id,
+      prof.fullName,
+      prof.avatarUrl,
+      prof.bio,
+      s.userExp,
+      s.streakDays,
+      s.isVip,
+      s.posts.length,
+      s.savedPosts.length,
+      s.savedRecipes.length,
+      s.activeStories.length,
+      s.seasonalTheme.key,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 5, vsync: this);
+    _sig = _computeSignature();
     widget.state.addListener(_onStateChanged);
     _loadOwnData();
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final next = _computeSignature();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
   }
 
   @override
@@ -61,18 +92,44 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       return;
     }
     try {
-      final profile = await s.refreshMyProfile();
-      await s.refreshStories();
-      final pageRes = await s.api.getUserPostsPage(
-        profile.id,
-        page: 0,
-        size: 10,
-        privacy: _privacyFilter,
-      );
-      final rawRecipes = await s.api.getUserRecipes(
-        profile.id,
-        privacy: _recipePrivacyFilter,
-      );
+      final knownId = s.myProfile?.id ?? s.currentUserId;
+      late final Map<String, dynamic> pageRes;
+      late final List<dynamic> rawRecipes;
+      if (knownId != null && knownId.isNotEmpty) {
+        final results = await Future.wait<dynamic>([
+          s.refreshMyProfile(),
+          s.refreshStories(),
+          s.api.getUserPostsPage(
+            knownId,
+            page: 0,
+            size: 10,
+            privacy: _privacyFilter,
+          ),
+          s.api.getUserRecipes(
+            knownId,
+            privacy: _recipePrivacyFilter,
+          ),
+        ]);
+        pageRes = results[2] as Map<String, dynamic>;
+        rawRecipes = results[3] as List<dynamic>;
+      } else {
+        final profile = await s.refreshMyProfile();
+        final results = await Future.wait<dynamic>([
+          s.refreshStories(),
+          s.api.getUserPostsPage(
+            profile.id,
+            page: 0,
+            size: 10,
+            privacy: _privacyFilter,
+          ),
+          s.api.getUserRecipes(
+            profile.id,
+            privacy: _recipePrivacyFilter,
+          ),
+        ]);
+        pageRes = results[1] as Map<String, dynamic>;
+        rawRecipes = results[2] as List<dynamic>;
+      }
       if (!mounted) return;
       final raw = pageRes['posts'] as List<dynamic>? ?? [];
       setState(() {
@@ -281,6 +338,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final c = context.scColors;
     final t = context.scText;
     final profile = widget.state.effectiveMyProfile;

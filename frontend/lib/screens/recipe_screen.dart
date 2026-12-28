@@ -72,6 +72,27 @@ class _RecipeScreenState extends State<RecipeScreen> {
   String selectedAudience = '';
   String selectedDiet = '';
   bool _loadingAiRecipes = false;
+  int _sig = 0;
+
+  int _computeSignature() {
+    final s = widget.state;
+    return Object.hash(
+      s.recipes.length,
+      Object.hashAll(
+        s.recipes.take(40).map((r) => Object.hash(r.id, r.imageUrl, r.verificationStatus)),
+      ),
+      s.savedRecipes.length,
+      s.recipeCollections.length,
+      s.fridgeItems.length,
+      s.aiDraftRecipes.length,
+      s.aiRecipeStage,
+      s.aiRecipeStatusMessage,
+      s.aiRecipeRetryable,
+      s.hasFamilyPersonalization,
+      s.allFamilyAllergies.length,
+      s.allFamilyDiets.length,
+    );
+  }
 
   @override
   void initState() {
@@ -79,6 +100,7 @@ class _RecipeScreenState extends State<RecipeScreen> {
     familyFit = widget.state.hasFamilyPersonalization &&
         (widget.state.dietaryPreferences.autoApplyFamilyFilter ||
             widget.state.allFamilyAllergies.isNotEmpty);
+    _sig = _computeSignature();
     widget.state.addListener(_onStateChanged);
   }
 
@@ -90,7 +112,12 @@ class _RecipeScreenState extends State<RecipeScreen> {
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final next = _computeSignature();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
   }
 
   bool get _hasActiveFilters =>

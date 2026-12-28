@@ -1,6 +1,7 @@
 package vn.smartcook.engagement;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -259,6 +260,45 @@ public class EngagementService {
 
     public List<UUID> queryUuids(String sql, UUID arg) {
         return jdbc.query(sql, (rs, i) -> UUID.fromString(rs.getString(1)), arg.toString());
+    }
+
+    public Map<UUID, Integer> voteCountsByPostIds(Collection<UUID> postIds) {
+        Map<UUID, Integer> counts = new HashMap<>();
+        if (postIds == null || postIds.isEmpty()) return counts;
+        for (UUID id : postIds) counts.put(id, 0);
+        String placeholders = String.join(",", Collections.nCopies(postIds.size(), "?"));
+        Object[] args = postIds.stream().map(UUID::toString).toArray();
+        jdbc.query(
+                "SELECT bai_viet_id, COUNT(*) FROM binh_chon_bai_viet WHERE bai_viet_id IN (" + placeholders
+                        + ") GROUP BY bai_viet_id",
+                rs -> {
+                    try {
+                        UUID pid = UUID.fromString(rs.getString(1));
+                        counts.put(pid, rs.getInt(2));
+                    } catch (Exception ignored) { }
+                },
+                args);
+        return counts;
+    }
+
+    public Set<UUID> votedPostIds(UUID viewer, Collection<UUID> postIds) {
+        Set<UUID> voted = new HashSet<>();
+        if (viewer == null || postIds == null || postIds.isEmpty()) return voted;
+        String placeholders = String.join(",", Collections.nCopies(postIds.size(), "?"));
+        Object[] args = new Object[postIds.size() + 1];
+        args[0] = viewer.toString();
+        int idx = 1;
+        for (UUID id : postIds) args[idx++] = id.toString();
+        jdbc.query(
+                "SELECT bai_viet_id FROM binh_chon_bai_viet WHERE tai_khoan_id = ? AND bai_viet_id IN ("
+                        + placeholders + ")",
+                rs -> {
+                    try {
+                        voted.add(UUID.fromString(rs.getString(1)));
+                    } catch (Exception ignored) { }
+                },
+                args);
+        return voted;
     }
 
     public Map<UUID, Integer> countByIds(String sqlTemplate, Collection<UUID> ids) {

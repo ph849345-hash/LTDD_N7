@@ -1,6 +1,9 @@
 package vn.smartcook.nutrition;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.BatchSize;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -75,6 +78,8 @@ public class NhatKyAnUong {
     private LocalDateTime createdAt;
 
     @OneToMany(mappedBy = "diary", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
+    @BatchSize(size = 32)
     private List<ChiTietNhatKyAnUong> details = new ArrayList<>();
 
     @PrePersist

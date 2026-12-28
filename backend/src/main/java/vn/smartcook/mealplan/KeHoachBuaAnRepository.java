@@ -11,4 +11,6 @@ public interface KeHoachBuaAnRepository extends JpaRepository<KeHoachBuaAn, UUID
     Optional<KeHoachBuaAn> findFirstByAccountIdAndWeekStartDateOrderByUpdatedAtDesc(UUID accountId, LocalDate weekStartDate);
     List<KeHoachBuaAn> findByAccountIdOrderByUpdatedAtDesc(UUID accountId);
     Optional<KeHoachBuaAn> findByAccountIdAndIdempotencyKey(UUID accountId, String idempotencyKey);
+    Optional<KeHoachBuaAn> findFirstByFamilyGroupIdAndActiveTrueOrderByUpdatedAtDesc(UUID familyGroupId);
+    Optional<KeHoachBuaAn> findFirstByFamilyGroupIdAndWeekStartDateOrderByUpdatedAtDesc(UUID familyGroupId, LocalDate weekStartDate);
 }

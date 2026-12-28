@@ -1,5 +1,6 @@
 package vn.smartcook.community;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -9,5 +10,6 @@ public interface LuotThichRepository extends JpaRepository<LuotThichBaiViet, Luo
     boolean existsByIdPostIdAndIdAccountId(UUID postId, UUID accountId);
     Optional<LuotThichBaiViet> findByIdPostIdAndIdAccountId(UUID postId, UUID accountId);
     List<LuotThichBaiViet> findByIdPostId(UUID postId);
+    List<LuotThichBaiViet> findByIdPostIdIn(Collection<UUID> postIds);
     void deleteByIdPostIdAndIdAccountId(UUID postId, UUID accountId);
 }

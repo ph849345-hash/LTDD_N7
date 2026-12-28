@@ -479,10 +479,21 @@ class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
 
     final cachedBytes =
         widget.imageBytes ?? SmartCookMediaCache.getBytes(activePath);
-    final int? decodeWidthHint =
-        (widget.width != null && widget.width!.isFinite && widget.width! > 0)
-            ? (widget.width! * 2).round().clamp(120, 1280)
-            : null;
+    final int? decodeWidthHint;
+    final int? decodeHeightHint;
+    if (widget.width != null && widget.width!.isFinite && widget.width! > 0) {
+      decodeWidthHint = (widget.width! * 2).round().clamp(120, 1080);
+      decodeHeightHint = null;
+    } else if (widget.height != null &&
+        widget.height!.isFinite &&
+        widget.height! > 0) {
+      decodeWidthHint = null;
+      decodeHeightHint = (widget.height! * 2.5).round().clamp(180, 1080);
+    } else {
+      final viewportW = MediaQuery.maybeOf(context)?.size.width ?? 420.0;
+      decodeWidthHint = (viewportW * 2).round().clamp(320, 1080);
+      decodeHeightHint = null;
+    }
 
     Widget img;
     bool isRealRenderedPhoto = false;
@@ -494,6 +505,8 @@ class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
         height: widget.height,
         fit: widget.fit,
         cacheWidth: decodeWidthHint,
+        cacheHeight: decodeHeightHint,
+        gaplessPlayback: true,
         errorBuilder: (_, __, ___) => unverifiedDishPlaceholder(),
       );
     } else if (_isRejectedOrBroken ||
@@ -513,10 +526,14 @@ class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
       img = Image.network(
         activePath,
         key: ValueKey('net-img-$activePath-$_retryAttempt'),
+        headers: activePath.toLowerCase().contains('ngrok')
+            ? const {'ngrok-skip-browser-warning': 'true'}
+            : null,
         width: widget.width,
         height: widget.height,
         fit: widget.fit,
         cacheWidth: decodeWidthHint,
+        cacheHeight: decodeHeightHint,
         frameBuilder: (context, child, frame, wasSync) {
           if (wasSync) return child;
           return AnimatedOpacity(
@@ -562,6 +579,8 @@ class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
         height: widget.height,
         fit: widget.fit,
         cacheWidth: decodeWidthHint,
+        cacheHeight: decodeHeightHint,
+        gaplessPlayback: true,
         errorBuilder: (_, __, ___) => unverifiedDishPlaceholder(),
       );
     } else {
@@ -572,6 +591,8 @@ class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
         path: cleanPath,
         width: widget.width,
         height: widget.height,
+        cacheWidth: decodeWidthHint,
+        cacheHeight: decodeHeightHint,
         fit: widget.fit,
         errorBuilder: (_, __, ___) => unverifiedDishPlaceholder(),
       );

@@ -960,14 +960,10 @@ class _PostsTab extends StatelessWidget {
             (post) => Padding(
               key: ValueKey('profile-post-${post.id}'),
               padding: const EdgeInsets.only(bottom: 12),
-              child: ListenableBuilder(
-                listenable: state,
-                builder: (context, _) {
-                  final livePost = state.posts.cast<CommunityPost?>().firstWhere(
-                        (e) => e?.id == post.id,
-                        orElse: () => null,
-                      ) ??
-                      post;
+              child: _ScopedProfilePostWrapper(
+                state: state,
+                initialPost: post,
+                builder: (context, livePost) {
                   return SmartCookCard(
                   onTap: () => showPostCommentsBottomSheet(
                     context: context,
@@ -1137,6 +1133,84 @@ class _PostsTab extends StatelessWidget {
                   ),
           ),
       ],
+    );
+  }
+}
+
+class _ScopedProfilePostWrapper extends StatefulWidget {
+  const _ScopedProfilePostWrapper({
+    required this.state,
+    required this.initialPost,
+    required this.builder,
+  });
+
+  final AppState state;
+  final CommunityPost initialPost;
+  final Widget Function(BuildContext context, CommunityPost livePost) builder;
+
+  @override
+  State<_ScopedProfilePostWrapper> createState() =>
+      _ScopedProfilePostWrapperState();
+}
+
+class _ScopedProfilePostWrapperState extends State<_ScopedProfilePostWrapper> {
+  int _sig = 0;
+
+  CommunityPost _resolveLivePost() {
+    for (final e in widget.state.posts) {
+      if (e.id == widget.initialPost.id) return e;
+    }
+    return widget.initialPost;
+  }
+
+  int _computeSignature(CommunityPost p) => Object.hash(
+        p.id,
+        p.likes,
+        p.comments,
+        p.liked,
+        p.bookmarked,
+        p.myReaction,
+        p.privacy,
+        p.text,
+        p.imageUrls.length,
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    _sig = _computeSignature(_resolveLivePost());
+    widget.state.addListener(_onStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ScopedProfilePostWrapper oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.removeListener(_onStateChanged);
+      widget.state.addListener(_onStateChanged);
+    }
+    _sig = _computeSignature(_resolveLivePost());
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onStateChanged);
+    super.dispose();
+  }
+
+  void _onStateChanged() {
+    if (!mounted) return;
+    final next = _computeSignature(_resolveLivePost());
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: widget.builder(context, _resolveLivePost()),
     );
   }
 }

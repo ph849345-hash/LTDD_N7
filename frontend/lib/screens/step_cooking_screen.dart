@@ -7,6 +7,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
 import '../models/nutrition_models.dart';
+import '../services/kitchen_platform_service.dart';
 import '../services/nutrition_api.dart';
 import '../services/voice_service.dart';
 import '../state/app_state.dart';
@@ -44,6 +45,14 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   Timer? _timer;
   int _secondsLeft = 300;
   bool _isRunning = false;
+  final List<_CookingTimerSlot> _parallelTimers = [];
+  Timer? _parallelTicker;
+  bool _keepScreenOn = true;
+  bool _listeningVoice = false;
+  StreamSubscription<VoiceHandsFreeEvent>? _handsFreeSub;
+  bool _handsFreeActive = false;
+  String? _handsFreeStatus;
+  String? _lastVoiceFeedback;
   final Set<int> _completedSteps = {};
   bool _isFullScreen = false;
   late final String _cookingSessionId;
@@ -63,6 +72,24 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
     _nutritionSummary = widget.initialNutrition;
     _resetTimerForStep(notify: false);
     _prefetchNutrition();
+    smartCookKitchenPlatform.setKeepScreenOn(true);
+    _handsFreeActive = smartCookVoiceService.isHandsFreeActive;
+    _handsFreeSub = smartCookVoiceService.handsFreeStream.listen((event) {
+      if (!mounted) return;
+      if (event.type == VoiceHandsFreeEventType.state) {
+        setState(() {
+          _handsFreeActive = event.active;
+          _handsFreeStatus = event.status;
+        });
+        return;
+      }
+      final spoken = event.text?.trim() ?? '';
+      if (spoken.isEmpty) return;
+      final feedback = _applyVoiceCommand(spoken);
+      setState(() {
+        _lastVoiceFeedback = feedback;
+      });
+    });
   }
 
   List<Map<String, dynamic>> _effectiveIngredientsPayload() {
@@ -112,6 +139,12 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _parallelTicker?.cancel();
+    _handsFreeSub?.cancel();
+    if (_handsFreeActive) {
+      unawaited(smartCookVoiceService.stopHandsFree());
+    }
+    smartCookKitchenPlatform.setKeepScreenOn(false);
     if (_isFullScreen && !kIsWeb) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
@@ -428,12 +461,24 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
       setState(() => _isRunning = false);
     } else {
       setState(() => _isRunning = true);
+      if (!kIsWeb && _secondsLeft >= 10) {
+        unawaited(smartCookKitchenPlatform.scheduleReminderAfter(
+          id: 9301,
+          delaySeconds: _secondsLeft,
+          title: 'Hết giờ Bước ${currentStep + 1}!',
+          body: '${widget.recipe.name}: kiểm tra món ăn trên bếp ngay.',
+        ));
+      }
       _timer = Timer.periodic(const Duration(seconds: 1), (t) {
         if (_secondsLeft > 0) {
           setState(() => _secondsLeft--);
         } else {
           t.cancel();
           setState(() => _isRunning = false);
+          smartCookKitchenPlatform.triggerTimerDoneAlert(
+            title: 'Hết giờ Bước ${currentStep + 1}!',
+            body: '${widget.recipe.name}: kiểm tra món ăn trên bếp ngay.',
+          );
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text('Đã hết thời gian cho Bước ${currentStep + 1}!')),
@@ -442,6 +487,225 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
         }
       });
     }
+  }
+
+  void _ensureParallelTicker() {
+    if (_parallelTicker != null && _parallelTicker!.isActive) return;
+    _parallelTicker = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      bool anyRunning = false;
+      final completed = <_CookingTimerSlot>[];
+      setState(() {
+        for (final slot in _parallelTimers) {
+          if (!slot.running) continue;
+          if (slot.secondsLeft > 0) {
+            slot.secondsLeft--;
+            if (slot.secondsLeft == 0) {
+              slot.running = false;
+              completed.add(slot);
+            } else {
+              anyRunning = true;
+            }
+          } else {
+            slot.running = false;
+          }
+        }
+      });
+      for (final slot in completed) {
+        smartCookKitchenPlatform.triggerTimerDoneAlert(
+          title: 'Xong hẹn giờ: ${slot.label}',
+          body: '${widget.recipe.name} • Bộ đếm ${slot.label} đã hoàn tất!',
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Hết giờ: ${slot.label}')),
+          );
+        }
+      }
+      if (!anyRunning) {
+        t.cancel();
+      }
+    });
+  }
+
+  void _addParallelTimer(String label, int minutes) {
+    final safeMinutes = minutes.clamp(1, 180);
+    final slot = _CookingTimerSlot(
+      id: 'pt-${DateTime.now().microsecondsSinceEpoch}',
+      label: label.trim().isEmpty ? 'Timer $safeMinutes phút' : label.trim(),
+      totalSeconds: safeMinutes * 60,
+      secondsLeft: safeMinutes * 60,
+      running: true,
+    );
+    setState(() => _parallelTimers.add(slot));
+    _ensureParallelTicker();
+    if (!kIsWeb) {
+      unawaited(smartCookKitchenPlatform.scheduleReminderAfter(
+        id: 9302 + (_parallelTimers.length % 40),
+        delaySeconds: safeMinutes * 60,
+        title: 'Xong hẹn giờ: ${slot.label}',
+        body: '${widget.recipe.name} • Bộ đếm ${slot.label} đã hoàn tất!',
+      ));
+    }
+  }
+
+  void _toggleParallelTimer(String id) {
+    final idx = _parallelTimers.indexWhere((e) => e.id == id);
+    if (idx < 0) return;
+    setState(() {
+      final slot = _parallelTimers[idx];
+      if (slot.secondsLeft == 0) {
+        slot.secondsLeft = slot.totalSeconds;
+      }
+      slot.running = !slot.running;
+    });
+    _ensureParallelTicker();
+  }
+
+  void _removeParallelTimer(String id) {
+    setState(() => _parallelTimers.removeWhere((e) => e.id == id));
+  }
+
+  Future<void> _showCustomParallelTimerDialog() async {
+    final res = await showDialog<({String label, int minutes})>(
+      context: context,
+      builder: (_) => _ParallelTimerDialog(defaultIndex: _parallelTimers.length + 2),
+    );
+    if (res != null && mounted) {
+      _addParallelTimer(res.label, res.minutes);
+    }
+  }
+
+  Future<void> _toggleKeepScreenOn() async {
+    final next = !_keepScreenOn;
+    setState(() => _keepScreenOn = next);
+    await smartCookKitchenPlatform.setKeepScreenOn(next);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          next
+              ? 'Đã bật giữ sáng màn hình khi nấu ăn.'
+              : 'Đã tắt giữ sáng màn hình.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _triggerVoiceCookingCommand() async {
+    if (_listeningVoice) return;
+    setState(() => _listeningVoice = true);
+    await smartCookVoiceService.refreshCapabilities();
+    final outcome = await smartCookVoiceService.listenVietnameseWithFeedback(
+      prompt: 'Nói lệnh: "Bước tiếp", "Quay lại", "Đọc lại", "Hẹn giờ 5 phút", "Tạm dừng"...',
+    );
+    if (!mounted) return;
+    setState(() => _listeningVoice = false);
+
+    if (!outcome.hasText) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              outcome.errorMessage ?? 'Chưa nghe rõ lệnh giọng nói. Vui lòng thử lại.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    final feedback = _applyVoiceCommand(outcome.text!);
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(feedback)));
+  }
+
+  Future<void> _toggleHandsFree() async {
+    if (_handsFreeActive) {
+      await smartCookVoiceService.stopHandsFree();
+      if (!mounted) return;
+      setState(() {
+        _handsFreeActive = false;
+        _handsFreeStatus = 'Đã tắt chế độ rảnh tay';
+      });
+      return;
+    }
+    await smartCookVoiceService.refreshCapabilities();
+    final ok = await smartCookVoiceService.startHandsFree();
+    if (!mounted) return;
+    setState(() {
+      _handsFreeActive = ok;
+      _handsFreeStatus = ok
+          ? 'Đang lắng nghe liên tục...'
+          : 'Thiết bị chưa bật nhận diện giọng nói liên tục';
+    });
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Rảnh tay liên tục hỗ trợ Android & Chrome. Bạn vẫn có thể chạm Micro trên thanh tiêu đề để đọc từng lệnh.',
+          ),
+        ),
+      );
+    }
+  }
+
+  String _applyVoiceCommand(String spokenText) {
+    final norm = spokenText.toLowerCase().trim();
+    if (norm.contains('nguyên liệu') ||
+        norm.contains('cần gì') ||
+        norm.contains('thiếu gì') ||
+        norm.contains('công thức')) {
+      final list = _effectiveIngredientsPayload();
+      final text = list.isEmpty
+          ? 'Món ${widget.recipe.name} chưa có danh sách nguyên liệu chi tiết.'
+          : 'Nguyên liệu món ${widget.recipe.name} gồm có: ${list.take(12).map((e) => '${e['name']} (${e['quantity']} ${e['unit']})').join(', ')}.';
+      smartCookVoiceService.speak(text);
+      return 'Giọng nói: Đang đọc nguyên liệu món ${widget.recipe.name}';
+    }
+    if (norm.contains('bước tiếp') ||
+        norm.contains('tiếp theo') ||
+        norm.contains('qua bước') ||
+        norm.contains('sang bước')) {
+      _nextStep();
+      return 'Giọng nói: Chuyển sang Bước ${currentStep + 1}';
+    }
+    if (norm.contains('quay lại') || norm.contains('bước trước') || norm.contains('lùi')) {
+      _prevStep();
+      return 'Giọng nói: Quay lại Bước ${currentStep + 1}';
+    }
+    if (norm.contains('đọc lại') || norm.contains('đọc bước') || norm.contains('nói lại')) {
+      final txt = widget.recipe.steps.isNotEmpty
+          ? 'Bước ${currentStep + 1}: ${widget.recipe.steps[currentStep]}'
+          : 'Thực hiện món ${widget.recipe.name}';
+      smartCookVoiceService.speak(txt);
+      return 'Giọng nói: Đang đọc Bước ${currentStep + 1}';
+    }
+    if (norm.contains('tạm dừng') || norm.contains('ngừng') || norm.contains('tắt đồng hồ')) {
+      if (_isRunning) _toggleTimer();
+      return 'Giọng nói: Đã tạm dừng đồng hồ.';
+    }
+    if (norm.contains('hẹn giờ') || norm.contains('đếm giờ') || norm.contains('bắt đầu')) {
+      final mMatch = RegExp(r'(\d+)').firstMatch(norm);
+      if (mMatch != null && norm.contains('phút')) {
+        final mins = int.tryParse(mMatch.group(1)!) ?? 5;
+        _addParallelTimer('Hẹn giờ giọng nói (${mins}p)', mins);
+        return 'Giọng nói: Đã bật hẹn giờ $mins phút.';
+      }
+      if (!_isRunning) _toggleTimer();
+      return 'Giọng nói: Đã bắt đầu đếm giờ Bước ${currentStep + 1}.';
+    }
+    if (norm.contains('xong') || norm.contains('hoàn thành')) {
+      if (!_completedSteps.contains(currentStep)) {
+        _toggleStepCompleted(currentStep);
+      }
+      return 'Giọng nói: Đã đánh dấu xong Bước ${currentStep + 1}.';
+    }
+    return 'Đã nghe "$spokenText". Thử nói: "Bước tiếp", "Nguyên liệu", "Đọc lại", "Hẹn giờ 5 phút", "Tạm dừng".';
   }
 
   void _nextStep() {
@@ -749,9 +1013,14 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        leadingWidth: 40,
+        titleSpacing: 0,
         leading: IconButton(
+          visualDensity: const VisualDensity(horizontal: -4, vertical: -2),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
           onPressed: () => Navigator.pop(context),
-          icon: const SmartCookSvgIcon('close', size: 20),
+          icon: const SmartCookSvgIcon('close', size: 19),
         ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -760,43 +1029,78 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
               widget.recipe.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: t.h3,
+              style: t.h3.copyWith(fontSize: 14.5),
             ),
             Text(
               'Bước ${currentStep + 1} / $totalSteps • Xong ${_completedSteps.length}/$totalSteps',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: t.caption,
+              style: t.caption.copyWith(fontSize: 10.5),
             ),
           ],
         ),
         actions: [
           IconButton(
             tooltip: 'Đọc hướng dẫn bước này',
+            visualDensity: const VisualDensity(horizontal: -4, vertical: -2),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
             onPressed: () {
               final txt = widget.recipe.steps.isNotEmpty
                   ? 'Bước ${currentStep + 1}: ${widget.recipe.steps[currentStep]}'
                   : 'Thực hiện món ${widget.recipe.name}';
               smartCookVoiceService.speak(txt);
             },
-            icon: const SmartCookSvgIcon('play', size: 17),
+            icon: const SmartCookSvgIcon('play', size: 16),
+          ),
+          IconButton(
+            key: const ValueKey('step-voice-cmd-btn'),
+            tooltip: 'Ra lệnh giọng nói rảnh tay',
+            visualDensity: const VisualDensity(horizontal: -4, vertical: -2),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
+            onPressed: _listeningVoice ? null : _triggerVoiceCookingCommand,
+            icon: SmartCookSvgIcon(
+              'mic',
+              size: 17,
+              color: _listeningVoice ? c.error : c.primary,
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('step-wakelock-btn'),
+            tooltip: _keepScreenOn ? 'Đang giữ sáng màn hình' : 'Giữ sáng màn hình khi nấu',
+            visualDensity: const VisualDensity(horizontal: -4, vertical: -2),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
+            onPressed: _toggleKeepScreenOn,
+            icon: Icon(
+              _keepScreenOn ? Icons.wb_sunny_rounded : Icons.wb_sunny_outlined,
+              size: 17,
+              color: _keepScreenOn ? c.honey : c.textSecondary,
+            ),
           ),
           IconButton(
             tooltip: 'Trợ lý AI nấu cùng',
+            visualDensity: const VisualDensity(horizontal: -4, vertical: -2),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
             onPressed: _openCookingAiAssistantSheet,
-            icon: SmartCookSvgIcon('ai', size: 19, color: c.primary),
+            icon: SmartCookSvgIcon('ai', size: 18, color: c.primary),
           ),
           IconButton(
             tooltip: 'Danh sách các bước',
+            visualDensity: const VisualDensity(horizontal: -4, vertical: -2),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
             onPressed: _showStepsOverviewSheet,
-            icon: const SmartCookSvgIcon('recipe', size: 19),
+            icon: const SmartCookSvgIcon('recipe', size: 18),
           ),
           Padding(
-            padding: const EdgeInsets.only(right: 10),
+            padding: const EdgeInsets.only(right: 6, left: 2),
             child: TextButton(
               onPressed: _toggleFullScreen,
               style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 backgroundColor: _isFullScreen ? c.primary : c.primarySoft,
@@ -882,6 +1186,59 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
                       ),
                       const SizedBox(height: 14),
                     ],
+                    // Thanh Rảnh tay liên tục khi nấu ăn (hiện khi đang bật hoặc vừa nghe lệnh)
+                    if (_handsFreeActive || _lastVoiceFeedback != null) ...[
+                      LiquidGlassBox(
+                        key: const ValueKey('step-hands-free-banner'),
+                        level: _handsFreeActive ? LiquidGlassLevel.floating : LiquidGlassLevel.standard,
+                        borderRadius: BorderRadius.circular(14),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        child: Row(
+                          children: [
+                            SmartCookSvgIcon(
+                              'mic',
+                              size: 16,
+                              color: _handsFreeActive ? c.error : c.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _handsFreeActive
+                                        ? (_handsFreeStatus ?? 'Rảnh tay liên tục đang nghe...')
+                                        : 'Chế độ Rảnh tay (giọng nói)',
+                                    style: t.caption.copyWith(
+                                      color: _handsFreeActive ? c.primary : c.textPrimary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    _lastVoiceFeedback ??
+                                        'Nói: "Bước tiếp", "Quay lại", "Nguyên liệu", "Đọc lại", "Hẹn giờ 5 phút"',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: t.caption.copyWith(fontSize: 11),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _handsFreeActive
+                                  ? _toggleHandsFree
+                                  : () => setState(() => _lastVoiceFeedback = null),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              ),
+                              child: Text(_handsFreeActive ? 'Tắt' : 'Ẩn'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     SmartCookCard(
                       padding: EdgeInsets.all(_isFullScreen ? 22 : 18),
                       borderRadius: SmartCookRadius.lg,
@@ -936,22 +1293,97 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
                               title: Text('Đánh dấu bước đã xong', style: t.label),
                             ),
                           ),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton.icon(
-                              onPressed: _showTroubleshootingSheet,
-                              style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                foregroundColor: c.primary,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton.icon(
+                                    onPressed: _showTroubleshootingSheet,
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                      foregroundColor: c.primary,
+                                    ),
+                                    icon: SmartCookSvgIcon('lightbulb', size: 15, color: c.primary),
+                                    label: const Text('Xử lý lỗi khi nấu?'),
+                                  ),
+                                ),
                               ),
-                              icon: SmartCookSvgIcon('lightbulb', size: 15, color: c.primary),
-                              label: const Text('Xử lý lỗi khi nấu?'),
-                            ),
+                              ChoiceChip(
+                                key: const ValueKey('step-hands-free-toggle'),
+                                visualDensity: VisualDensity.compact,
+                                avatar: SmartCookSvgIcon(
+                                  'mic',
+                                  size: 13,
+                                  color: _handsFreeActive ? c.buttonPrimaryFg : c.primary,
+                                ),
+                                label: Text(
+                                  _handsFreeActive ? 'Đang nghe' : 'Rảnh tay',
+                                  style: t.caption.copyWith(
+                                    color: _handsFreeActive ? c.buttonPrimaryFg : c.primary,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                selected: _handsFreeActive,
+                                selectedColor: c.primary,
+                                onSelected: (_) => _toggleHandsFree(),
+                              ),
+                            ],
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(height: 14),
+                    if (_parallelTimers.isNotEmpty) ...[
+                      SmartCookCard(
+                        key: const ValueKey('step-parallel-timers-card'),
+                        padding: const EdgeInsets.all(12),
+                        borderRadius: SmartCookRadius.md,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Bộ đếm song song (${_parallelTimers.length})',
+                              style: t.label.copyWith(fontSize: 13),
+                            ),
+                            const SizedBox(height: 8),
+                            for (final slot in _parallelTimers) ...[
+                              Row(
+                                children: [
+                                  SmartCookSvgIcon('timer', size: 16, color: c.primary),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(slot.label, style: t.bodySmall.copyWith(fontWeight: FontWeight.w600)),
+                                  ),
+                                  Text(
+                                    _formatTime(slot.secondsLeft),
+                                    style: t.label.copyWith(
+                                      color: slot.secondsLeft == 0 ? c.error : c.primary,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () => _toggleParallelTimer(slot.id),
+                                    icon: SmartCookSvgIcon(
+                                      slot.running ? 'pause' : 'play',
+                                      size: 14,
+                                      color: c.primary,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () => _removeParallelTimer(slot.id),
+                                    icon: SmartCookSvgIcon('close', size: 14, color: c.textSecondary),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     // Timer Card
                     Container(
                       width: double.infinity,
@@ -1013,6 +1445,30 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
                                   ),
                                   label: Text(_isRunning ? 'Tạm dừng' : 'Bắt đầu'),
                                 ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            alignment: WrapAlignment.center,
+                            children: [
+                              for (final mins in [3, 5, 10])
+                                ActionChip(
+                                  label: Text('+${mins}p song song',
+                                      style: const TextStyle(color: Colors.white, fontSize: 11.5)),
+                                  backgroundColor: Colors.white.withValues(alpha: 0.14),
+                                  side: BorderSide(color: Colors.white.withValues(alpha: 0.28)),
+                                  onPressed: () => _addParallelTimer('Hẹn giờ ${mins}p', mins),
+                                ),
+                              ActionChip(
+                                key: const ValueKey('step-add-parallel-timer-btn'),
+                                label: const Text('+ Đặt thêm timer',
+                                    style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                                backgroundColor: Colors.white.withValues(alpha: 0.20),
+                                side: BorderSide(color: Colors.white.withValues(alpha: 0.4)),
+                                onPressed: _showCustomParallelTimerDialog,
                               ),
                             ],
                           ),
@@ -1877,6 +2333,82 @@ class _CompactCheckRow extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _CookingTimerSlot {
+  _CookingTimerSlot({
+    required this.id,
+    required this.label,
+    required this.totalSeconds,
+    required this.secondsLeft,
+    required this.running,
+  });
+
+  final String id;
+  final String label;
+  final int totalSeconds;
+  int secondsLeft;
+  bool running;
+}
+
+class _ParallelTimerDialog extends StatefulWidget {
+  const _ParallelTimerDialog({required this.defaultIndex});
+  final int defaultIndex;
+
+  @override
+  State<_ParallelTimerDialog> createState() => _ParallelTimerDialogState();
+}
+
+class _ParallelTimerDialogState extends State<_ParallelTimerDialog> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _minCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: 'Bếp ${widget.defaultIndex}');
+    _minCtrl = TextEditingController(text: '10');
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _minCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Thêm bộ hẹn giờ song song'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _nameCtrl,
+            decoration: const InputDecoration(labelText: 'Tên nồi / món (VD: Hầm canh)'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _minCtrl,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: 'Số phút'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Hủy')),
+        ElevatedButton(
+          onPressed: () {
+            final label = _nameCtrl.text.trim();
+            final mins = int.tryParse(_minCtrl.text.trim()) ?? 10;
+            Navigator.pop(context, (label: label, minutes: mins));
+          },
+          child: const Text('Bắt đầu'),
+        ),
+      ],
     );
   }
 }

@@ -275,11 +275,11 @@ public class ProfileService {
     public List<Map<String, Object>> getNewestUsers(UUID viewerId, int limit, String roleFilter) {
         int safeLimit = Math.max(1, Math.min(limit, 50));
         List<TaiKhoan> list = accountRepo.findNewestDiscoverable(viewerId, PageRequest.of(0, 60));
-        return list.stream()
+        List<TaiKhoan> filtered = list.stream()
                 .filter(u -> matchesRoleOrSpecialtyFilter(u, roleFilter))
                 .limit(safeLimit)
-                .map(u -> toUserCardDto(u, viewerId))
                 .toList();
+        return toUserCardDtosBatch(filtered, viewerId);
     }
 
     public List<Map<String, Object>> getSuggestedUsers(UUID viewerId, int limit) {
@@ -293,15 +293,15 @@ public class ProfileService {
                 : new HashSet<>(followRepo.findFollowingIds(viewerId));
 
         List<TaiKhoan> candidates = accountRepo.findNewestDiscoverable(viewerId, PageRequest.of(0, 60));
-        List<Map<String, Object>> result = new ArrayList<>();
+        List<TaiKhoan> picked = new ArrayList<>();
         for (TaiKhoan u : candidates) {
             if (viewerId != null && u.getId().equals(viewerId)) continue;
             if (alreadyFollowing.contains(u.getId())) continue;
             if (!matchesRoleOrSpecialtyFilter(u, roleFilter)) continue;
-            result.add(toUserCardDto(u, viewerId));
-            if (result.size() >= safeLimit) break;
+            picked.add(u);
+            if (picked.size() >= safeLimit) break;
         }
-        return result;
+        return toUserCardDtosBatch(picked, viewerId);
     }
 
     public List<Map<String, Object>> searchUsers(UUID viewerId, String query, int limit) {
@@ -314,11 +314,11 @@ public class ProfileService {
         }
         int safeLimit = Math.max(1, Math.min(limit, 50));
         List<TaiKhoan> list = accountRepo.searchDiscoverable(query.trim(), viewerId, PageRequest.of(0, 60));
-        return list.stream()
+        List<TaiKhoan> picked = list.stream()
                 .filter(u -> matchesRoleOrSpecialtyFilter(u, roleFilter))
                 .limit(safeLimit)
-                .map(u -> toUserCardDto(u, viewerId))
                 .toList();
+        return toUserCardDtosBatch(picked, viewerId);
     }
 
     private static boolean matchesRoleOrSpecialtyFilter(TaiKhoan u, String roleFilter) {
@@ -355,12 +355,55 @@ public class ProfileService {
         for (TaiKhoan tk : accountRepo.findAllById(ids)) {
             if (tk.isActive()) byId.put(tk.getId(), tk);
         }
-        List<Map<String, Object>> out = new ArrayList<>();
+        List<TaiKhoan> ordered = new ArrayList<>(ids.size());
         for (UUID id : ids) {
             TaiKhoan tk = byId.get(id);
-            if (tk != null) out.add(toUserCardDto(tk, viewerId));
+            if (tk != null) ordered.add(tk);
+        }
+        return toUserCardDtosBatch(ordered, viewerId);
+    }
+
+    public List<Map<String, Object>> toUserCardDtosBatch(List<TaiKhoan> users, UUID viewerId) {
+        if (users == null || users.isEmpty()) return Collections.emptyList();
+        if (users.size() == 1) {
+            return List.of(toUserCardDto(users.get(0), viewerId));
+        }
+        List<UUID> targetIds = users.stream().map(TaiKhoan::getId).filter(Objects::nonNull).toList();
+        Set<UUID> viewerFollowing = new HashSet<>();
+        Set<UUID> viewerFollowers = new HashSet<>();
+        if (viewerId != null && !targetIds.isEmpty()) {
+            List<UUID> fw = followRepo.findViewerFollowingAmong(viewerId, targetIds);
+            if (fw != null) viewerFollowing.addAll(fw);
+            List<UUID> mf = followRepo.findMutualFollowerIds(viewerId, targetIds);
+            if (mf != null) viewerFollowers.addAll(mf);
+        }
+        Map<UUID, Long> followerCounts = toCountMap(followRepo.countFollowersGrouped(targetIds));
+        Map<UUID, Long> postCounts = toCountMap(postRepo.countPublicPostsGrouped(targetIds));
+        Map<UUID, Long> recipeCounts = recipeRepo != null
+                ? toCountMap(recipeRepo.countPublicRecipesGrouped(targetIds))
+                : Collections.emptyMap();
+
+        List<Map<String, Object>> out = new ArrayList<>(users.size());
+        for (TaiKhoan u : users) {
+            boolean isFollowing = viewerId != null && !viewerId.equals(u.getId()) && viewerFollowing.contains(u.getId());
+            boolean isFollowedBy = viewerId != null && !viewerId.equals(u.getId()) && viewerFollowers.contains(u.getId());
+            long followersCount = followerCounts.getOrDefault(u.getId(), 0L);
+            long postsCount = postCounts.getOrDefault(u.getId(), 0L);
+            long recipesCount = recipeCounts.getOrDefault(u.getId(), 0L);
+            out.add(buildUserCardMap(u, isFollowing, isFollowedBy, followersCount, postsCount, recipesCount));
         }
         return out;
+    }
+
+    private static Map<UUID, Long> toCountMap(List<Object[]> rows) {
+        if (rows == null || rows.isEmpty()) return Collections.emptyMap();
+        Map<UUID, Long> map = new HashMap<>(rows.size() * 2);
+        for (Object[] row : rows) {
+            if (row != null && row.length >= 2 && row[0] instanceof UUID id && row[1] instanceof Number cnt) {
+                map.put(id, cnt.longValue());
+            }
+        }
+        return map;
     }
 
     public Map<String, Object> toUserCardDto(TaiKhoan u, UUID viewerId) {
@@ -371,6 +414,17 @@ public class ProfileService {
         long followersCount = followRepo.countByIdFollowingId(u.getId());
         long postsCount = postRepo.countByAuthorIdAndPrivacy(u.getId(), "public");
         long recipesCount = recipeRepo != null ? recipeRepo.countByAuthorIdAndPrivacy(u.getId(), "public") : 0L;
+        return buildUserCardMap(u, isFollowing, isFollowedBy, followersCount, postsCount, recipesCount);
+    }
+
+    private static Map<String, Object> buildUserCardMap(
+            TaiKhoan u,
+            boolean isFollowing,
+            boolean isFollowedBy,
+            long followersCount,
+            long postsCount,
+            long recipesCount
+    ) {
 
         Map<String, Object> m = new HashMap<>();
         m.put("id", u.getId().toString());

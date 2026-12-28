@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,7 +37,16 @@ public class RecipeImageCurationService {
 
     private static final double MIN_SEARCH_VISION_CONFIDENCE = 0.70;
     private static final double MIN_AI_GEN_VISION_CONFIDENCE = 0.65;
+    private static final long NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000L;
     private static final List<String> ACTIVE_STATUSES = List.of(STATUS_VERIFIED, STATUS_PENDING);
+
+    private final Map<UUID, CompletableFuture<CurationResult>> inFlightCurations = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> failedCooldownUntil = new ConcurrentHashMap<>();
+    private final ExecutorService curationExecutor = Executors.newFixedThreadPool(3, r -> {
+        Thread t = new Thread(r, "smartcook-img-curator");
+        t.setDaemon(true);
+        return t;
+    });
 
     private static final Set<String> PANTRY_SEASONINGS = Set.of(
             "muối", "đường", "tiêu", "tiêu xay", "nước mắm", "dầu ăn",
@@ -82,10 +92,18 @@ public class RecipeImageCurationService {
     public int detectAndMarkBrokenImages() {
         int brokenCount = 0;
         List<AnhCongThuc> primaries = imageRepo.findByVerificationStatus(STATUS_VERIFIED);
+        Set<String> recipeFiles = imageService.listAccessibleFilesForPrefix("/api/recipes/images/");
+        Set<String> lessonFiles = imageService.listAccessibleFilesForPrefix("/api/learning/images/");
+        Set<String> fridgeFiles = imageService.listAccessibleFilesForPrefix("/api/fridge/images/");
+        boolean canUseFastSet = !recipeFiles.isEmpty() || !lessonFiles.isEmpty() || !fridgeFiles.isEmpty();
+
         for (AnhCongThuc img : primaries) {
             String url = img.getImageUrl();
             boolean isUpload = url != null && url.startsWith("/api/recipes/images/");
-            if (isUpload && !imageService.isLocalUploadAccessible(url)) {
+            boolean accessible = !isUpload || (canUseFastSet
+                    ? imageService.isLocalUploadAccessibleFast(url, recipeFiles, lessonFiles, fridgeFiles)
+                    : imageService.isLocalUploadAccessible(url));
+            if (isUpload && !accessible && url != null) {
                 img.setVerificationStatus(STATUS_BROKEN);
                 img.setPrimary(false);
                 img.setMismatchReasons("Tệp ảnh trên máy chủ đã bị xóa hoặc không truy cập được.");
@@ -111,11 +129,59 @@ public class RecipeImageCurationService {
     /**
      * Quy trình khép kín cho 1 công thức: Cache VERIFIED -> Search + Vision -> AI Gen + Vision -> Placeholder.
      * Không bọc @Transactional quanh các lời gọi HTTP ngoài để tránh giữ khóa DB lâu.
+     * Chống gọi trùng cùng lúc (in-flight dedup) và tránh gọi lại liên tục khi vừa thất bại (negative cache 5 phút).
      */
     public CurationResult curateRecipeImage(CongThuc recipe, boolean forceRefresh, boolean allowAiGeneration) {
         if (recipe == null || recipe.getId() == null) {
             throw new IllegalArgumentException("Công thức không hợp lệ.");
         }
+        UUID recipeId = recipe.getId();
+        if (!forceRefresh) {
+            Long cooldown = failedCooldownUntil.get(recipeId);
+            if (cooldown != null && System.currentTimeMillis() < cooldown) {
+                return new CurationResult(
+                        recipeId, recipe.getName(), STATUS_PENDING, null, null, null, null, null,
+                        false, false, 0,
+                        "Tạm hoãn tìm ảnh lại trong vài phút để tránh quá tải — đang giữ placeholder an toàn."
+                );
+            }
+        } else {
+            failedCooldownUntil.remove(recipeId);
+        }
+
+        CompletableFuture<CurationResult> ownedFuture = new CompletableFuture<>();
+        CompletableFuture<CurationResult> existingFlight = inFlightCurations.putIfAbsent(recipeId, ownedFuture);
+        if (existingFlight != null) {
+            try {
+                return existingFlight.get(30, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                return new CurationResult(
+                        recipeId, recipe.getName(), STATUS_PENDING, null, null, null, null, null,
+                        false, false, 0,
+                        "Đang có tiến trình khác xử lý ảnh món này."
+                );
+            }
+        }
+
+        try {
+            CurationResult res = executeCurateRecipeImage(recipe, forceRefresh, allowAiGeneration);
+            if (STATUS_VERIFIED.equals(res.verificationStatus())) {
+                failedCooldownUntil.remove(recipeId);
+            } else if (!forceRefresh) {
+                failedCooldownUntil.put(recipeId, System.currentTimeMillis() + NEGATIVE_CACHE_TTL_MS);
+            }
+            ownedFuture.complete(res);
+            return res;
+        } catch (Throwable t) {
+            ownedFuture.completeExceptionally(t);
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        } finally {
+            inFlightCurations.remove(recipeId, ownedFuture);
+        }
+    }
+
+    private CurationResult executeCurateRecipeImage(CongThuc recipe, boolean forceRefresh, boolean allowAiGeneration) {
         List<String> mainIngredients = extractMainIngredients(recipe);
         String cookingMethod = inferCookingMethod(recipe);
 
@@ -292,22 +358,21 @@ public class RecipeImageCurationService {
                         syncPrimaryToRecipe(recipe, savedAi);
                         return toResult(recipe, savedAi, true, rejectedCount,
                                 "Đã tạo ảnh minh họa AI và qua bước kiểm tra AI Vision.");
-                    } else {
-                        saveAuditHistoryRecord(
-                                recipe.getId(),
-                                files.imageUrl(),
-                                files.thumbnailUrl(),
-                                files.storageKey(),
-                                "GEMINI_IMAGE:" + gen.modelUsed(),
-                                TYPE_AI_GENERATED,
-                                null,
-                                "Ảnh minh họa được tạo bằng AI SmartCook (chờ duyệt)",
-                                "AI Illustration • Chưa đạt ngưỡng tự động duyệt",
-                                aiAudit.available() ? STATUS_REJECTED : STATUS_PENDING,
-                                aiAudit,
-                                false
-                        );
                     }
+                    saveAuditHistoryRecord(
+                            recipe.getId(),
+                            files.imageUrl(),
+                            files.thumbnailUrl(),
+                            files.storageKey(),
+                            "GEMINI_IMAGE:" + gen.modelUsed(),
+                            TYPE_AI_GENERATED,
+                            null,
+                            "Ảnh minh họa được tạo bằng AI SmartCook (chờ duyệt)",
+                            "AI Illustration • Chưa đạt ngưỡng tự động duyệt",
+                            aiAudit.available() ? STATUS_REJECTED : STATUS_PENDING,
+                            aiAudit,
+                            false
+                    );
                 } catch (Exception e) {
                     log.warn("Failed saving AI generated image for '{}': {}", recipe.getName(), e.getMessage());
                 }
@@ -460,15 +525,26 @@ public class RecipeImageCurationService {
     public List<CurationResult> curatePendingRecipes(int maxRecipes, boolean allowAiGeneration) {
         int cap = Math.max(1, Math.min(20, maxRecipes));
         detectAndMarkBrokenImages();
-        List<CongThuc> all = recipeRepo.findAll();
-        List<CurationResult> results = new ArrayList<>();
-        for (CongThuc r : all) {
-            if (results.size() >= cap) break;
-            if (!STATUS_VERIFIED.equalsIgnoreCase(r.getVerificationStatus())
-                    || r.getImageUrl() == null
-                    || r.getImageUrl().isBlank()) {
-                results.add(curateRecipeImage(r, false, allowAiGeneration));
-            }
+        List<CongThuc> pending = recipeRepo.findAll().stream()
+                .filter(r -> !STATUS_VERIFIED.equalsIgnoreCase(r.getVerificationStatus())
+                        || r.getImageUrl() == null
+                        || r.getImageUrl().isBlank())
+                .limit(cap)
+                .toList();
+        if (pending.isEmpty()) return List.of();
+        if (pending.size() == 1) {
+            return List.of(curateRecipeImage(pending.get(0), false, allowAiGeneration));
+        }
+        List<CompletableFuture<CurationResult>> futures = pending.stream()
+                .map(r -> CompletableFuture.supplyAsync(
+                        () -> curateRecipeImage(r, false, allowAiGeneration),
+                        curationExecutor))
+                .toList();
+        List<CurationResult> results = new ArrayList<>(futures.size());
+        for (CompletableFuture<CurationResult> f : futures) {
+            try {
+                results.add(f.get(45, TimeUnit.SECONDS));
+            } catch (Exception ignored) { }
         }
         return results;
     }
@@ -477,6 +553,10 @@ public class RecipeImageCurationService {
     public Map<String, Object> buildAuditReport() {
         List<CongThuc> recipes = recipeRepo.findAll();
         List<AnhCongThuc> allImages = imageRepo.findAll();
+        Set<String> recipeFiles = imageService.listAccessibleFilesForPrefix("/api/recipes/images/");
+        Set<String> lessonFiles = imageService.listAccessibleFilesForPrefix("/api/learning/images/");
+        Set<String> fridgeFiles = imageService.listAccessibleFilesForPrefix("/api/fridge/images/");
+        boolean canUseFastSet = !recipeFiles.isEmpty() || !lessonFiles.isEmpty() || !fridgeFiles.isEmpty();
 
         int verifiedRecipes = 0;
         int missingOrPendingRecipes = 0;
@@ -486,7 +566,9 @@ public class RecipeImageCurationService {
         for (CongThuc r : recipes) {
             String url = r.getImageUrl();
             boolean isUpload = url != null && url.startsWith("/api/recipes/images/");
-            boolean accessible = !isUpload || imageService.isLocalUploadAccessible(url);
+            boolean accessible = !isUpload || (canUseFastSet
+                    ? imageService.isLocalUploadAccessibleFast(url, recipeFiles, lessonFiles, fridgeFiles)
+                    : imageService.isLocalUploadAccessible(url));
             if (!accessible) {
                 inaccessibleVerifiedFiles++;
             }

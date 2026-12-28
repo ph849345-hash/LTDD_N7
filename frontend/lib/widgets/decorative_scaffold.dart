@@ -92,22 +92,29 @@ class DecorativeScaffold extends StatelessWidget {
             ),
           ),
 
-          // Lớp 2: họa tiết trang trí theo mùa (phía sau nội dung)
-          if (showDecoration)
+          // Lớp 2: họa tiết trang trí theo mùa (phía sau nội dung, cô lập RepaintBoundary)
+          if (showDecoration && decorationOpacity > 0.0)
             Positioned.fill(
               child: IgnorePointer(
-                child: Opacity(
-                  opacity: decorationOpacity,
-                  child: AnimatedThemeDecoration(
-                    season: season,
-                    palette: palette,
-                  ),
+                child: RepaintBoundary(
+                  child: decorationOpacity >= 0.999
+                      ? AnimatedThemeDecoration(
+                          season: season,
+                          palette: palette,
+                        )
+                      : Opacity(
+                          opacity: decorationOpacity,
+                          child: AnimatedThemeDecoration(
+                            season: season,
+                            palette: palette,
+                          ),
+                        ),
                 ),
               ),
             ),
 
-          // Lớp 3: nội dung thực
-          Positioned.fill(child: body),
+          // Lớp 3: nội dung thực (chia sẻ BackdropGroup để gộp pass blur cho các card đồng cấp)
+          Positioned.fill(child: BackdropGroup(child: body)),
         ],
       ),
     );

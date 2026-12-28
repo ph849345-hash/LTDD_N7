@@ -1046,7 +1046,12 @@ class _CommentPendingThumbState extends State<_CommentPendingThumb> {
                   future: _bytesFuture,
                   builder: (_, snap) {
                     if (snap.hasData && snap.data!.isNotEmpty) {
-                      return Image.memory(snap.data!, fit: BoxFit.cover);
+                      return Image.memory(
+                        snap.data!,
+                        cacheWidth: 200,
+                        cacheHeight: 200,
+                        fit: BoxFit.cover,
+                      );
                     }
                     return Center(
                       child: SizedBox(

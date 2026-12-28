@@ -11,6 +11,7 @@ import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/server_connection_sheet.dart';
 import '../widgets/smartcook_media_cache.dart';
 import 'community_hub_sheets.dart';
 import 'family_personalization_screen.dart';
@@ -34,15 +35,44 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
+  int _sig = 0;
+
+  int _computeSignature() {
+    final s = widget.state;
+    return Object.hash(
+      s.displayName,
+      s.effectiveMyProfile.avatarUrl,
+      s.email,
+      s.phoneNumber,
+      s.phoneVerified,
+      s.isVip,
+      s.userExp,
+      s.seasonalTheme.key,
+      s.themePreference,
+      s.motionEnabled,
+      s.liquidGlassEnabled,
+      s.smartNavEnabled,
+      s.performanceMode,
+      s.familyServingCount,
+      s.unreadNotificationsCount,
+      s.preferredPostPrivacy,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _sig = _computeSignature();
     widget.state.addListener(_onChange);
   }
 
   void _onChange() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final next = _computeSignature();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
   }
 
   @override
@@ -307,6 +337,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             value: state.demoMode ? 'Demo Mode (Ngoại tuyến)' : 'Connected API',
             valueColor: state.demoMode ? c.warning : c.success,
           ),
+          if (!state.demoMode) ...[
+            const SizedBox(height: 8),
+            _SecurityInfoLine(label: 'Máy chủ Backend', value: state.serverUrl),
+          ],
           const SizedBox(height: 8),
           _SecurityInfoLine(
             label: 'Chủ đề đang áp dụng',
@@ -315,6 +349,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
       actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.pop(context);
+            ServerConnectionSheet.show(context, state: state);
+          },
+          child: const Text('Đổi IP máy chủ'),
+        ),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Đóng')),
       ],
     );
@@ -636,6 +677,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: 'Điều khoản & Chính sách quyền riêng tư',
             subtitle: 'Cam kết bảo vệ dữ liệu tài khoản, ảnh tủ lạnh & bài viết cá nhân',
             onTap: () => _openTermsAndPrivacySheet(context),
+          ),
+          _SettingsItemEntry.action(
+            keywords: 'may chu ket noi server ip zerotier lan wifi dong bo',
+            icon: 'globe',
+            accentColor: state.demoMode ? c.warning : c.success,
+            title: 'Máy chủ & Đồng bộ (ZeroTier / LAN)',
+            subtitle: state.demoMode
+                ? 'Chưa kết nối Backend • Chạm để nhập IP ZeroTier'
+                : 'Đang kết nối: ${state.serverUrl}',
+            trailingBadge: state.demoMode ? 'Demo' : 'Live',
+            onTap: () => ServerConnectionSheet.show(context, state: state),
           ),
           _SettingsItemEntry.action(
             keywords: 'phien ban ung dung smartcook version ket noi api demo',
@@ -1261,7 +1313,11 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
                       width: double.infinity,
                       color: c.primarySoft,
                       child: _newCoverBytes != null
-                          ? Image.memory(_newCoverBytes!, fit: BoxFit.cover)
+                          ? Image.memory(
+                              _newCoverBytes!,
+                              cacheWidth: 960,
+                              fit: BoxFit.cover,
+                            )
                           : (profile.coverUrl != null && profile.coverUrl!.isNotEmpty)
                               ? SmartCookFoodImage(
                                   imagePath: profile.coverUrl!,
@@ -1296,6 +1352,8 @@ class _PersonalInfoEditScreenState extends State<PersonalInfoEditScreen> {
                                 _newAvatarBytes!,
                                 width: 62,
                                 height: 62,
+                                cacheWidth: 180,
+                                cacheHeight: 180,
                                 fit: BoxFit.cover,
                               ),
                             )

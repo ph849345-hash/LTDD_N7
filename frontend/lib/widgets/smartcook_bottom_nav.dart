@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import '../core/app_theme.dart';
 import 'liquid_glass.dart';
 import 'sc_icon.dart';
@@ -14,10 +15,11 @@ class SmartCookNavItem {
   final String label;
 }
 
-/// Thanh điều hướng thông minh dạng viên thuốc nổi (không có lớp nền phía sau):
+/// Thanh điều hướng thông minh dạng viên thuốc nổi với **viên kính Liquid Glass trượt liên tục**:
 /// - Khi [smartExpandable] bật: thu gọn chỉ hiện nút trung tâm (Thực đơn),
 ///   chạm vào sẽ mở ra 2 bên đầy đủ 5 mục; chọn xong tự thu gọn lại.
-/// - Khi [smartExpandable] tắt: luôn hiển thị đầy đủ thanh 5 mục với viên chọn trượt.
+/// - Khi [smartExpandable] tắt: luôn hiển thị đầy đủ thanh 5 mục với viên kính tròn/viên thuốc
+///   trượt vật lý lò xo liên tục giữa các tab mà không xê dịch icon hay làm render lại toàn app.
 class SmartCookBottomNavigation extends StatefulWidget {
   const SmartCookBottomNavigation({
     super.key,
@@ -39,8 +41,33 @@ class SmartCookBottomNavigation extends StatefulWidget {
       _SmartCookBottomNavigationState();
 }
 
-class _SmartCookBottomNavigationState extends State<SmartCookBottomNavigation> {
+class _SmartCookBottomNavigationState extends State<SmartCookBottomNavigation>
+    with SingleTickerProviderStateMixin {
   bool _expanded = false;
+  late final AnimationController _orbController;
+  static const SpringDescription _orbSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 340.0,
+    damping: 27.5,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _orbController = AnimationController.unbounded(
+      vsync: this,
+      value: widget.currentIndex.toDouble(),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!context.scMotion.enabled && _orbController.isAnimating) {
+      _orbController.stop();
+      _orbController.value = widget.currentIndex.toDouble();
+    }
+  }
 
   @override
   void didUpdateWidget(covariant SmartCookBottomNavigation oldWidget) {
@@ -48,6 +75,26 @@ class _SmartCookBottomNavigationState extends State<SmartCookBottomNavigation> {
     if (!widget.smartExpandable && _expanded) {
       _expanded = false;
     }
+    final target = widget.currentIndex.toDouble();
+    final motionEnabled = SmartCookMotionScope.read(context).enabled;
+    if (!motionEnabled) {
+      _orbController.stop();
+      _orbController.value = target;
+    } else if (oldWidget.currentIndex != widget.currentIndex) {
+      final sim = SpringSimulation(
+        _orbSpring,
+        _orbController.value,
+        target,
+        _orbController.velocity,
+      );
+      _orbController.animateWith(sim);
+    }
+  }
+
+  @override
+  void dispose() {
+    _orbController.dispose();
+    super.dispose();
   }
 
   void _handleCenterTap() {
@@ -245,76 +292,90 @@ class _SmartCookBottomNavigationState extends State<SmartCookBottomNavigation> {
     final innerWidth = totalWidth - 10;
     final itemWidth = innerWidth / count;
     final glassActive = context.scGlass.enabled;
+    final double baseOrbWidth = math.min(itemWidth - 2.0, 74.0).clamp(46.0, itemWidth);
+    const double baseOrbHeight = 54.0;
+
     return Padding(
       key: const ValueKey('smart-nav-expanded'),
       padding: const EdgeInsets.all(5),
       child: Stack(
+        alignment: Alignment.centerLeft,
+        clipBehavior: Clip.none,
         children: [
-          AnimatedPositioned(
-            duration: motion.ms(280),
-            curve: motion.curve(Curves.easeOutCubic),
-            left: widget.currentIndex * itemWidth,
-            top: 0,
-            bottom: 0,
-            width: itemWidth,
-            child: glassActive
-                ? LiquidGlassBox(
-                    level: LiquidGlassLevel.premium,
-                    useBackdropFilter: false,
-                    tintColor: c.isDark
-                        ? Color.lerp(c.navSelectedBg, c.primary, 0.24)!
-                        : Color.lerp(c.navSelectedBg, Colors.white, 0.28)!,
-                    borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                    borderColor: c.primary.withValues(alpha: c.isDark ? 0.52 : 0.45),
-                    child: const SizedBox.expand(),
-                  )
-                : Container(
-                    decoration: BoxDecoration(
-                      color: c.navSelectedBg,
-                      borderRadius: BorderRadius.circular(SmartCookRadius.pill),
-                    ),
+          // Viên kính Liquid Glass trượt liên tục theo vật lý lò xo giữa các mục
+          RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: _orbController,
+              builder: (context, _) {
+                final pos = _orbController.value.clamp(0.0, (count - 1).toDouble());
+                final velocity = motion.enabled ? _orbController.velocity.abs() : 0.0;
+                final stretch = (velocity * 0.018).clamp(0.0, 0.24);
+                final double orbWidth = (baseOrbWidth * (1.0 + stretch))
+                    .clamp(baseOrbWidth, itemWidth * 1.18)
+                    .toDouble();
+                final double orbHeight = baseOrbHeight * (1.0 - stretch * 0.08);
+                final double centerX = (pos + 0.5) * itemWidth;
+                final double maxLeft = math.max<double>(0.0, innerWidth - orbWidth);
+                final double left = (centerX - orbWidth * 0.5).clamp(0.0, maxLeft).toDouble();
+
+                return Transform.translate(
+                  offset: Offset(left, 0),
+                  child: _SlidingGlassOrb(
+                    key: const ValueKey('smart-nav-sliding-orb'),
+                    width: orbWidth,
+                    height: orbHeight,
+                    glassActive: glassActive,
+                    colors: c,
                   ),
+                );
+              },
+            ),
           ),
           Row(
             children: List.generate(count, (i) {
               final item = widget.items[i];
               final active = i == widget.currentIndex;
               return Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _handleItemTap(i),
-                  child: SizedBox(
-                    height: double.infinity,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        AnimatedScale(
-                          scale: (active && motion.enabled) ? 1.08 : 1.0,
-                          duration: motion.ms(220),
-                          curve: motion.curve(Curves.easeOutBack),
-                          child: SmartCookSvgIcon(
-                            item.icon,
-                            size: 20,
-                            selected: active,
-                            color: c.navUnselectedFg,
-                            selectedColor: c.navSelectedFg,
+                child: Semantics(
+                  button: true,
+                  selected: active,
+                  label: item.label,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _handleItemTap(i),
+                    child: SizedBox(
+                      height: double.infinity,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          AnimatedScale(
+                            scale: (active && motion.enabled) ? 1.09 : 1.0,
+                            duration: motion.ms(220),
+                            curve: motion.curve(Curves.easeOutBack),
+                            child: SmartCookSvgIcon(
+                              item.icon,
+                              size: 20,
+                              selected: active,
+                              color: c.navUnselectedFg,
+                              selectedColor: c.navSelectedFg,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 3),
-                        AnimatedDefaultTextStyle(
-                          duration: motion.ms(200),
-                          style: t.caption.copyWith(
-                            fontSize: 10.5,
-                            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                            color: active ? c.navSelectedFg : c.navUnselectedFg,
+                          const SizedBox(height: 3),
+                          AnimatedDefaultTextStyle(
+                            duration: motion.ms(180),
+                            style: t.caption.copyWith(
+                              fontSize: 10.5,
+                              fontWeight: active ? FontWeight.w800 : FontWeight.w500,
+                              color: active ? c.navSelectedFg : c.navUnselectedFg,
+                            ),
+                            child: Text(
+                              item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                          child: Text(
-                            item.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -322,6 +383,100 @@ class _SmartCookBottomNavigationState extends State<SmartCookBottomNavigation> {
             }),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Viên kính nổi trượt giữa các mục: dùng transform + gradient nhẹ (không tạo thêm BackdropFilter)
+/// để đạt 60fps trên mọi thiết bị và luôn rõ tương phản ở cả Sáng/Tối & 36 Theme.
+class _SlidingGlassOrb extends StatelessWidget {
+  const _SlidingGlassOrb({
+    super.key,
+    required this.width,
+    required this.height,
+    required this.glassActive,
+    required this.colors,
+  });
+
+  final double width;
+  final double height;
+  final bool glassActive;
+  final SmartCookColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+    final radius = BorderRadius.circular(999);
+
+    if (!glassActive) {
+      return Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          color: c.navSelectedBg,
+          borderRadius: radius,
+          border: Border.all(
+            color: c.primary.withValues(alpha: c.isDark ? 0.45 : 0.25),
+            width: 1.0,
+          ),
+        ),
+      );
+    }
+
+    final topSurface = c.isDark
+        ? Color.lerp(const Color(0xFF1A222E), c.primary, 0.30)!
+            .withValues(alpha: 0.78)
+        : Color.lerp(Colors.white, c.primarySoft, 0.44)!.withValues(alpha: 0.76);
+    final bottomSurface = c.isDark
+        ? Color.lerp(const Color(0xFF10161F), c.navSelectedBg, 0.56)!
+            .withValues(alpha: 0.84)
+        : Color.lerp(c.navSelectedBg, c.accent, 0.14)!.withValues(alpha: 0.68);
+    final rimColor = c.isDark
+        ? Color.lerp(Colors.white, c.primary, 0.45)!.withValues(alpha: 0.46)
+        : Color.lerp(Colors.white, c.primary, 0.26)!.withValues(alpha: 0.86);
+
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [topSurface, bottomSurface],
+        ),
+        border: Border.all(color: rimColor, width: 1.15),
+        boxShadow: [
+          BoxShadow(
+            color: c.primary.withValues(alpha: c.isDark ? 0.32 : 0.18),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: c.isDark ? 0.26 : 0.05),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Container(
+          height: height * 0.32,
+          margin: const EdgeInsets.fromLTRB(6, 2, 6, 0),
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.white.withValues(alpha: c.isDark ? 0.18 : 0.44),
+                Colors.transparent,
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

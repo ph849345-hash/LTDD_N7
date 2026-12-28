@@ -10,4 +10,8 @@ public interface DiChoRepository extends JpaRepository<DanhSachDiCho, UUID> {
     List<DanhSachDiCho> findByAccountIdAndBoughtTrue(UUID accountId);
     void deleteByAccountId(UUID accountId);
     void deleteByAccountIdAndBoughtTrue(UUID accountId);
+    List<DanhSachDiCho> findByFamilyGroupIdOrderByCreatedAtDesc(UUID familyGroupId);
+    List<DanhSachDiCho> findByFamilyGroupIdAndBoughtTrue(UUID familyGroupId);
+    void deleteByFamilyGroupId(UUID familyGroupId);
+    void deleteByFamilyGroupIdAndBoughtTrue(UUID familyGroupId);
 }

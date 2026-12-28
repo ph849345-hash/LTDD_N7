@@ -12,6 +12,8 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.fridge.FridgeController;
 import vn.smartcook.fridge.NguyenLieuRepository;
 import vn.smartcook.fridge.NguyenLieuTuLanh;
+import vn.smartcook.kitchen.FamilyGroupService;
+import vn.smartcook.kitchen.FamilySyncEventService;
 import vn.smartcook.nutrition.NutritionFoodService;
 
 @RestController
@@ -20,6 +22,24 @@ public class ShoppingController {
     private final DiChoRepository shoppingRepo;
     private final NguyenLieuRepository fridgeRepo;
     private final NutritionFoodService nutritionFoodService;
+    private FamilyGroupService familyGroupService;
+    private FamilySyncEventService syncEventService;
+
+    @Autowired(required = false)
+    public void setSyncEventService(FamilySyncEventService syncEventService) {
+        this.syncEventService = syncEventService;
+    }
+
+    private void publishShoppingSync(UUID actorId, UUID groupId, String action, String summary) {
+        if (syncEventService == null) return;
+        UUID channel = groupId != null ? groupId : actorId;
+        syncEventService.publishToChannel(channel, actorId, "shopping", action, summary);
+    }
+
+    @Autowired(required = false)
+    public void setFamilyGroupService(FamilyGroupService familyGroupService) {
+        this.familyGroupService = familyGroupService;
+    }
 
     public ShoppingController(DiChoRepository shoppingRepo, NguyenLieuRepository fridgeRepo) {
         this(shoppingRepo, fridgeRepo, null);
@@ -36,11 +56,24 @@ public class ShoppingController {
         this.nutritionFoodService = nutritionFoodService;
     }
 
+    private UUID resolveGroupId(UUID accountId) {
+        return familyGroupService != null
+                ? familyGroupService.resolveActiveGroupId(accountId).orElse(null)
+                : null;
+    }
+
+    private List<DanhSachDiCho> loadShoppingByScope(UUID accountId) {
+        UUID groupId = resolveGroupId(accountId);
+        return groupId != null
+                ? shoppingRepo.findByFamilyGroupIdOrderByCreatedAtDesc(groupId)
+                : shoppingRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
+    }
+
     @GetMapping("/items")
     public Map<String, Object> listItems(HttpServletRequest request) {
         UUID accountId = requireAccountId(request);
         // Trả món mới thêm lên đầu để người dùng thấy ngay khi vừa thêm từ công thức
-        List<DanhSachDiCho> items = shoppingRepo.findByAccountIdOrderByCreatedAtDesc(accountId);
+        List<DanhSachDiCho> items = loadShoppingByScope(accountId);
         List<Map<String, Object>> list = items.stream().map(this::toDto).toList();
         return Map.of("items", list);
     }
@@ -75,6 +108,7 @@ public class ShoppingController {
 
         DanhSachDiCho item = new DanhSachDiCho();
         item.setAccountId(accountId);
+        item.setFamilyGroupId(resolveGroupId(accountId));
         item.setName(cleanName);
         item.setAmount(BigDecimal.valueOf(safeAmt));
         item.setUnit(cleanUnit);
@@ -88,6 +122,7 @@ public class ShoppingController {
         item.setBought(false);
 
         item = shoppingRepo.save(item);
+        publishShoppingSync(accountId, item.getFamilyGroupId(), "add", "Đã thêm " + item.getName() + " vào Đi chợ");
         return Map.of("item", toDto(item));
     }
 
@@ -98,6 +133,7 @@ public class ShoppingController {
         DanhSachDiCho item = findOwnedItem(id, accountId);
         item.setBought(!item.isBought());
         shoppingRepo.save(item);
+        publishShoppingSync(accountId, item.getFamilyGroupId(), "toggle", item.getName() + (item.isBought() ? " đã mua" : " bỏ mua"));
         return Map.of("item", toDto(item));
     }
 
@@ -123,6 +159,7 @@ public class ShoppingController {
             }
         }
         shoppingRepo.save(item);
+        publishShoppingSync(accountId, item.getFamilyGroupId(), "price", "Đã cập nhật giá " + item.getName());
         return Map.of("item", toDto(item));
     }
 
@@ -156,6 +193,7 @@ public class ShoppingController {
             }
         }
         shoppingRepo.save(item);
+        publishShoppingSync(accountId, item.getFamilyGroupId(), "update", "Đã sửa " + item.getName());
         return Map.of("item", toDto(item));
     }
 
@@ -164,7 +202,10 @@ public class ShoppingController {
     public Map<String, String> deleteItem(@PathVariable UUID id, HttpServletRequest request) {
         UUID accountId = requireAccountId(request);
         DanhSachDiCho item = findOwnedItem(id, accountId);
+        UUID grp = item.getFamilyGroupId();
+        String itemName = item.getName();
         shoppingRepo.delete(item);
+        publishShoppingSync(accountId, grp, "delete", "Đã xóa " + itemName);
         return Map.of("message", "Đã xóa khỏi danh sách đi chợ.");
     }
 
@@ -175,11 +216,16 @@ public class ShoppingController {
             HttpServletRequest request
     ) {
         UUID accountId = requireAccountId(request);
+        UUID groupId = resolveGroupId(accountId);
         if (boughtOnly) {
-            shoppingRepo.deleteByAccountIdAndBoughtTrue(accountId);
+            if (groupId != null) shoppingRepo.deleteByFamilyGroupIdAndBoughtTrue(groupId);
+            else shoppingRepo.deleteByAccountIdAndBoughtTrue(accountId);
+            publishShoppingSync(accountId, groupId, "clear_bought", "Đã xóa các món đã mua");
             return Map.of("cleared", true, "message", "Đã xóa các món đã mua khỏi danh sách đi chợ.");
         }
-        shoppingRepo.deleteByAccountId(accountId);
+        if (groupId != null) shoppingRepo.deleteByFamilyGroupId(groupId);
+        else shoppingRepo.deleteByAccountId(accountId);
+        publishShoppingSync(accountId, groupId, "clear_all", "Đã dọn sạch danh sách đi chợ");
         return Map.of("cleared", true, "message", "Đã dọn sạch toàn bộ danh sách đi chợ.");
     }
 
@@ -187,14 +233,19 @@ public class ShoppingController {
     @Transactional
     public Map<String, Object> addBoughtToFridge(HttpServletRequest request) {
         UUID accountId = requireAccountId(request);
-        List<DanhSachDiCho> boughtItems = shoppingRepo.findByAccountIdAndBoughtTrue(accountId);
+        UUID groupId = resolveGroupId(accountId);
+        List<DanhSachDiCho> boughtItems = groupId != null
+                ? shoppingRepo.findByFamilyGroupIdAndBoughtTrue(groupId)
+                : shoppingRepo.findByAccountIdAndBoughtTrue(accountId);
         if (boughtItems.isEmpty()) {
             return Map.of("addedCount", 0, "message", "Chưa có nguyên liệu nào được đánh dấu đã mua.");
         }
 
         LocalDate today = LocalDate.now();
         List<NguyenLieuTuLanh> existingFridge = new ArrayList<>(
-                fridgeRepo.findByAccountIdOrderByExpiryDateAsc(accountId)
+                groupId != null
+                        ? fridgeRepo.findByFamilyGroupIdOrderByExpiryDateAsc(groupId)
+                        : fridgeRepo.findByAccountIdOrderByExpiryDateAsc(accountId)
         );
         int count = 0;
         for (DanhSachDiCho b : boughtItems) {
@@ -227,6 +278,7 @@ public class ShoppingController {
             } else {
                 NguyenLieuTuLanh fridgeItem = new NguyenLieuTuLanh();
                 fridgeItem.setAccountId(accountId);
+                fridgeItem.setFamilyGroupId(groupId);
                 fridgeItem.setName(b.getName());
                 fridgeItem.setQuantity(b.getAmount());
                 fridgeItem.setUnit(b.getUnit());
@@ -241,6 +293,7 @@ public class ShoppingController {
         }
 
         shoppingRepo.deleteAll(boughtItems);
+        publishShoppingSync(accountId, groupId, "transfer", "Đã chuyển " + count + " món vào tủ lạnh");
         return Map.of("addedCount", count, "message", "Đã chuyển " + count + " nguyên liệu vào tủ lạnh thành công.");
     }
 
@@ -271,8 +324,7 @@ public class ShoppingController {
     @Transactional
     public Map<String, Object> syncSmartShopping(@RequestBody Map<String, Object> body, HttpServletRequest request) {
         UUID accountId = requireAccountId(request);
-        Object rawItems = body != null ? body.get("items") : null;
-        if (!(rawItems instanceof List<?> list)) {
+        if (body == null || !(body.get("items") instanceof List<?> list)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Danh sách nguyên liệu đồng bộ không hợp lệ.");
         }
         String sourceType = normalizeSourceType(body.get("sourceType") != null ? body.get("sourceType").toString() : "meal_plan");
@@ -307,7 +359,8 @@ public class ShoppingController {
             boolean deductFridge
     ) {
         String safeSource = normalizeSourceType(sourceType);
-        List<DanhSachDiCho> existingAll = new ArrayList<>(shoppingRepo.findByAccountIdOrderByCreatedAtDesc(accountId));
+        UUID groupId = resolveGroupId(accountId);
+        List<DanhSachDiCho> existingAll = new ArrayList<>(loadShoppingByScope(accountId));
         if (replaceSameSource && !"manual".equals(safeSource)) {
             List<DanhSachDiCho> toRemove = existingAll.stream()
                     .filter(i -> !i.isBought() && safeSource.equalsIgnoreCase(i.getSourceType()))
@@ -349,7 +402,9 @@ public class ShoppingController {
         // 2. Trừ tồn kho tủ lạnh thực tế nếu bật và đơn vị quy đổi được đáng tin cậy
         LocalDate today = LocalDate.now();
         List<NguyenLieuTuLanh> fridgeItems = deductFridge
-                ? fridgeRepo.findByAccountIdOrderByExpiryDateAsc(accountId).stream()
+                ? (groupId != null
+                        ? fridgeRepo.findByFamilyGroupIdOrderByExpiryDateAsc(groupId)
+                        : fridgeRepo.findByAccountIdOrderByExpiryDateAsc(accountId)).stream()
                         .filter(f -> f.getExpiryDate() == null || !f.getExpiryDate().isBefore(today))
                         .toList()
                 : List.of();
@@ -379,10 +434,9 @@ public class ShoppingController {
                             consumeInFridgeUnit.ifPresent(c -> remainingFridgePool.put(f.getId(), avail.subtract(c).max(BigDecimal.ZERO)));
                             needed = 0;
                             break;
-                        } else {
-                            remainingFridgePool.put(f.getId(), BigDecimal.ZERO);
-                            needed -= availVal;
                         }
+                        remainingFridgePool.put(f.getId(), BigDecimal.ZERO);
+                        needed -= availVal;
                     } else {
                         hasUnconvertibleFridgeMatch = true;
                     }
@@ -435,6 +489,7 @@ public class ShoppingController {
             } else {
                 DanhSachDiCho created = new DanhSachDiCho();
                 created.setAccountId(accountId);
+                created.setFamilyGroupId(groupId);
                 created.setName(item.name().length() > 150 ? item.name().substring(0, 150) : item.name());
                 created.setAmount(BigDecimal.valueOf(finalAmt));
                 created.setUnit(finalUnit.length() > 30 ? finalUnit.substring(0, 30) : finalUnit);
@@ -451,7 +506,7 @@ public class ShoppingController {
             }
         }
 
-        List<Map<String, Object>> latest = shoppingRepo.findByAccountIdOrderByCreatedAtDesc(accountId)
+        List<Map<String, Object>> latest = loadShoppingByScope(accountId)
                 .stream().map(this::toDto).toList();
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("items", latest);
@@ -460,6 +515,7 @@ public class ShoppingController {
         res.put("coveredByFridgeCount", coveredByFridgeCount);
         res.put("message", "Đã đồng bộ danh sách mua sắm: thêm mới " + addedCount + " món, gộp thêm " + updatedCount + " món"
                 + (coveredByFridgeCount > 0 ? ", đã có đủ trong tủ lạnh " + coveredByFridgeCount + " món." : "."));
+        publishShoppingSync(accountId, groupId, "sync_smart", "Đã đồng bộ " + (addedCount + updatedCount) + " nguyên liệu");
         return res;
     }
 
@@ -541,8 +597,10 @@ public class ShoppingController {
     }
 
     private DanhSachDiCho findOwnedItem(UUID id, UUID accountId) {
+        UUID groupId = resolveGroupId(accountId);
         return shoppingRepo.findById(id)
-                .filter(i -> i.getAccountId().equals(accountId))
+                .filter(i -> i.getAccountId().equals(accountId)
+                        || (groupId != null && groupId.equals(i.getFamilyGroupId())))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy món hàng."));
     }
 }

@@ -9,7 +9,9 @@ import '../widgets/liquid_glass.dart';
 import '../widgets/planner_calendar_bar.dart';
 import '../widgets/planner_preview_and_shopping.dart';
 import '../widgets/sc_icon.dart';
+import '../widgets/kitchen_share_sheet.dart';
 import 'family_personalization_screen.dart';
+import 'meal_prep_timeline_screen.dart';
 import 'recipe_screen.dart';
 import 'shopping_screen.dart';
 
@@ -21,7 +23,8 @@ class PlannerScreen extends StatefulWidget {
   State<PlannerScreen> createState() => _PlannerScreenState();
 }
 
-class _PlannerScreenState extends State<PlannerScreen> {
+class _PlannerScreenState extends State<PlannerScreen>
+    with AutomaticKeepAliveClientMixin {
   late final TextEditingController budget;
   late final TextEditingController dailyBudget;
   int members = 2;
@@ -34,6 +37,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
   String scope = 'week';
   String duration = '30 phút';
   int selectedDayIndex = (DateTime.now().weekday - 1).clamp(0, 6);
+  int _sig = 0;
+
+  @override
+  bool get wantKeepAlive => true;
 
   static const List<String> daysOfWeek = [
     'Thứ 2',
@@ -44,6 +51,26 @@ class _PlannerScreenState extends State<PlannerScreen> {
     'Thứ 7',
     'CN',
   ];
+
+  int _computeSignature() {
+    final s = widget.state;
+    return Object.hash(
+      s.selectedWeekMonday.millisecondsSinceEpoch,
+      s.mealPlan,
+      s.draftMealPlan,
+      s.mealPlanLoading,
+      s.mealPlanDraftLoading,
+      s.mealPlanDraftError,
+      s.weeklyBudget,
+      s.mealPlanDailyBudget,
+      s.plannedRecipes.length,
+      s.recipes.length,
+      s.shoppingItems.length,
+      s.fridgeItems.length,
+      s.familyServingCount,
+      s.hasFamilyPersonalization,
+    );
+  }
 
   @override
   void initState() {
@@ -58,11 +85,17 @@ class _PlannerScreenState extends State<PlannerScreen> {
     budgetSaver = widget.state.mealPlanBudgetSaver;
     scope = widget.state.mealPlanScope;
     duration = _durationLabel(widget.state.mealPlanMaxMinutes);
+    _sig = _computeSignature();
     widget.state.addListener(_onStateChanged);
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final next = _computeSignature();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
   }
 
   String _durationLabel(int? minutes) => switch (minutes) {
@@ -288,6 +321,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final c = context.scColors;
     final t = context.scText;
     final weekMonday = widget.state.selectedWeekMonday;
@@ -483,6 +517,22 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     overrideScope: 'day',
                     overrideDayIndex: selectedDayIndex,
                   ),
+                  onStartMealPrep: dayMeals.isEmpty
+                      ? null
+                      : () => Navigator.push(
+                          context,
+                          smartCookPageRoute(
+                            context,
+                            MealPrepTimelineScreen(
+                              state: widget.state,
+                              initialDishes: dayMeals
+                                  .map((m) => m.recipe)
+                                  .toList(),
+                              mealTitle: 'Nấu mâm ${daysOfWeek[selectedDayIndex]}',
+                              servings: activeMembers,
+                            ),
+                          ),
+                        ),
                 ),
               ),
             )
@@ -650,6 +700,24 @@ class _PlannerScreenState extends State<PlannerScreen> {
               ),
             ),
           ),
+
+          if (mealPlan != null)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+              sliver: SliverToBoxAdapter(
+                child: SmartCookButton(
+                  key: const ValueKey('planner-share-btn'),
+                  label: 'Xuất & Chia sẻ thực đơn (Checklist / Ảnh PNG)',
+                  icon: 'share',
+                  secondary: true,
+                  onPressed: () => KitchenShareSheet.showMealPlan(
+                    context,
+                    plan: mealPlan,
+                    weekMonday: weekMonday,
+                  ),
+                ),
+              ),
+            ),
 
           // 6. Khu vực Tùy chỉnh gợi ý (Mặc định thu gọn, giữ nguyên toàn bộ cài đặt)
           SliverPadding(

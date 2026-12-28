@@ -61,6 +61,23 @@ public class GeminiVisionService {
         }
     }
 
+    public record RecognizedReceiptItem(
+            String name,
+            double quantity,
+            String unit,
+            int priceVnd,
+            String category,
+            int shelfLifeDays
+    ) { }
+
+    public record ReceiptScanOutcome(
+            String modelUsed,
+            String storeName,
+            String purchaseDate,
+            int totalAmountVnd,
+            List<RecognizedReceiptItem> items
+    ) { }
+
     public record LeftoverDishIdea(
             String name,
             String reason,
@@ -204,18 +221,19 @@ public class GeminiVisionService {
         this.transport = transport;
     }
 
+    private static final HttpClient SHARED_HTTP_CLIENT = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_2)
+            .connectTimeout(Duration.ofSeconds(8))
+            .build();
+
     private static Transport defaultHttpTransport() {
-        HttpClient client = HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(8))
-                .build();
         return (url, headers, jsonBody) -> {
             HttpRequest.Builder req = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .timeout(Duration.ofSeconds(35))
+                    .timeout(Duration.ofSeconds(30))
                     .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8));
             headers.forEach(req::header);
-            HttpResponse<String> resp = client.send(
+            HttpResponse<String> resp = SHARED_HTTP_CLIENT.send(
                     req.build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             return new HttpResult(resp.statusCode(), resp.body() != null ? resp.body() : "");
@@ -230,7 +248,46 @@ public class GeminiVisionService {
 
     private record PreparedImage(byte[] bytes, String mimeType) { }
 
+    @FunctionalInterface
+    private interface VisionParser<T> {
+        T parse(String modelUsed, String modelText) throws IOException;
+    }
+
     public RecognitionOutcome recognizeIngredientsWithModel(byte[] imageBytes, String mimeType) {
+        return executeVisionSchemaPrompt(
+                imageBytes,
+                mimeType,
+                INGREDIENT_RECOGNITION_PROMPT,
+                ingredientResponseSchema(),
+                (model, text) -> {
+                    List<RecognizedIngredient> items = parseIngredientsJson(text);
+                    log.info("Gemini Vision model={} succeeded with {} items", model, items.size());
+                    return new RecognitionOutcome(model, items);
+                }
+        );
+    }
+
+    public ReceiptScanOutcome scanReceiptWithModel(byte[] imageBytes, String mimeType) {
+        return executeVisionSchemaPrompt(
+                imageBytes,
+                mimeType,
+                RECEIPT_OCR_PROMPT,
+                receiptResponseSchema(),
+                (model, text) -> {
+                    ReceiptScanOutcome parsed = parseReceiptJson(model, text);
+                    log.info("Gemini Receipt OCR model={} succeeded with {} items", model, parsed.items().size());
+                    return parsed;
+                }
+        );
+    }
+
+    private <T> T executeVisionSchemaPrompt(
+            byte[] imageBytes,
+            String mimeType,
+            String prompt,
+            Map<String, Object> schema,
+            VisionParser<T> parser
+    ) {
         PreparedImage prepared = prepareImageForVision(imageBytes, mimeType);
         String base64 = Base64.getEncoder().encodeToString(prepared.bytes());
         List<String> candidates = candidateModels();
@@ -246,8 +303,8 @@ public class GeminiVisionService {
             String endpoint = resolveEndpointForModel(model);
             try {
                 Map<String, Object> requestBody = isGenerateContentEndpoint(endpoint)
-                        ? buildGenerateContentVisionPayload(prepared.mimeType(), base64)
-                        : buildInteractionsVisionPayload(model, prepared.mimeType(), base64);
+                        ? buildGenerateContentVisionPayload(prepared.mimeType(), base64, prompt, schema)
+                        : buildInteractionsVisionPayload(model, prepared.mimeType(), base64, prompt, schema);
 
                 Map<String, String> headers = new LinkedHashMap<>();
                 headers.put("Content-Type", "application/json; charset=UTF-8");
@@ -272,11 +329,8 @@ public class GeminiVisionService {
                 }
 
                 String modelText = extractModelText(result.body());
-                List<RecognizedIngredient> items = parseIngredientsJson(modelText);
-                log.info("Gemini Vision model={} succeeded with {} items", model, items.size());
-                return new RecognitionOutcome(model, items);
+                return parser.parse(model, modelText);
             } catch (IllegalStateException e) {
-                // Giữ nguyên lỗi cấu hình/key (400/401/403); còn lỗi rỗng văn bản từ model thì thử fallback model kế tiếp
                 if (e.getMessage() != null && e.getMessage().contains("không trả về nội dung văn bản hợp lệ")) {
                     log.warn("Gemini Vision model={} returned empty/non-text output, trying fallback...", model);
                     lastRetryableError = e;
@@ -414,8 +468,13 @@ public class GeminiVisionService {
         String base64 = prepared != null ? Base64.getEncoder().encodeToString(prepared.bytes()) : null;
 
         List<String> candidates = candidateModels();
+        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(50).toNanos();
         for (int i = 0; i < candidates.size(); i++) {
             String model = candidates.get(i);
+            if (i > 0 && System.nanoTime() >= deadlineNanos) {
+                log.warn("Gemini Chat skipped remaining fallback models starting at {} (50s deadline reached)", model);
+                break;
+            }
             String endpoint = resolveEndpointForModel(model);
             try {
                 Map<String, Object> body;
@@ -1183,10 +1242,28 @@ public class GeminiVisionService {
         return "Dễ";
     }
 
-    private Map<String, Object> buildInteractionsVisionPayload(String model, String mimeType, String base64) {
+    private static final String RECEIPT_OCR_PROMPT = """
+            Bạn là hệ thống OCR hóa đơn đi chợ / siêu thị Việt Nam cho ứng dụng SmartCook.
+            Hãy đọc ảnh hóa đơn mua hàng và trích xuất:
+            - storeName: tên siêu thị/cửa hàng (VD: Co.opmart, WinMart, Bách Hóa Xanh, Go!, Chợ truyền thống...).
+            - purchaseDate: ngày mua định dạng YYYY-MM-DD nếu đọc được, hoặc chuỗi rỗng.
+            - totalAmountVnd: tổng tiền thanh toán VND (số nguyên, VD: 285000).
+            - items: danh sách các mặt hàng THỰC PHẨM & GIA VỊ trên hóa đơn (bỏ qua túi nilon, phí ship, đồ gia dụng không ăn được).
+              Mỗi dòng gồm:
+              - name: tên thực phẩm tiếng Việt rõ ràng gọn đẹp (chuẩn hóa bỏ mã SKU nội bộ siêu thị).
+              - quantity: số lượng hoặc khối lượng thực (VD 0.5 nếu 500g->500 + unit="g", hoặc 2 + unit="hộp").
+              - unit: đơn vị phổ biến tiếng Việt (g, kg, ml, l, hộp, chai, bó, vỉ, gói, quả, trái, củ, phần).
+              - priceVnd: thành tiền của mặt hàng đó (VND, số nguyên >= 0).
+              - category: đúng 1 trong ["Rau củ", "Trái cây", "Thịt & Hải sản", "Sữa & Đồ uống", "Gia vị", "Thực phẩm", "Khác"].
+              - shelfLifeDays: ước lượng số ngày bảo quản hợp lý (rau lá 3-4 ngày, thịt cá 2-3 ngày, đồ khô/gia vị 30-180 ngày).
+            Chỉ trả về JSON hợp lệ đúng schema.
+            """;
+
+    private Map<String, Object> buildInteractionsVisionPayload(
+            String model, String mimeType, String base64, String prompt, Map<String, Object> schema) {
         Map<String, Object> textPart = Map.of(
                 "type", "text",
-                "text", INGREDIENT_RECOGNITION_PROMPT
+                "text", prompt
         );
         Map<String, Object> imagePart = Map.of(
                 "type", "image",
@@ -1196,7 +1273,7 @@ public class GeminiVisionService {
         Map<String, Object> responseFormat = Map.of(
                 "type", "text",
                 "mime_type", "application/json",
-                "schema", ingredientResponseSchema()
+                "schema", schema
         );
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
@@ -1211,8 +1288,9 @@ public class GeminiVisionService {
         return body;
     }
 
-    private Map<String, Object> buildGenerateContentVisionPayload(String mimeType, String base64) {
-        Map<String, Object> textPart = Map.of("text", INGREDIENT_RECOGNITION_PROMPT);
+    private Map<String, Object> buildGenerateContentVisionPayload(
+            String mimeType, String base64, String prompt, Map<String, Object> schema) {
+        Map<String, Object> textPart = Map.of("text", prompt);
         Map<String, Object> inlineData = Map.of(
                 "inline_data", Map.of(
                         "mime_type", mimeType,
@@ -1221,12 +1299,74 @@ public class GeminiVisionService {
         );
         Map<String, Object> generationConfig = Map.of(
                 "response_mime_type", "application/json",
-                "response_schema", ingredientResponseSchema()
+                "response_schema", schema
         );
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("contents", List.of(Map.of("parts", List.of(textPart, inlineData))));
         body.put("generationConfig", generationConfig);
         return body;
+    }
+
+    private Map<String, Object> receiptResponseSchema() {
+        Map<String, Object> itemProps = new LinkedHashMap<>();
+        itemProps.put("name", Map.of("type", "string"));
+        itemProps.put("quantity", Map.of("type", "number"));
+        itemProps.put("unit", Map.of("type", "string"));
+        itemProps.put("priceVnd", Map.of("type", "integer"));
+        itemProps.put("category", Map.of("type", "string"));
+        itemProps.put("shelfLifeDays", Map.of("type", "integer"));
+
+        Map<String, Object> itemSchema = Map.of(
+                "type", "object",
+                "properties", itemProps,
+                "required", List.of("name", "quantity", "unit", "priceVnd", "category", "shelfLifeDays")
+        );
+
+        Map<String, Object> rootProps = new LinkedHashMap<>();
+        rootProps.put("storeName", Map.of("type", "string"));
+        rootProps.put("purchaseDate", Map.of("type", "string"));
+        rootProps.put("totalAmountVnd", Map.of("type", "integer"));
+        rootProps.put("items", Map.of("type", "array", "items", itemSchema));
+
+        return Map.of(
+                "type", "object",
+                "properties", rootProps,
+                "required", List.of("storeName", "totalAmountVnd", "items")
+        );
+    }
+
+    private ReceiptScanOutcome parseReceiptJson(String modelUsed, String rawText) throws IOException {
+        String cleaned = stripMarkdownCodeFence(rawText);
+        if (cleaned.isEmpty()) {
+            return new ReceiptScanOutcome(modelUsed, "Siêu thị", "", 0, List.of());
+        }
+        JsonNode root = objectMapper.readTree(cleaned);
+        String store = root.path("storeName").asText("Siêu thị / Chợ").trim();
+        if (store.isEmpty()) store = "Siêu thị / Chợ";
+        String purchaseDate = root.path("purchaseDate").asText("").trim();
+        int totalAmount = Math.max(0, root.path("totalAmountVnd").asInt(0));
+
+        List<RecognizedReceiptItem> items = new ArrayList<>();
+        JsonNode arr = root.path("items");
+        if (arr.isArray()) {
+            for (JsonNode n : arr) {
+                String name = n.path("name").asText("").trim();
+                if (name.isEmpty()) continue;
+                double qty = n.path("quantity").asDouble(1.0);
+                if (!Double.isFinite(qty) || qty <= 0) qty = 1.0;
+                String unit = n.path("unit").asText("phần").trim();
+                if (unit.isEmpty()) unit = "phần";
+                int price = Math.max(0, n.path("priceVnd").asInt(0));
+                String category = n.path("category").asText("Thực phẩm").trim();
+                if (category.isEmpty()) category = "Thực phẩm";
+                int shelfDays = Math.max(1, Math.min(365, n.path("shelfLifeDays").asInt(5)));
+                items.add(new RecognizedReceiptItem(name, qty, unit, price, category, shelfDays));
+            }
+        }
+        if (totalAmount == 0 && !items.isEmpty()) {
+            totalAmount = items.stream().mapToInt(RecognizedReceiptItem::priceVnd).sum();
+        }
+        return new ReceiptScanOutcome(modelUsed, store, purchaseDate, totalAmount, items);
     }
 
     private Map<String, Object> ingredientResponseSchema() {
@@ -1568,8 +1708,13 @@ public class GeminiVisionService {
         int safeTokens = Math.max(512, Math.min(4096, maxOutputTokens));
 
         List<String> candidates = candidateModels();
+        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(50).toNanos();
         for (int i = 0; i < candidates.size(); i++) {
             String model = candidates.get(i);
+            if (i > 0 && System.nanoTime() >= deadlineNanos) {
+                log.warn("Gemini Chat skipped remaining fallback models starting at {} (50s deadline reached)", model);
+                break;
+            }
             String endpoint = resolveEndpointForModel(model);
             try {
                 Map<String, Object> body;

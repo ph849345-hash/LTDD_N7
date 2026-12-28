@@ -12,6 +12,7 @@ import '../widgets/decorative_scaffold.dart';
 import '../widgets/health_dashboard_widgets.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/sc_icon.dart';
+import 'monthly_report_screen.dart';
 import 'family_personalization_screen.dart';
 import 'food_diary_screen.dart';
 import 'recipe_screen.dart';
@@ -41,6 +42,12 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
   final _heightCtrl = TextEditingController();
   final _weightCtrl = TextEditingController();
   final _targetWeightCtrl = TextEditingController();
+  late final Listenable _bodyInputListenable = Listenable.merge([
+    _ageCtrl,
+    _heightCtrl,
+    _weightCtrl,
+    _targetWeightCtrl,
+  ]);
   final _noteCtrl = TextEditingController();
   final _allergyCtrl = TextEditingController();
   final _dislikeCtrl = TextEditingController();
@@ -583,15 +590,6 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
     final c = context.scColors;
     final t = context.scText;
     final overview = _overview;
-    final liveBmi = _livePreviewBmi;
-    final conflictMsg = detectGoalAndDietConflict(
-      weightGoal: _weightGoal,
-      dietModes: _dietModes.toList(),
-      weightKg: _parseDecimal(_weightCtrl.text),
-      targetWeightKg: _parseDecimal(_targetWeightCtrl.text),
-      age: _parsedAge,
-      pregnantOrMedical: _pregnantOrMedical,
-    );
 
     return DecorativeScaffold(
       appBar: AppBar(
@@ -630,6 +628,16 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
             onPressed: _openDetailedReport,
             icon: SmartCookSvgIcon('award', size: 19, color: c.primary),
           ),
+          IconButton(
+            key: const ValueKey('health-open-monthly-export'),
+            tooltip: 'Xuất Báo cáo Tháng PNG & Chi tiêu',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => Navigator.push(
+              context,
+              smartCookPageRoute(context, MonthlyReportScreen(state: widget.state)),
+            ),
+            icon: SmartCookSvgIcon('share', size: 18, color: c.primary),
+          ),
         ],
       ),
       body: _loading
@@ -654,76 +662,84 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                     padding: const EdgeInsets.fromLTRB(18, 10, 18, 40),
                     children: [
-                      // 1. TỔNG QUAN BMI (HERO HEALTH CARD)
-                      if (liveBmi != null) ...[
-                        BmiHeroDashboardCard(
-                          bmi: liveBmi,
-                          weightKg: _parseDecimal(_weightCtrl.text) ?? overview?.profile?.weightKg ?? 56.0,
-                          heightCm: _parseDecimal(_heightCtrl.text) ?? overview?.profile?.heightCm ?? 165.0,
-                          targetWeightKg: _parseDecimal(_targetWeightCtrl.text) ?? overview?.profile?.targetWeightKg,
-                          isLiveDraft: overview == null || !overview.configured,
-                          onShowAnalysis: () => showBmiAnalysisSheet(context, liveBmi),
-                          onUpdateWeight: _quickAddWeight,
-                          onShowHistory: () {
-                            if (overview != null && overview.configured) {
-                              _openBmiScreen();
-                            } else {
-                              _scrollToSection(_historySectionKey);
-                            }
-                          },
-                        ),
-                      ] else ...[
-                        SmartCookCard(
-                          padding: const EdgeInsets.all(16),
-                          borderRadius: SmartCookRadius.xl,
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Container(
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: c.primarySoft,
-                                  borderRadius: BorderRadius.circular(12),
+                      // 1. TỔNG QUAN BMI (HERO HEALTH CARD) — cập nhật tức thì qua ListenableBuilder, không rebuild cả trang
+                      ListenableBuilder(
+                        listenable: _bodyInputListenable,
+                        builder: (ctx, _) {
+                          final liveBmi = _livePreviewBmi;
+                          if (liveBmi != null) {
+                            return BmiHeroDashboardCard(
+                              bmi: liveBmi,
+                              weightKg: _parseDecimal(_weightCtrl.text) ?? overview?.profile?.weightKg ?? 56.0,
+                              heightCm: _parseDecimal(_heightCtrl.text) ?? overview?.profile?.heightCm ?? 165.0,
+                              targetWeightKg: _parseDecimal(_targetWeightCtrl.text) ?? overview?.profile?.targetWeightKg,
+                              isLiveDraft: overview == null || !overview.configured,
+                              onShowAnalysis: () => showBmiAnalysisSheet(ctx, liveBmi),
+                              onUpdateWeight: _quickAddWeight,
+                              onShowHistory: () {
+                                if (overview != null && overview.configured) {
+                                  _openBmiScreen();
+                                } else {
+                                  _scrollToSection(_historySectionKey);
+                                }
+                              },
+                            );
+                          }
+                          return SmartCookCard(
+                            padding: const EdgeInsets.all(16),
+                            borderRadius: SmartCookRadius.xl,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  width: 42,
+                                  height: 42,
+                                  decoration: BoxDecoration(
+                                    color: c.primarySoft,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Center(
+                                    child: SmartCookSvgIcon('heart-pulse', size: 22, color: c.primary),
+                                  ),
                                 ),
-                                child: Center(
-                                  child: SmartCookSvgIcon('heart-pulse', size: 22, color: c.primary),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('Health Dashboard SmartCook', style: t.h3),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        'Nhập tuổi, chiều cao, cân nặng, mức vận động và dị ứng bên dưới để tính BMI tức thì, theo dõi tiến trình và nhận thực đơn phù hợp.',
+                                        style: t.bodySmall.copyWith(color: c.textSecondary),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Health Dashboard SmartCook', style: t.h3),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      'Nhập tuổi, chiều cao, cân nặng, mức vận động và dị ứng bên dưới để tính BMI tức thì, theo dõi tiến trình và nhận thực đơn phù hợp.',
-                                      style: t.bodySmall.copyWith(color: c.textSecondary),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                       const SizedBox(height: 16),
 
                       // 2. LỊCH SỬ CÂN NẶNG & BIỂU ĐỒ BMI
                       KeyedSubtree(
                         key: _historySectionKey,
-                        child: WeightBmiHistoryCard(
-                          entries: _chartWeights,
-                          selectedPeriod: _chartPeriod,
-                          onSelectPeriod: _selectChartPeriod,
-                          onAddWeight: _quickAddWeight,
-                          onDeleteEntry: _deleteWeightFromCard,
-                          onOpenFullHistory: (overview != null && overview.configured)
-                              ? _openBmiScreen
-                              : null,
-                          targetWeightKg: _parseDecimal(_targetWeightCtrl.text) ?? overview?.profile?.targetWeightKg,
-                          loadingPeriod: _loadingPeriod,
+                        child: ListenableBuilder(
+                          listenable: _targetWeightCtrl,
+                          builder: (_, __) => WeightBmiHistoryCard(
+                            entries: _chartWeights,
+                            selectedPeriod: _chartPeriod,
+                            onSelectPeriod: _selectChartPeriod,
+                            onAddWeight: _quickAddWeight,
+                            onDeleteEntry: _deleteWeightFromCard,
+                            onOpenFullHistory: (overview != null && overview.configured)
+                                ? _openBmiScreen
+                                : null,
+                            targetWeightKg: _parseDecimal(_targetWeightCtrl.text) ?? overview?.profile?.targetWeightKg,
+                            loadingPeriod: _loadingPeriod,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -734,6 +750,10 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                         child: _CollapsibleSectionCard(
                           title: 'Thông tin cơ thể',
                           icon: 'user',
+                          summaryListenable: _bodyInputListenable,
+                          summaryBuilder: () => '${_ageCtrl.text.isEmpty ? '?' : _ageCtrl.text} tuổi • '
+                              '${_heightCtrl.text.isEmpty ? '?' : _heightCtrl.text} cm • '
+                              '${_weightCtrl.text.isEmpty ? '?' : _weightCtrl.text} kg',
                           summary: '${_ageCtrl.text.isEmpty ? '?' : _ageCtrl.text} tuổi • '
                               '${_heightCtrl.text.isEmpty ? '?' : _heightCtrl.text} cm • '
                               '${_weightCtrl.text.isEmpty ? '?' : _weightCtrl.text} kg',
@@ -750,11 +770,11 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                       label: 'Tuổi',
                                       hint: 'VD: 22',
                                       keyboardType: TextInputType.number,
-                                      onChanged: (_) => setState(() {
+                                      onChanged: (_) {
                                         if (_isChildOrSpecial && _weightGoal == 'giam_can') {
-                                          _weightGoal = 'lanh_manh';
+                                          setState(() => _weightGoal = 'lanh_manh');
                                         }
-                                      }),
+                                      },
                                     ),
                                   ),
                                   const SizedBox(width: 12),
@@ -764,7 +784,6 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                       label: 'Chiều cao (cm)',
                                       hint: 'VD: 165',
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      onChanged: (_) => setState(() {}),
                                     ),
                                   ),
                                 ],
@@ -778,7 +797,6 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                       label: 'Cân nặng (kg)',
                                       hint: 'VD: 56.5',
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      onChanged: (_) => setState(() {}),
                                     ),
                                   ),
                                   const SizedBox(width: 12),
@@ -788,7 +806,6 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                       label: 'Mục tiêu (kg, tùy chọn)',
                                       hint: 'VD: 54',
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      onChanged: (_) => setState(() {}),
                                     ),
                                   ),
                                 ],
@@ -849,24 +866,30 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                   ),
                                 ),
                               ),
-                              if (_isChildOrSpecial) ...[
-                                const SizedBox(height: 6),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    color: c.warning.withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(SmartCookRadius.sm),
-                                    border: Border.all(color: c.warning.withValues(alpha: 0.4)),
-                                  ),
-                                  child: Text(
-                                    (_parsedAge != null && _parsedAge! < 18)
-                                        ? 'Lưu ý an toàn: Không áp dụng ngưỡng BMI người trưởng thành hay giảm cân tự động cho người dưới 18 tuổi.'
-                                        : 'Lưu ý an toàn: Không áp dụng mục tiêu giảm cân tự động khi đang mang thai hoặc có bệnh lý đặc biệt.',
-                                    style: t.caption.copyWith(color: c.textPrimary),
-                                  ),
-                                ),
-                              ],
+                              ListenableBuilder(
+                                listenable: _ageCtrl,
+                                builder: (_, __) {
+                                  if (!_isChildOrSpecial) return const SizedBox.shrink();
+                                  return Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: c.warning.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(SmartCookRadius.sm),
+                                        border: Border.all(color: c.warning.withValues(alpha: 0.4)),
+                                      ),
+                                      child: Text(
+                                        (_parsedAge != null && _parsedAge! < 18)
+                                            ? 'Lưu ý an toàn: Không áp dụng ngưỡng BMI người trưởng thành hay giảm cân tự động cho người dưới 18 tuổi.'
+                                            : 'Lưu ý an toàn: Không áp dụng mục tiêu giảm cân tự động khi đang mang thai hoặc có bệnh lý đặc biệt.',
+                                        style: t.caption.copyWith(color: c.textPrimary),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
                             ],
                           ),
                         ),
@@ -874,12 +897,15 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                       const SizedBox(height: 16),
 
                       // 4. TIẾN TRÌNH MỤC TIÊU CÂN NẶNG
-                      GoalWeightProgressCard(
-                        progress: _computeLocalGoalProgress(),
-                        onEditGoal: () {
-                          setState(() => _bodyExpanded = true);
-                          _scrollToSection(_bodySectionKey);
-                        },
+                      ListenableBuilder(
+                        listenable: Listenable.merge([_weightCtrl, _targetWeightCtrl]),
+                        builder: (_, __) => GoalWeightProgressCard(
+                          progress: _computeLocalGoalProgress(),
+                          onEditGoal: () {
+                            setState(() => _bodyExpanded = true);
+                            _scrollToSection(_bodySectionKey);
+                          },
+                        ),
                       ),
                       const SizedBox(height: 16),
 
@@ -1175,22 +1201,36 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                   ],
                                 ),
                               ),
-                            if (conflictMsg != null) ...[
-                              const SizedBox(height: 8),
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: c.warning.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: c.warning.withValues(alpha: 0.45)),
-                                ),
-                                child: Text(
-                                  '⚠️ $conflictMsg',
-                                  style: t.caption.copyWith(color: c.textPrimary, fontWeight: FontWeight.w600),
-                                ),
-                              ),
-                            ],
+                            ListenableBuilder(
+                              listenable: _bodyInputListenable,
+                              builder: (_, __) {
+                                final conflictMsg = detectGoalAndDietConflict(
+                                  weightGoal: _weightGoal,
+                                  dietModes: _dietModes.toList(),
+                                  weightKg: _parseDecimal(_weightCtrl.text),
+                                  targetWeightKg: _parseDecimal(_targetWeightCtrl.text),
+                                  age: _parsedAge,
+                                  pregnantOrMedical: _pregnantOrMedical,
+                                );
+                                if (conflictMsg == null) return const SizedBox.shrink();
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: c.warning.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: c.warning.withValues(alpha: 0.45)),
+                                    ),
+                                    child: Text(
+                                      '⚠️ $conflictMsg',
+                                      style: t.caption.copyWith(color: c.textPrimary, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
                           ],
                         ),
                       ),
@@ -1413,6 +1453,8 @@ class _CollapsibleSectionCard extends StatelessWidget {
     required this.title,
     required this.icon,
     required this.summary,
+    this.summaryListenable,
+    this.summaryBuilder,
     required this.expanded,
     required this.onToggle,
     required this.child,
@@ -1421,6 +1463,8 @@ class _CollapsibleSectionCard extends StatelessWidget {
   final String title;
   final String icon;
   final String summary;
+  final Listenable? summaryListenable;
+  final String Function()? summaryBuilder;
   final bool expanded;
   final VoidCallback onToggle;
   final Widget child;
@@ -1450,13 +1494,23 @@ class _CollapsibleSectionCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(title, style: t.h3.copyWith(fontSize: 15.5)),
-                        if (!expanded && summary.isNotEmpty)
-                          Text(
-                            summary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t.caption.copyWith(color: c.textSecondary),
-                          ),
+                        if (!expanded && (summaryBuilder != null || summary.isNotEmpty))
+                          summaryListenable != null && summaryBuilder != null
+                              ? ListenableBuilder(
+                                  listenable: summaryListenable!,
+                                  builder: (_, __) => Text(
+                                    summaryBuilder!(),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: t.caption.copyWith(color: c.textSecondary),
+                                  ),
+                                )
+                              : Text(
+                                  summary,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: t.caption.copyWith(color: c.textSecondary),
+                                ),
                       ],
                     ),
                   ),
