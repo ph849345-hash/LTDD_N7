@@ -147,15 +147,11 @@ class CookTogetherAlbumItem {
   final String note;
 
   factory CookTogetherAlbumItem.fromJson(Map<String, dynamic> j, {String? baseUrl}) {
-    String? img = j['imageUrl']?.toString();
-    if (img != null && img.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-      img = '$baseUrl$img';
-    }
     return CookTogetherAlbumItem(
       userId: j['userId']?.toString() ?? '',
       userName: j['userName']?.toString() ?? 'Thành viên SmartCook',
-      avatarUrl: j['avatarUrl']?.toString(),
-      imageUrl: img,
+      avatarUrl: ApiService.resolveServerMediaUrl(j['avatarUrl']?.toString(), baseUrl: baseUrl),
+      imageUrl: ApiService.resolveServerMediaUrl(j['imageUrl']?.toString(), baseUrl: baseUrl),
       note: j['note']?.toString() ?? '',
     );
   }
@@ -207,10 +203,10 @@ class BlockedUserInfo {
   final String? avatarUrl;
   final String blockedAt;
 
-  factory BlockedUserInfo.fromJson(Map<String, dynamic> j) => BlockedUserInfo(
+  factory BlockedUserInfo.fromJson(Map<String, dynamic> j, {String? baseUrl}) => BlockedUserInfo(
         userId: j['userId']?.toString() ?? '',
         fullName: j['fullName']?.toString() ?? 'Người dùng SmartCook',
-        avatarUrl: j['avatarUrl']?.toString(),
+        avatarUrl: ApiService.resolveServerMediaUrl(j['avatarUrl']?.toString(), baseUrl: baseUrl),
         blockedAt: j['blockedAt']?.toString() ?? '',
       );
 }
@@ -346,6 +342,8 @@ class EngagementApi {
   Map<String, String> get _headers => {
         'Content-Type': 'application/json; charset=utf-8',
         if (api.accessToken != null) 'Authorization': 'Bearer ${api.accessToken}',
+        if (api.baseUrl.toLowerCase().contains('ngrok'))
+          'ngrok-skip-browser-warning': 'true',
       };
 
   static PostExtraMeta metaForPost(String postId) =>
@@ -955,7 +953,7 @@ class EngagementApi {
     if (res.statusCode >= 400) return [];
     return (body['users'] as List<dynamic>? ?? [])
         .whereType<Map<String, dynamic>>()
-        .map(BlockedUserInfo.fromJson)
+        .map((u) => BlockedUserInfo.fromJson(u, baseUrl: api.baseUrl))
         .toList();
   }
 

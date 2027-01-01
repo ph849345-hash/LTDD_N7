@@ -308,6 +308,34 @@ public class NutritionFoodService {
                 && (foodNorm.equals("bo trai") || foodNorm.equals("bo lat"))) {
             return 0;
         }
+        if ((normQuery.equals("bo") || normQuery.contains("bo sap") || normQuery.contains("bo 034")
+                || normQuery.contains("bo trai") || normQuery.contains("qua bo") || normQuery.contains("trai bo"))
+                && "song".equalsIgnoreCase(desiredState)
+                && foodNorm.equals("bo lat")) {
+            return 0;
+        }
+        if ((normQuery.contains("bo lat") || normQuery.contains("bo dong vat") || normQuery.contains("bo tuong"))
+                && foodNorm.equals("bo trai")) {
+            return 0;
+        }
+        if (normQuery.contains("mang cut") && foodNorm.startsWith("mang ") && !foodNorm.equals("mang cut")) {
+            return 0;
+        }
+        if (!normQuery.contains("mang cut") && normQuery.contains("mang") && foodNorm.equals("mang cut")) {
+            return 0;
+        }
+        if ((normQuery.contains("chanh day") || normQuery.contains("chanh leo")) && foodNorm.equals("chanh")) {
+            return 0;
+        }
+        if (!normQuery.contains("chanh day") && !normQuery.contains("chanh leo") && foodNorm.equals("chanh day")) {
+            return 0;
+        }
+        if (normQuery.contains("dua luoi") && (foodNorm.equals("dua hau") || foodNorm.equals("dua leo") || foodNorm.equals("dua thom"))) {
+            return 0;
+        }
+        if (normQuery.contains("dua hau") && !foodNorm.equals("dua hau")) {
+            return 0;
+        }
         if (normQuery.contains("mam tom") && foodNorm.equals("nuoc mam")) {
             return 0;
         }
@@ -317,7 +345,7 @@ public class NutritionFoodService {
         if (normQuery.contains("rau thom") && foodNorm.equals("dua thom")) {
             return 0;
         }
-        if ((normQuery.contains("ca chua") || normQuery.contains("ca rot") || normQuery.contains("ca tim"))
+        if ((normQuery.contains("ca chua") || normQuery.contains("ca rot") || normQuery.contains("ca tim") || normQuery.contains("ca phao"))
                 && foodNorm.equals("ca phi le")) {
             return 0;
         }

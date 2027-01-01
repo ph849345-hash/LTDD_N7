@@ -7,11 +7,11 @@ import '../services/engagement_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
-import '../widgets/double_tap_heart_image.dart';
 import '../widgets/horizontal_bar.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/post_author_header.dart';
 import '../widgets/post_comments_sheet.dart';
+import '../widgets/post_media_viewer.dart';
 import '../widgets/reaction_bar.dart';
 import '../widgets/sc_icon.dart';
 import 'follow_list_screen.dart';
@@ -258,6 +258,8 @@ class _UserProfileScreenState extends State<UserProfileScreen> with SingleTicker
                 )
               : RefreshIndicator(
                   color: c.primary,
+                  backgroundColor: c.surface,
+                  notificationPredicate: (n) => n.metrics.axis == Axis.vertical && n.depth == 0,
                   onRefresh: _loadAll,
                   child: SocialProfileLayout(
                     state: widget.state,
@@ -344,6 +346,7 @@ class SocialProfileLayout extends StatelessWidget {
     final zodiac = ZodiacCatalog.byKey(profile.zodiacKey);
 
     return NestedScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
       headerSliverBuilder: (_, __) => [
         SliverToBoxAdapter(
           child: Padding(
@@ -579,7 +582,7 @@ class SocialProfileLayout extends StatelessWidget {
                     children: [
                       Expanded(
                         child: _ProfileStatItem(
-                          value: '${profile.postsCount}',
+                          value: '${isOwnProfile && posts.length > profile.postsCount ? posts.length : profile.postsCount}',
                           label: 'Bài viết',
                           onTap: () => tabController.animateTo(0),
                         ),
@@ -825,6 +828,7 @@ class SocialProfileLayout extends StatelessWidget {
             hasMorePosts: hasMorePosts,
             loadingMorePosts: loadingMorePosts,
             onLoadMore: onLoadMorePosts,
+            onRefreshNeeded: onRefreshNeeded,
             onEditPost: onEditPostTap,
             onDeletePost: onDeletePostTap,
           ),
@@ -845,12 +849,13 @@ class SocialProfileLayout extends StatelessWidget {
             onAddStory: onAddStoryTap,
             onRefreshNeeded: onRefreshNeeded,
           ),
-          _PhotosTab(posts: posts, stories: stories),
+          _PhotosTab(posts: posts, stories: stories, onRefreshNeeded: onRefreshNeeded),
           _AboutTab(
             state: state,
             profile: profile,
             isOwnProfile: isOwnProfile,
             zodiac: zodiac,
+            onRefreshNeeded: onRefreshNeeded,
           ),
         ],
       ),
@@ -868,6 +873,7 @@ class _PostsTab extends StatelessWidget {
     required this.hasMorePosts,
     required this.loadingMorePosts,
     this.onLoadMore,
+    this.onRefreshNeeded,
     this.onEditPost,
     this.onDeletePost,
   });
@@ -880,6 +886,7 @@ class _PostsTab extends StatelessWidget {
   final bool hasMorePosts;
   final bool loadingMorePosts;
   final VoidCallback? onLoadMore;
+  final Future<void> Function()? onRefreshNeeded;
   final ValueChanged<CommunityPost>? onEditPost;
   final ValueChanged<CommunityPost>? onDeletePost;
 
@@ -905,7 +912,8 @@ class _PostsTab extends StatelessWidget {
           }).toList()
         : posts.where((p) => !p.isPrivate).toList();
 
-    return ListView(
+    final listView = ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       children: [
         if (isOwnProfile && onPrivacyFilterChanged != null) ...[
@@ -964,12 +972,13 @@ class _PostsTab extends StatelessWidget {
                 state: state,
                 initialPost: post,
                 builder: (context, livePost) {
+                  final visibleImages = livePost.imageUrls
+                      .where((u) =>
+                          u.isNotEmpty &&
+                          !u.endsWith('food_hero.png') &&
+                          !u.endsWith('home_hero.png'))
+                      .toList();
                   return SmartCookCard(
-                  onTap: () => showPostCommentsBottomSheet(
-                    context: context,
-                    state: state,
-                    post: livePost,
-                  ),
                   padding: const EdgeInsets.all(14),
                   borderRadius: SmartCookRadius.lg,
                   child: Column(
@@ -1042,24 +1051,18 @@ class _PostsTab extends StatelessWidget {
                         const SizedBox(height: 8),
                         Text(livePost.text, style: t.bodyMedium),
                       ],
-                      if (livePost.imageUrls.isNotEmpty && !livePost.imageUrl.endsWith('food_hero.png')) ...[
+                      if (visibleImages.isNotEmpty) ...[
                         const SizedBox(height: 10),
-                        DoubleTapHeartImage(
-                          onTap: () => showPostCommentsBottomSheet(
-                            context: context,
-                            state: state,
-                            post: livePost,
+                        SmartCookPostMediaGrid(
+                          imagePaths: visibleImages,
+                          fallbackTitle: livePost.dishName ?? 'Bài viết SmartCook',
+                          onTapImage: (idx) => showSmartCookImageViewer(
+                            context,
+                            imagePaths: visibleImages,
+                            initialIndex: idx,
+                            title: livePost.dishName ?? livePost.author,
                           ),
                           onDoubleTapHeart: () => state.lovePostFromDoubleTap(livePost),
-                          borderRadius: BorderRadius.circular(12),
-                          child: SmartCookFoodImage(
-                            imagePath: livePost.imageUrls.first,
-                            title: livePost.dishName ?? 'Bài viết SmartCook',
-                            width: double.infinity,
-                            height: 190,
-                            borderRadius: 12,
-                            fit: BoxFit.cover,
-                          ),
                         ),
                       ],
                       const SizedBox(height: 10),
@@ -1067,7 +1070,18 @@ class _PostsTab extends StatelessWidget {
                         children: [
                           Expanded(child: ReactionSummaryRow(post: livePost)),
                           const SizedBox(width: 8),
-                          Text('${livePost.comments} bình luận', style: t.caption),
+                          InkWell(
+                            onTap: () => showPostCommentsBottomSheet(
+                              context: context,
+                              state: state,
+                              post: livePost,
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              child: Text('${livePost.comments} bình luận', style: t.caption),
+                            ),
+                          ),
                         ],
                       ),
                       Divider(height: 14, color: c.divider),
@@ -1133,6 +1147,13 @@ class _PostsTab extends StatelessWidget {
                   ),
           ),
       ],
+    );
+    if (onRefreshNeeded == null) return listView;
+    return RefreshIndicator(
+      color: c.primary,
+      backgroundColor: c.surface,
+      onRefresh: onRefreshNeeded!,
+      child: listView,
     );
   }
 }
@@ -1249,7 +1270,8 @@ class _RecipesTab extends StatelessWidget {
           }).toList()
         : recipes.where((r) => !r.isPrivate).toList();
 
-    return ListView(
+    final listView = ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       children: [
         if (isOwnProfile && onAddRecipe != null) ...[
@@ -1366,6 +1388,13 @@ class _RecipesTab extends StatelessWidget {
           ),
       ],
     );
+    if (onRefreshNeeded == null) return listView;
+    return RefreshIndicator(
+      color: c.primary,
+      backgroundColor: c.surface,
+      onRefresh: onRefreshNeeded!,
+      child: listView,
+    );
   }
 }
 
@@ -1390,7 +1419,8 @@ class _StoriesTab extends StatelessWidget {
     final t = context.scText;
     final active = stories.where((s) => !s.isExpired).toList();
 
-    return ListView(
+    final listView = ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       children: [
         if (isOwnProfile && onAddStory != null) ...[
@@ -1487,6 +1517,13 @@ class _StoriesTab extends StatelessWidget {
           ),
       ],
     );
+    if (onRefreshNeeded == null) return listView;
+    return RefreshIndicator(
+      color: c.primary,
+      backgroundColor: c.surface,
+      onRefresh: onRefreshNeeded!,
+      child: listView,
+    );
   }
 
   Color _parseHexColor(String? hex, Color fallback) {
@@ -1497,12 +1534,18 @@ class _StoriesTab extends StatelessWidget {
 }
 
 class _PhotosTab extends StatelessWidget {
-  const _PhotosTab({required this.posts, required this.stories});
+  const _PhotosTab({
+    required this.posts,
+    required this.stories,
+    this.onRefreshNeeded,
+  });
   final List<CommunityPost> posts;
   final List<StoryItem> stories;
+  final Future<void> Function()? onRefreshNeeded;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.scColors;
     final photos = <String>{
       for (final p in posts)
         for (final u in p.imageUrls)
@@ -1511,8 +1554,10 @@ class _PhotosTab extends StatelessWidget {
         if (s.imageUrl != null && s.imageUrl!.isNotEmpty) s.imageUrl!,
     }.toList();
 
+    final Widget scrollChild;
     if (photos.isEmpty) {
-      return ListView(
+      scrollChild = ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
         children: const [
           SmartCookEmptyState(
@@ -1522,49 +1567,42 @@ class _PhotosTab extends StatelessWidget {
           ),
         ],
       );
+    } else {
+      scrollChild = GridView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 3,
+          mainAxisSpacing: 6,
+          crossAxisSpacing: 6,
+        ),
+        itemCount: photos.length,
+        itemBuilder: (_, idx) {
+          final path = photos[idx];
+          return GestureDetector(
+            onTap: () => showSmartCookImageViewer(
+              context,
+              imagePaths: photos,
+              initialIndex: idx,
+              title: 'Ảnh đã chia sẻ',
+            ),
+            child: SmartCookFoodImage(
+              imagePath: path,
+              title: 'Ảnh đã chia sẻ',
+              borderRadius: 10,
+              fit: BoxFit.cover,
+            ),
+          );
+        },
+      );
     }
 
-    return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        mainAxisSpacing: 6,
-        crossAxisSpacing: 6,
-      ),
-      itemCount: photos.length,
-      itemBuilder: (_, idx) {
-        final path = photos[idx];
-        return GestureDetector(
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              fullscreenDialog: true,
-              builder: (_) => Scaffold(
-                backgroundColor: Colors.black,
-                appBar: AppBar(
-                  backgroundColor: Colors.black,
-                  foregroundColor: Colors.white,
-                ),
-                body: Center(
-                  child: InteractiveViewer(
-                    child: SmartCookFoodImage(
-                      imagePath: path,
-                      title: 'Ảnh SmartCook',
-                      borderRadius: 0,
-                      fit: BoxFit.contain,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          child: SmartCookFoodImage(
-            imagePath: path,
-            title: 'Ảnh đã chia sẻ',
-            borderRadius: 10,
-            fit: BoxFit.cover,
-          ),
-        );
-      },
+    if (onRefreshNeeded == null) return scrollChild;
+    return RefreshIndicator(
+      color: c.primary,
+      backgroundColor: c.surface,
+      onRefresh: onRefreshNeeded!,
+      child: scrollChild,
     );
   }
 }
@@ -1575,19 +1613,22 @@ class _AboutTab extends StatelessWidget {
     required this.profile,
     required this.isOwnProfile,
     required this.zodiac,
+    this.onRefreshNeeded,
   });
 
   final AppState state;
   final UserProfile profile;
   final bool isOwnProfile;
   final ZodiacSignInfo? zodiac;
+  final Future<void> Function()? onRefreshNeeded;
 
   @override
   Widget build(BuildContext context) {
     final c = context.scColors;
     final t = context.scText;
 
-    return ListView(
+    final listView = ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
       children: [
         SmartCookCard(
@@ -1656,6 +1697,13 @@ class _AboutTab extends StatelessWidget {
           ),
         ],
       ],
+    );
+    if (onRefreshNeeded == null) return listView;
+    return RefreshIndicator(
+      color: c.primary,
+      backgroundColor: c.surface,
+      onRefresh: onRefreshNeeded!,
+      child: listView,
     );
   }
 }

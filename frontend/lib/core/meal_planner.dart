@@ -850,6 +850,7 @@ class MealPlanner {
     MealPlanResult plan,
     List<FridgeItem> fridge, {
     int? dayIndex,
+    Set<String> availableStapleNames = const {},
   }) {
     final meals = (dayIndex != null && dayIndex >= 0 && dayIndex < plan.days.length)
         ? plan.days[dayIndex]
@@ -922,6 +923,7 @@ class MealPlanner {
       }
 
       bool inFridge;
+      bool inStaple = false;
       bool needsFridgeCheck = false;
       double? missingAmount;
       int adjustedPrice = e.price;
@@ -938,6 +940,10 @@ class MealPlanner {
             if (adjustedPrice < 1000) adjustedPrice = 1000;
           }
         }
+      } else if (availableStapleNames.any((s) => KitchenFormatter.namesOverlap(s, e.name))) {
+        inFridge = true;
+        inStaple = true;
+        missingAmount = 0;
       } else if (hasAnyUnconvertibleMatch) {
         inFridge = false;
         needsFridgeCheck = true;
@@ -953,6 +959,7 @@ class MealPlanner {
         unit: normDisplay.unit,
         price: adjustedPrice,
         inFridge: inFridge,
+        inStaple: inStaple,
         needsFridgeCheck: needsFridgeCheck,
         missingAmount: missingAmount,
         dishNames: List<String>.unmodifiable(e.dishNames),
@@ -968,10 +975,18 @@ class MealPlanner {
   }
 
   /// Tổng hợp nguyên liệu cần mua cho cả tuần (cộng dồn cùng tên + đơn vị),
-  /// bỏ qua nguyên liệu đã đủ trong tủ lạnh và trừ phần còn thiếu nếu tủ lạnh chỉ có một phần.
-  static List<PlanShoppingNeed> shoppingNeeds(MealPlanResult plan, List<FridgeItem> fridge) {
-    return aggregatedIngredients(plan, fridge)
-        .where((e) => !e.inFridge)
+  /// bỏ qua nguyên liệu đã đủ trong tủ lạnh / tủ gia vị nền và trừ phần còn thiếu nếu tủ lạnh chỉ có một phần.
+  static List<PlanShoppingNeed> shoppingNeeds(
+    MealPlanResult plan,
+    List<FridgeItem> fridge, {
+    Set<String> availableStapleNames = const {},
+  }) {
+    return aggregatedIngredients(
+      plan,
+      fridge,
+      availableStapleNames: availableStapleNames,
+    )
+        .where((e) => !e.inFridge && !e.inStaple)
         .map((e) => PlanShoppingNeed(
               e.name,
               (e.missingAmount != null && e.missingAmount! > 0) ? e.missingAmount! : e.amount,
@@ -1006,6 +1021,7 @@ class PlanIngredientSummary {
     required this.unit,
     required this.price,
     required this.inFridge,
+    this.inStaple = false,
     this.needsFridgeCheck = false,
     this.missingAmount,
     this.dishNames = const [],
@@ -1016,6 +1032,7 @@ class PlanIngredientSummary {
   final String unit;
   final int price;
   final bool inFridge;
+  final bool inStaple;
   final bool needsFridgeCheck;
   final double? missingAmount;
   final List<String> dishNames;

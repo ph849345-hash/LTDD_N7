@@ -20,6 +20,8 @@ class KitchenApi {
         'Content-Type': 'application/json; charset=utf-8',
         if (api.accessToken != null && api.accessToken!.isNotEmpty)
           'Authorization': 'Bearer ${api.accessToken}',
+        if (api.baseUrl.toLowerCase().contains('ngrok'))
+          'ngrok-skip-browser-warning': 'true',
       };
 
   Map<String, dynamic> _decode(http.Response res) {
@@ -41,6 +43,7 @@ class KitchenApi {
     if (api.accessToken != null && api.accessToken!.isNotEmpty) {
       req.headers['Authorization'] = 'Bearer ${api.accessToken}';
     }
+    ApiService.applyNgrokHeaderIfNeeded(req.headers, req.url.toString());
     final bytes = await image.readAsBytes();
     final filename = image.name.isNotEmpty ? image.name : 'receipt.jpg';
     req.files.add(http.MultipartFile.fromBytes('image', bytes, filename: filename));
@@ -111,6 +114,7 @@ class KitchenApi {
   Future<Map<String, dynamic>> buildMealPrepTimeline({
     required List<String> recipeIds,
     int servings = 2,
+    String? targetServeTime,
   }) async {
     final res = await _client
         .post(
@@ -119,6 +123,8 @@ class KitchenApi {
           body: jsonEncode({
             'recipeIds': recipeIds,
             'servings': servings,
+            if (targetServeTime != null && targetServeTime.trim().isNotEmpty)
+              'targetServeTime': targetServeTime.trim(),
           }),
         )
         .timeout(const Duration(seconds: 15));
@@ -233,7 +239,7 @@ class KitchenApi {
     final clean = code.replaceAll(RegExp(r'[^0-9]'), '');
     final res = await _client
         .get(Uri.parse('${api.baseUrl}/api/kitchen/barcode/$clean'), headers: _headers)
-        .timeout(const Duration(seconds: 12));
+        .timeout(const Duration(seconds: 25));
     final body = _decode(res);
     if (res.statusCode >= 400) {
       throw Exception(body['message'] ?? 'Không tra cứu được mã vạch.');
@@ -241,7 +247,10 @@ class KitchenApi {
     return body;
   }
 
-  Future<Map<String, dynamic>> scanBarcodeImage(XFile image) async {
+  Future<Map<String, dynamic>> scanBarcodeImage(
+    XFile image, {
+    String? hintBarcode,
+  }) async {
     final req = http.MultipartRequest(
       'POST',
       Uri.parse('${api.baseUrl}/api/kitchen/barcode/scan-image'),
@@ -249,10 +258,15 @@ class KitchenApi {
     if (api.accessToken != null && api.accessToken!.isNotEmpty) {
       req.headers['Authorization'] = 'Bearer ${api.accessToken}';
     }
+    ApiService.applyNgrokHeaderIfNeeded(req.headers, req.url.toString());
+    final cleanHint = (hintBarcode ?? '').replaceAll(RegExp(r'[^0-9]'), '').trim();
+    if (cleanHint.isNotEmpty) {
+      req.fields['barcode'] = cleanHint;
+    }
     final bytes = await image.readAsBytes();
     final filename = image.name.isNotEmpty ? image.name : 'barcode.jpg';
     req.files.add(http.MultipartFile.fromBytes('image', bytes, filename: filename));
-    final streamed = await _client.send(req).timeout(const Duration(seconds: 30));
+    final streamed = await _client.send(req).timeout(const Duration(seconds: 45));
     final res = await http.Response.fromStream(streamed);
     final body = _decode(res);
     if (res.statusCode >= 400) {
@@ -274,5 +288,74 @@ class KitchenApi {
       throw Exception(body['message'] ?? 'Không lưu được sản phẩm mã vạch.');
     }
     return body;
+  }
+
+  Future<List<Map<String, dynamic>>> getPantryStaples() async {
+    final res = await _client
+        .get(Uri.parse('${api.baseUrl}/api/kitchen/pantry-staples'), headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    final body = _decode(res);
+    if (res.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không tải được tủ gia vị nền.');
+    }
+    return (body['staples'] as List<dynamic>? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> toggleOrAddPantryStaple({
+    String? id,
+    String? name,
+    bool? inStock,
+    String? unit,
+    int? defaultPriceVnd,
+  }) async {
+    final res = await _client
+        .put(
+          Uri.parse('${api.baseUrl}/api/kitchen/pantry-staples/toggle'),
+          headers: _headers,
+          body: jsonEncode({
+            if (id != null && id.isNotEmpty) 'id': id,
+            if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+            if (inStock != null) 'inStock': inStock,
+            if (unit != null && unit.trim().isNotEmpty) 'unit': unit.trim(),
+            if (defaultPriceVnd != null) 'defaultPriceVnd': defaultPriceVnd,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    final body = _decode(res);
+    if (res.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không cập nhật được gia vị nền.');
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> markPantryStapleOut(String id) async {
+    final res = await _client
+        .post(
+          Uri.parse('${api.baseUrl}/api/kitchen/pantry-staples/$id/mark-out'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 12));
+    final body = _decode(res);
+    if (res.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không đánh dấu hết gia vị.');
+    }
+    return body;
+  }
+
+  Future<List<Map<String, dynamic>>> getLearnedPrices() async {
+    final res = await _client
+        .get(Uri.parse('${api.baseUrl}/api/kitchen/learned-prices'), headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    final body = _decode(res);
+    if (res.statusCode >= 400) {
+      throw Exception(body['message'] ?? 'Không tải được lịch sử giá đi chợ.');
+    }
+    return (body['prices'] as List<dynamic>? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
   }
 }

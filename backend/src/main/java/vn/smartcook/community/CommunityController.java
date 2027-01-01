@@ -430,7 +430,9 @@ public class CommunityController {
         String text = (String) body.get("text");
         String dishName = (String) body.get("dishName");
         String imageUrl = (String) body.get("imageUrl");
-        String videoUrl = body.get("videoUrl") != null ? body.get("videoUrl").toString().trim() : null;
+        String videoUrl = body.get("videoUrl") != null
+                ? vn.smartcook.common.MediaUrlNormalizer.toPortablePath(body.get("videoUrl").toString())
+                : null;
         if (videoUrl != null && videoUrl.isBlank()) videoUrl = null;
         if (videoUrl != null && videoUrl.length() > 500) videoUrl = videoUrl.substring(0, 500);
         String rawType = body.get("postType") != null ? body.get("postType").toString().trim().toLowerCase(Locale.ROOT) : "post";
@@ -442,12 +444,18 @@ public class CommunityController {
         if (rawUrls instanceof List<?> list) {
             for (Object item : list) {
                 if (item != null && !item.toString().isBlank()) {
-                    imageUrls.add(item.toString().trim());
+                    String normalized = vn.smartcook.common.MediaUrlNormalizer.toPortablePath(item.toString());
+                    if (normalized != null && !normalized.isBlank()) {
+                        imageUrls.add(normalized);
+                    }
                 }
             }
         }
         if (imageUrls.isEmpty() && imageUrl != null && !imageUrl.isBlank()) {
-            imageUrls.add(imageUrl.trim());
+            String normalized = vn.smartcook.common.MediaUrlNormalizer.toPortablePath(imageUrl);
+            if (normalized != null && !normalized.isBlank()) {
+                imageUrls.add(normalized);
+            }
         }
 
         String storedImages = joinImageUrlsWithinLimit(imageUrls, 500);
@@ -948,7 +956,9 @@ public class CommunityController {
         m.put("id", c.getId().toString());
         m.put("authorId", commentAuthorId != null ? commentAuthorId.toString() : null);
         m.put("author", c.getAuthor() != null ? c.getAuthor().getFullName() : "Đầu bếp SmartCook");
-        m.put("authorAvatarUrl", c.getAuthor() != null ? c.getAuthor().getAvatarUrl() : null);
+        m.put("authorAvatarUrl", c.getAuthor() != null
+                ? vn.smartcook.common.MediaUrlNormalizer.toPortablePath(c.getAuthor().getAvatarUrl())
+                : null);
         m.put("content", c.getContent());
         m.put("imageUrl", commentImages.isEmpty() ? null : commentImages.get(0));
         m.put("imageUrls", commentImages);
@@ -981,8 +991,10 @@ public class CommunityController {
     }
 
     private void addValidatedCommentImageUrl(List<String> dest, String candidate) {
-        String lower = candidate.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("data:") || candidate.contains("..")) {
+        String clean = vn.smartcook.common.MediaUrlNormalizer.toPortablePath(candidate);
+        if (clean == null || clean.isBlank()) return;
+        String lower = clean.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("data:") || clean.contains("..")) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "Đường dẫn ảnh bình luận không hợp lệ. Vui lòng tải ảnh qua máy chủ trước.");
@@ -994,8 +1006,8 @@ public class CommunityController {
         if (!allowed) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "URL ảnh bình luận không được hỗ trợ.");
         }
-        if (!dest.contains(candidate)) {
-            dest.add(candidate);
+        if (!dest.contains(clean)) {
+            dest.add(clean);
         }
     }
 
@@ -1119,7 +1131,9 @@ public class CommunityController {
         map.put("authorId", authorId != null ? authorId.toString() : null);
         map.put("author", p.getAuthor() != null ? p.getAuthor().getFullName() : "Đầu bếp SmartCook");
         map.put("authorUsername", p.getAuthor() != null ? p.getAuthor().getUsername() : null);
-        map.put("authorAvatarUrl", p.getAuthor() != null ? p.getAuthor().getAvatarUrl() : null);
+        map.put("authorAvatarUrl", p.getAuthor() != null
+                ? vn.smartcook.common.MediaUrlNormalizer.toPortablePath(p.getAuthor().getAvatarUrl())
+                : null);
         map.put("authorRole", p.getAuthor() != null ? p.getAuthor().getCommunityRole() : "MEMBER");
         map.put("authorSpecialty", p.getAuthor() != null ? p.getAuthor().getSpecialty() : null);
         map.put("authorRoleBadge", p.getAuthor() != null ? p.getAuthor().getRoleBadge() : null);
@@ -1142,7 +1156,7 @@ public class CommunityController {
         map.put("isOwner", isOwner);
         map.put("postType", p.getPostType());
         map.put("shares", p.getShares());
-        map.put("videoUrl", p.getVideoUrl());
+        map.put("videoUrl", vn.smartcook.common.MediaUrlNormalizer.toPortablePath(p.getVideoUrl()));
         map.put("voteCount", voteCount);
         map.put("voted", voted);
         map.put("comments", p.getComments() != null ? p.getComments().size() : 0);
@@ -1228,8 +1242,8 @@ public class CommunityController {
         if (raw == null || raw.isBlank()) return Collections.emptyList();
         List<String> list = new ArrayList<>();
         for (String part : raw.split("\\|")) {
-            String trimmed = part.trim();
-            if (!trimmed.isEmpty()
+            String trimmed = vn.smartcook.common.MediaUrlNormalizer.toPortablePath(part);
+            if (trimmed != null && !trimmed.isEmpty()
                     && !"assets/images/food_hero.png".equals(trimmed)
                     && !"assets/images/banners/home_hero.png".equals(trimmed)) {
                 list.add(trimmed);

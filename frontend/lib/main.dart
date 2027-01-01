@@ -29,6 +29,7 @@ class _SmartCookAppState extends State<SmartCookApp> {
   late SmartCookPerformanceMode _performanceMode;
   late bool _hasSeenOnboarding;
   late bool _isLoggedIn;
+  late bool _preferencesLoaded;
 
   late ThemeData _lightTheme;
   late ThemeData _darkTheme;
@@ -44,6 +45,7 @@ class _SmartCookAppState extends State<SmartCookApp> {
     _performanceMode = appState.performanceMode;
     _hasSeenOnboarding = appState.hasSeenOnboarding;
     _isLoggedIn = appState.isLoggedIn;
+    _preferencesLoaded = appState.preferencesLoaded;
     _lightTheme = AppTheme.build(_season, Brightness.light, glassEnabled: _liquidGlassEnabled);
     _darkTheme = AppTheme.build(_season, Brightness.dark, glassEnabled: _liquidGlassEnabled);
 
@@ -61,6 +63,7 @@ class _SmartCookAppState extends State<SmartCookApp> {
     final nextPerf = appState.performanceMode;
     final nextOnboarding = appState.hasSeenOnboarding;
     final nextLoggedIn = appState.isLoggedIn;
+    final nextPrefsLoaded = appState.preferencesLoaded;
 
     if (nextSeason == _season &&
         nextThemePref == _themePreference &&
@@ -68,7 +71,8 @@ class _SmartCookAppState extends State<SmartCookApp> {
         nextGlass == _liquidGlassEnabled &&
         nextPerf == _performanceMode &&
         nextOnboarding == _hasSeenOnboarding &&
-        nextLoggedIn == _isLoggedIn) {
+        nextLoggedIn == _isLoggedIn &&
+        nextPrefsLoaded == _preferencesLoaded) {
       return;
     }
 
@@ -85,6 +89,7 @@ class _SmartCookAppState extends State<SmartCookApp> {
       _performanceMode = nextPerf;
       _hasSeenOnboarding = nextOnboarding;
       _isLoggedIn = nextLoggedIn;
+      _preferencesLoaded = nextPrefsLoaded;
     });
   }
 
@@ -126,14 +131,19 @@ class _SmartCookAppState extends State<SmartCookApp> {
             child: child ?? const SizedBox.shrink(),
           );
         },
-        // Bảo toàn nguyên vẹn phần mở đầu -> Đăng nhập -> Ứng dụng chính
-        home: !_hasSeenOnboarding
-            ? OnboardingScreen(
-                onFinish: () => appState.completeOnboarding(),
+        // Bảo toàn nguyên vẹn phần mở đầu -> Đăng nhập -> Ứng dụng chính,
+        // chờ nạp SharedPreferences xong (~vài ms) để không chớp/văng về Onboarding khi phục hồi tiến trình
+        home: !_preferencesLoaded
+            ? const Scaffold(
+                body: Center(child: CircularProgressIndicator(strokeWidth: 2.2)),
               )
-            : (_isLoggedIn
-                ? MainShell(state: appState)
-                : AuthScreen(state: appState)),
+            : (!_hasSeenOnboarding
+                ? OnboardingScreen(
+                    onFinish: () => appState.completeOnboarding(),
+                  )
+                : (_isLoggedIn
+                    ? MainShell(state: appState)
+                    : AuthScreen(state: appState))),
       ),
     ),
     );

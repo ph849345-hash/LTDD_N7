@@ -3,6 +3,17 @@ import 'kitchen_platform_service_stub.dart'
     if (dart.library.io) 'kitchen_platform_service_io.dart'
     if (dart.library.js_interop) 'kitchen_platform_service_web.dart';
 
+class LiveBarcodeCapture {
+  const LiveBarcodeCapture({
+    required this.barcode,
+    this.imagePath,
+    this.imageBytes,
+  });
+  final String barcode;
+  final String? imagePath;
+  final Uint8List? imageBytes;
+}
+
 /// Dịch vụ tích hợp nền tảng cho chế độ Bếp thông minh:
 /// - Giữ sáng màn hình khi đang nấu
 /// - Rung + chuông + thông báo hệ thống khi hết giờ đếm ngược
@@ -32,6 +43,20 @@ abstract class KitchenPlatformService {
     required Uint8List bytes,
     required String fileName,
     String caption = '',
+  });
+  Future<String?> scanLiveBarcode();
+  Future<LiveBarcodeCapture?> scanLiveBarcodeCapture() async {
+    final code = await scanLiveBarcode();
+    if (code == null || code.trim().isEmpty) return null;
+    return LiveBarcodeCapture(barcode: code.trim());
+  }
+  Future<String?> captureCameraPhoto({int maxWidth = 1920, int imageQuality = 90}) async => null;
+  Future<void> updateHomeWidget({
+    required String mealHeadline,
+    required String mealSubline,
+    required int expiringCount,
+    required String expiringPreview,
+    required int shoppingPendingCount,
   });
 }
 

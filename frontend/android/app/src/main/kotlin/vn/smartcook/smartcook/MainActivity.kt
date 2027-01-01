@@ -44,6 +44,9 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private val micPermissionRequestCode = 9043
     private val notifPermissionRequestCode = 9044
     private val handsFreeMicRequestCode = 9045
+    private val cameraPermissionRequestCode = 9046
+    private val barcodeScanRequestCode = 9047
+    private val capturePhotoRequestCode = 9048
     private val channelTimers = "smartcook_timers"
     private val channelReminders = "smartcook_reminders"
     private val backgroundJobId = 7102
@@ -63,6 +66,11 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private var pendingSpeechPrompt: String? = null
     private var pendingHandsFreeResult: MethodChannel.Result? = null
     private var pendingNotifResult: MethodChannel.Result? = null
+    private var pendingBarcodeResult: MethodChannel.Result? = null
+    private var pendingBarcodeIncludeImage: Boolean = false
+    private var pendingPhotoResult: MethodChannel.Result? = null
+    private var pendingPhotoMaxWidth: Int = 1920
+    private var pendingPhotoQuality: Int = 90
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -327,6 +335,65 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                             result.success(true)
                         }
                     }
+                    "scanLiveBarcode", "scanLiveBarcodeCapture" -> {
+                        if (pendingBarcodeResult != null || pendingPhotoResult != null) {
+                            result.error("BUSY", "Đang mở camera quét mã vạch.", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingBarcodeIncludeImage = (call.method == "scanLiveBarcodeCapture")
+                        val camGranted = ContextCompat.checkSelfPermission(
+                            this, Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (camGranted) {
+                            pendingBarcodeResult = result
+                            launchLiveBarcodeScanner()
+                        } else {
+                            pendingBarcodeResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.CAMERA),
+                                cameraPermissionRequestCode
+                            )
+                        }
+                    }
+                    "captureCameraPhoto" -> {
+                        if (pendingPhotoResult != null || pendingBarcodeResult != null) {
+                            result.error("BUSY", "Camera đang được mở.", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingPhotoMaxWidth = call.argument<Int>("maxWidth") ?: 1920
+                        pendingPhotoQuality = call.argument<Int>("imageQuality") ?: 90
+                        val camGranted = ContextCompat.checkSelfPermission(
+                            this, Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (camGranted) {
+                            pendingPhotoResult = result
+                            launchSmartCookCamera()
+                        } else {
+                            pendingPhotoResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.CAMERA),
+                                cameraPermissionRequestCode
+                            )
+                        }
+                    }
+                    "updateHomeWidget" -> {
+                        val headline = call.argument<String>("mealHeadline") ?: "Mở SmartCook xem thực đơn hôm nay"
+                        val subline = call.argument<String>("mealSubline") ?: "Sáng • Trưa • Tối cá nhân hóa"
+                        val expiringCount = call.argument<Int>("expiringCount") ?: 0
+                        val expiringPreview = call.argument<String>("expiringPreview") ?: "Chưa có thực phẩm nào sắp hết hạn"
+                        val shoppingPending = call.argument<Int>("shoppingPendingCount") ?: 0
+                        SmartCookHomeWidgetProvider.saveSnapshot(
+                            this,
+                            headline,
+                            subline,
+                            expiringCount,
+                            expiringPreview,
+                            shoppingPending
+                        )
+                        result.success(true)
+                    }
                     "shareImage" -> {
                         val bytes = call.argument<ByteArray>("bytes")
                         val fileName = call.argument<String>("fileName") ?: "smartcook_export.png"
@@ -360,6 +427,31 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun launchLiveBarcodeScanner() {
+        try {
+            val intent = Intent(this, LiveBarcodeScannerActivity::class.java)
+            startActivityForResult(intent, barcodeScanRequestCode)
+        } catch (e: Exception) {
+            val pending = pendingBarcodeResult
+            pendingBarcodeResult = null
+            pending?.error("SCANNER_FAILED", e.message, null)
+        }
+    }
+
+    private fun launchSmartCookCamera() {
+        try {
+            val intent = Intent(this, SmartCookCameraActivity::class.java).apply {
+                putExtra("maxWidth", pendingPhotoMaxWidth)
+                putExtra("imageQuality", pendingPhotoQuality)
+            }
+            startActivityForResult(intent, capturePhotoRequestCode)
+        } catch (e: Exception) {
+            val pending = pendingPhotoResult
+            pendingPhotoResult = null
+            pending?.error("CAMERA_UNAVAILABLE", e.message, null)
+        }
     }
 
     private fun scheduleBackgroundDigestJob(intervalMinutes: Int): Boolean {
@@ -605,6 +697,37 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             }
             return
         }
+        if (requestCode == cameraPermissionRequestCode) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val pendingBc = pendingBarcodeResult
+            if (pendingBc != null) {
+                if (granted) {
+                    launchLiveBarcodeScanner()
+                } else {
+                    pendingBarcodeResult = null
+                    pendingBc.error(
+                        "CAMERA_PERMISSION_DENIED",
+                        "Cần quyền Camera để quét mã vạch trực tiếp.",
+                        null
+                    )
+                }
+                return
+            }
+            val pendingPh = pendingPhotoResult
+            if (pendingPh != null) {
+                if (granted) {
+                    launchSmartCookCamera()
+                } else {
+                    pendingPhotoResult = null
+                    pendingPh.error(
+                        "CAMERA_PERMISSION_DENIED",
+                        "Cần quyền Camera để chụp ảnh thực phẩm trong tủ lạnh.",
+                        null
+                    )
+                }
+            }
+            return
+        }
         if (requestCode == notifPermissionRequestCode) {
             val pending = pendingNotifResult
             pendingNotifResult = null
@@ -617,6 +740,43 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == barcodeScanRequestCode) {
+            val pending = pendingBarcodeResult
+            val includeImage = pendingBarcodeIncludeImage
+            pendingBarcodeResult = null
+            pendingBarcodeIncludeImage = false
+            if (pending != null) {
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val code = data.getStringExtra("barcode")
+                    if (includeImage) {
+                        val imagePath = data.getStringExtra("imagePath")
+                        pending.success(
+                            mapOf(
+                                "barcode" to code,
+                                "imagePath" to imagePath
+                            )
+                        )
+                    } else {
+                        pending.success(code)
+                    }
+                } else {
+                    pending.success(null)
+                }
+            }
+            return
+        }
+        if (requestCode == capturePhotoRequestCode) {
+            val pending = pendingPhotoResult
+            pendingPhotoResult = null
+            if (pending != null) {
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    pending.success(data.getStringExtra("imagePath"))
+                } else {
+                    pending.success(null)
+                }
+            }
+            return
+        }
         if (requestCode == speechRequestCode) {
             val pending = pendingSpeechResult
             pendingSpeechResult = null

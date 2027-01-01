@@ -56,6 +56,18 @@ public class KitchenEcosystemController {
     private final AiRateLimiter rateLimiter;
     private BarcodeCatalogService barcodeCatalogService;
     private FamilySyncEventService syncEventService;
+    private PantryStaplesService pantryStaplesService;
+    private LearnedPriceService learnedPriceService;
+
+    @Autowired(required = false)
+    public void setPantryStaplesService(PantryStaplesService pantryStaplesService) {
+        this.pantryStaplesService = pantryStaplesService;
+    }
+
+    @Autowired(required = false)
+    public void setLearnedPriceService(LearnedPriceService learnedPriceService) {
+        this.learnedPriceService = learnedPriceService;
+    }
 
     @Autowired(required = false)
     public void setBarcodeCatalogService(BarcodeCatalogService barcodeCatalogService) {
@@ -322,6 +334,19 @@ public class KitchenEcosystemController {
                 }
             }
 
+            if (learnedPriceService != null && priceVnd > 0) {
+                learnedPriceService.recordPurchasePrice(
+                        accountId,
+                        name,
+                        qty,
+                        unit,
+                        priceVnd,
+                        storeName,
+                        "receipt",
+                        purchaseDate
+                );
+            }
+
             Map<String, Object> arc = new LinkedHashMap<>();
             arc.put("name", name);
             arc.put("quantity", qty);
@@ -423,7 +448,49 @@ public class KitchenEcosystemController {
             }
         }
         int servings = body != null && body.get("servings") instanceof Number n ? n.intValue() : 2;
-        return timelineService.buildTimeline(recipeIds, servings);
+        String targetServeTime = body != null && body.get("targetServeTime") != null
+                ? body.get("targetServeTime").toString().trim()
+                : null;
+        return timelineService.buildTimeline(recipeIds, servings, targetServeTime);
+    }
+
+    @GetMapping("/pantry-staples")
+    public Map<String, Object> getPantryStaples(HttpServletRequest request) {
+        UUID accountId = requireAccountId(request);
+        if (pantryStaplesService == null) {
+            return Map.of("staples", List.of());
+        }
+        return Map.of("staples", pantryStaplesService.listStaples(accountId));
+    }
+
+    @PutMapping("/pantry-staples/toggle")
+    public Map<String, Object> togglePantryStaple(
+            @RequestBody(required = false) Map<String, Object> body,
+            HttpServletRequest request
+    ) {
+        UUID accountId = requireAccountId(request);
+        if (pantryStaplesService == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Dịch vụ tủ gia vị nền chưa sẵn sàng.");
+        }
+        return pantryStaplesService.toggleOrAddStaple(accountId, body);
+    }
+
+    @PostMapping("/pantry-staples/{id}/mark-out")
+    public Map<String, Object> markPantryStapleOut(@PathVariable UUID id, HttpServletRequest request) {
+        UUID accountId = requireAccountId(request);
+        if (pantryStaplesService == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Dịch vụ tủ gia vị nền chưa sẵn sàng.");
+        }
+        return pantryStaplesService.markOutAndAddToShopping(accountId, id);
+    }
+
+    @GetMapping("/learned-prices")
+    public Map<String, Object> getLearnedPrices(HttpServletRequest request) {
+        UUID accountId = requireAccountId(request);
+        if (learnedPriceService == null) {
+            return Map.of("prices", List.of());
+        }
+        return Map.of("prices", learnedPriceService.getLearnedPricesSummary(accountId));
     }
 
     @GetMapping("/monthly-report")
@@ -544,6 +611,7 @@ public class KitchenEcosystemController {
     @PostMapping(value = "/barcode/scan-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Map<String, Object> scanBarcodeImage(
             @RequestParam(value = "image", required = false) MultipartFile image,
+            @RequestParam(value = "barcode", required = false) String barcode,
             HttpServletRequest request
     ) {
         UUID accountId = requireAccountId(request);
@@ -558,7 +626,7 @@ public class KitchenEcosystemController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ảnh mã vạch quá lớn (tối đa 15MB).");
         }
         try {
-            return barcodeCatalogService.scanFromImage(image.getBytes(), image.getContentType());
+            return barcodeCatalogService.scanFromImage(image.getBytes(), image.getContentType(), barcode);
         } catch (ResponseStatusException ex) {
             throw ex;
         } catch (Exception e) {

@@ -109,6 +109,9 @@ class FamilySyncClient {
       req.headers['Authorization'] = 'Bearer $_token';
       req.headers['Accept'] = 'text/event-stream';
       req.headers['Cache-Control'] = 'no-cache';
+      if (_baseUrl.toLowerCase().contains('ngrok')) {
+        req.headers['ngrok-skip-browser-warning'] = 'true';
+      }
 
       final resp = await client.send(req).timeout(const Duration(seconds: 15));
       if (!_running || _disposed) {

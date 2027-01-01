@@ -132,6 +132,86 @@ class _IoKitchenPlatformService implements KitchenPlatformService {
       return false;
     }
   }
+  @override
+  Future<String?> scanLiveBarcode() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _channel.invokeMethod<String>('scanLiveBarcode');
+      final trimmed = res?.trim();
+      return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    } on PlatformException catch (e) {
+      if (e.code == 'CAMERA_PERMISSION_DENIED') {
+        rethrow;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<LiveBarcodeCapture?> scanLiveBarcodeCapture() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>('scanLiveBarcodeCapture');
+      final code = res?['barcode']?.toString().trim();
+      if (code == null || code.isEmpty) return null;
+      final imgPath = res?['imagePath']?.toString().trim();
+      return LiveBarcodeCapture(
+        barcode: code,
+        imagePath: (imgPath != null && imgPath.isNotEmpty) ? imgPath : null,
+      );
+    } on PlatformException catch (e) {
+      if (e.code == 'CAMERA_PERMISSION_DENIED') {
+        rethrow;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<String?> captureCameraPhoto({int maxWidth = 1920, int imageQuality = 90}) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _channel.invokeMethod<String>('captureCameraPhoto', {
+        'maxWidth': maxWidth,
+        'imageQuality': imageQuality,
+      });
+      final trimmed = res?.trim();
+      return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    } on PlatformException catch (e) {
+      if (e.code == 'CAMERA_PERMISSION_DENIED' || e.code == 'CAMERA_UNAVAILABLE') {
+        rethrow;
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> updateHomeWidget({
+    required String mealHeadline,
+    required String mealSubline,
+    required int expiringCount,
+    required String expiringPreview,
+    required int shoppingPendingCount,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('updateHomeWidget', {
+        'mealHeadline': mealHeadline,
+        'mealSubline': mealSubline,
+        'expiringCount': expiringCount,
+        'expiringPreview': expiringPreview,
+        'shoppingPendingCount': shoppingPendingCount,
+      });
+    } catch (_) {}
+  }
 }
 
 KitchenPlatformService createPlatformKitchenService() => _IoKitchenPlatformService();

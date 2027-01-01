@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -14,6 +15,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.util.*;
 import javax.imageio.IIOImage;
@@ -29,9 +31,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class GeminiVisionService {
     private static final Logger log = LoggerFactory.getLogger(GeminiVisionService.class);
-    private static final int OPTIMIZE_THRESHOLD_BYTES = 900_000;
-    private static final int MAX_IMAGE_DIMENSION = 1600;
-    private static final float JPEG_QUALITY = 0.88f;
+    private static final int OPTIMIZE_THRESHOLD_BYTES = 1_400_000;
+    private static final int MAX_IMAGE_DIMENSION = 1920;
+    private static final float JPEG_QUALITY = 0.90f;
 
     public record RecognizedIngredient(
             String name,
@@ -181,28 +183,38 @@ public class GeminiVisionService {
             "gemini-3.6-flash",
             "gemini-3.8-flash"
     );
+    private static final List<String> VISION_FALLBACK_MODELS = List.of(
+            "gemini-3-flash-preview",
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash"
+    );
 
     private static final String INGREDIENT_RECOGNITION_PROMPT = """
-            Bạn là hệ thống thị giác máy tính chuyên phân tích ảnh tủ lạnh và thực phẩm gia đình Việt Nam cho ứng dụng SmartCook.
-            Hãy quét kỹ toàn bộ khung hình từ TRÊN XUỐNG DƯỚI, TRÁI SANG PHẢI (cả các kệ trong tủ, ngăn rau củ, hộp/túi nilon trong suốt và cánh cửa tủ đựng chai lọ) để liệt kê ĐẦY ĐỦ, CHÍNH XÁC từng thực phẩm đang nhìn thấy.
+            Bạn là hệ thống thị giác máy tính chuyên phân tích ảnh tủ lạnh, rổ rau củ, đĩa trái cây và thực phẩm gia đình Việt Nam cho ứng dụng SmartCook với độ chính xác tối đa.
+            Hãy quét kỹ LẦN LƯỢT từng vùng trong khung hình: KỆ TRÊN -> KỆ GIỮA -> KỆ DƯỚI -> NGĂN RAU CỦ/TRÁI CÂY -> KHAY TRỨNG & CÁNH CỬA TỦ -> TÚI/HỘP TRONG SUỐT -> BÀN/RỔ ĐỰNG ĐỒ (nếu chụp ngoài tủ) để KHÔNG BỎ SÓT bất kỳ thực phẩm nào nhìn thấy được.
 
-            PHẠM VI NHẬN DIỆN ĐẦY ĐỦ (không bỏ sót):
-            1. Rau lá & rau thơm Việt Nam: Rau muống, Cải thìa, Cải ngọt, Cải bẹ xanh, Cần ô (tần ô), Mồng tơi, Rau dền, Xà lách, Bắp cải, Bông cải xanh, Giá đỗ, Hành lá, Ngò rí, Tía tô, Kinh giới, Lá lốt, Húng quế, Thì là.
-            2. Củ quả & nấm: Cà chua, Cà chua bi, Dưa leo, Cà rốt, Khoai tây, Khoai lang, Củ cải trắng, Bí đỏ, Bí xanh, Bầu, Mướp, Mướp đắng, Su su, Đậu bắp, Đậu que, Cà tím, Ớt chuông, Ớt hiểm, Hành tây, Hành tím, Tỏi, Gừng tươi, Sả, Nghệ tươi, Nấm kim châm, Nấm đùi gà, Nấm rơm, Bắp ngọt.
-            3. Trái cây: Chuối, Táo, Cam, Quýt, Chanh tươi, Tắc/Quất, Bơ trái, Xoài, Dưa hấu, Dâu tây, Nho, Ổi, Thanh long, Dứa/Thơm.
-            4. Thịt, cá, trứng & đồ chế biến sẵn: Thịt heo, Thịt bò, Ức gà, Đùi gà, Cá hồi, Cá lóc, Cá thu, Tôm tươi, Mực, Nghêu, Trứng gà, Trứng vịt, Trứng cút, Đậu hũ trắng, Đậu hũ non, Giò lụa, Chả cá, Xúc xích, Lạp xưởng.
-            5. Sữa, đồ uống & gia vị chai/lọ (đọc kỹ chữ trên nhãn VN/EN): Sữa tươi, Sữa chua, Sữa đặc, Sữa đậu nành, Phô mai, Bơ lạt, Nước cốt dừa, Nước mắm, Nước tương, Dầu hào, Tương ớt, Tương cà, Sốt Mayonnaise, Giấm ăn, Sa tế, Mật ong.
+            PHẠM VI NHẬN DIỆN ĐẦY ĐỦ:
+            1. Rau lá & rau thơm Việt Nam: Rau muống, Cải thìa, Cải ngọt, Cải ngồng, Cải bẹ xanh, Cần ô (tần ô), Mồng tơi, Rau ngót, Rau đay, Rau dền, Xà lách, Bắp cải, Bông cải xanh, Bông cải trắng, Giá đỗ, Hành lá, Hẹ, Ngò rí, Ngò gai, Tía tô, Kinh giới, Lá lốt, Húng quế, Thì là, Rau răm.
+            2. Củ quả & nấm: Cà chua, Cà chua bi, Dưa leo, Cà rốt, Khoai tây, Khoai lang, Củ cải trắng, Củ đậu (củ sắn), Bí đỏ, Bí xanh, Bầu, Mướp, Mướp đắng (khổ qua), Su su, Đậu bắp, Đậu que, Đậu đũa, Cà tím, Ớt chuông, Ớt hiểm, Hành tây, Hành tím, Tỏi, Gừng tươi, Sả, Nghệ tươi, Nấm kim châm, Nấm đùi gà, Nấm rơm, Nấm hương tươi, Bắp ngọt.
+            3. Hoa quả & Trái cây nhiệt đới + nhập khẩu (phân biệt cực kỳ cẩn thận hình dáng, gai/râu, cuống và màu vỏ/ruột):
+               - Trái cây phổ biến: Chuối, Táo (táo đỏ/táo xanh), Lê, Cam (cam sành/cam vàng), Quýt (nhỏ vỏ mỏng cam rực), Bưởi (trái lớn vỏ xanh/vàng hoặc múi bưởi tách sẵn), Chanh tươi (xanh/vàng nhỏ), Tắc/Quất (rất nhỏ 2-3cm), Dâu tây, Nho (nho xanh/đỏ/đen), Kiwi (vỏ nâu lông mịn hoặc ruột xanh/vàng nhiều hạt đen nhỏ), Đào, Lựu (vỏ đỏ hồng hoặc hạt lựu đỏ).
+               - Trái cây nhiệt đới VN: Sầu riêng (vỏ gai to nhọn hoặc múi vàng kem béo), Mít (múi vàng óng hoặc miếng mít bổ vỏ gai nhỏ li ti), Chôm chôm (tròn đỏ cam có râu dài đặc trưng), Vải thiều (vỏ gai sần hồng đỏ thành chùm), Nhãn (chùm quả tròn nhỏ vỏ nâu vàng nhạt trơn), Măng cụt (vỏ tím sẫm cứng có tai xanh ở cuống - KHÔNG nhầm với đồ hỏng!), Vú sữa (tròn tím hồng/xanh nhạt bóng), Mãng cầu / Na (vỏ có mắt xanh trắng), Bơ trái (bơ sáp/bơ 034 vỏ xanh sần/tím, ruột vàng xanh, ghi rõ tên "Bơ trái" để KHÔNG nhầm bơ lạt), Xoài (xoài chín vàng/xoài xanh thuôn dẹt), Đu đủ (dài màu cam/xanh, ruột cam đỏ nhiều hạt đen nếu đã bổ), Thanh long (vỏ hồng có tai xanh, ruột trắng hoặc đỏ hạt đen nhỏ), Ổi, Dưa hấu (vỏ xanh sọc hoặc miếng ruột đỏ hạt đen), Dưa lưới (vỏ lưới nổi vân vàng kem, ruột cam/xanh), Hồng xiêm (Sapoche), Hồng giòn, Chanh dây (vỏ tím/vàng nhăn nhẹ, ruột vàng nhiều hạt), Dừa tươi.
+            4. Thịt, cá, trứng & đồ chế biến sẵn: Thịt heo, Thịt bò, Ức gà, Đùi gà, Thịt vịt, Cá hồi, Cá lóc, Cá thu, Cá nục, Tôm tươi, Mực, Nghêu, Trứng gà, Trứng vịt, Trứng cút, Đậu hũ trắng, Đậu hũ non, Giò lụa, Chả cá, Xúc xích, Lạp xưởng.
+            5. Sữa, đồ uống & gia vị chai/lọ (ĐỌC KỸ CHỮ TRÊN NHÃN VN/EN): Sữa tươi, Sữa chua, Sữa đặc, Sữa đậu nành, Phô mai, Bơ lạt (khối/vỉ đóng gói ghi "Butter"/"Bơ"), Nước cốt dừa, Nước mắm, Nước tương, Dầu hào, Tương ớt, Tương cà, Sốt Mayonnaise, Giấm ăn, Sa tế, Mật ong.
             6. Thức ăn thừa / món đã nấu chín đựng trong tô, bát, đĩa, hộp thủy tinh/nhựa hoặc nồi: Cơm nguội, Thịt kho còn dư, Cá kho/chiên còn dư, Canh còn dư, Rau xào còn dư, hoặc "Thức ăn thừa".
 
-            QUY TẮC ĐỘ CHÍNH XÁC & ĐỘ TƯƠI (CỰC KỲ QUAN TRỌNG):
-            1. CHỈ liệt kê món THẬT SỰ nhìn thấy (đếm số lượng chính xác nếu nhìn rõ từng quả/trứng/bó/chai/hộp; không bịa món ẩn sau hộp đục). Nếu cùng 1 loại món xuất hiện rời rạc trong cùng ngăn, gộp thành 1 dòng với tổng quantity đúng.
-            2. Đánh giá kỹ dấu hiệu thị giác để phân loại `freshnessStatus` (chọn ĐÚNG 1 giá trị):
-               - "tuoi": màu sắc tươi sáng tự nhiên, lá còn xanh cứng, bề mặt không nhớt/mốc/thâm dập -> shelfLifeDays thực tế (2..30 ngày).
-               - "sap_hong": ĐỒ CÒN ĂN ĐƯỢC NHƯNG SẮP HỎNG — lá rau hơi rũ/héo hoặc ngả vàng ở rìa; chuối/xoài/bơ/cà chua chín rục, vỏ nhăn hoặc có vài đốm nâu thâm nhỏ; hộp sữa/thức ăn thừa đã mở/đã nấu chín -> đặt `freshnessStatus: "sap_hong"`, `shelfLifeDays: 1`, `freshnessNote`: nêu ngắn dấu hiệu thấy trong ảnh và khuyên dùng sớm (vd: "Lá hơi úa vàng — nên nhặt bỏ phần dập và nấu hôm nay").
-               - "hong": ĐỒ ĐÃ HỎNG KHÔNG NÊN ĂN — có mảng mốc trắng/xanh/đen, thối nhũn chảy nước, thâm đen nặng gần như toàn bộ, thịt cá xỉn xám nhớt rõ rệt -> đặt `freshnessStatus: "hong"`, `shelfLifeDays: 0`, `freshnessNote`: cảnh báo ngắn lý do không nên ăn (vd: "Xuất hiện vết mốc/thối nhũn — không nên ăn").
-            3. Tên tiếng Việt ngắn gọn, chuẩn phổ thông; tránh đơn vị số thập phân lẻ kiểu 0.4 nhánh hay 0.7 muỗng.
-               - Rau lá: "bó"; củ: "củ"; trái/quả/trứng: "quả" hoặc "trái"; gừng/nghệ cắt sẵn: "lát"; chai/hộp/vỉ: "chai", "hộp", "hũ", "lốc", "vỉ", "gói", "túi"; thịt cá: "g", "kg", "miếng", "con"; đồ nấu sẵn: "tô", "đĩa", "hộp", "chén", "phần".
-            4. Phân loại `category` đúng 1 trong: "Rau củ", "Trái cây", "Thức ăn thừa", "Thực phẩm", "Thịt & Hải sản", "Sữa & Đồ uống", "Gia vị", "Khác".
+            QUY TẮC CHỐNG NHẦM LẪN & CHẤM ĐỘ TƯƠI:
+            1. CHỈ liệt kê món THẬT SỰ nhìn thấy rõ trong ảnh (tự đánh giá `confidence` từ 0.0 đến 1.0; món nghi ngờ không rõ < 0.50 thì bỏ qua). Nếu cùng 1 món và cùng trạng thái tươi nằm ở nhiều chỗ trong ngăn, hãy gộp hoặc cộng đúng số lượng.
+            2. PHÂN BIỆT RÕ CÁC MÓN DỄ NHẦM: Bưởi vs Cam vs Quýt vs Chanh vs Tắc; Chôm chôm vs Vải vs Nhãn; Măng cụt (tím sẫm tự nhiên) vs Cà tím; Xoài vs Đu đủ; Mít vs Sầu riêng; "Bơ trái" vs "Bơ lạt"; Cần ô/tần ô vs Rau muống vs Cải thìa; Hành lá vs Hẹ vs Sả.
+            3. Đánh giá chính xác `freshnessStatus`:
+               - "tuoi": màu sắc tươi sáng tự nhiên (lưu ý vỏ tím sẫm của măng cụt/nho đen/cà tím hay gai vàng nâu của sầu riêng/chôm chôm là màu tự nhiên bình thường!), bề mặt không nhớt/mốc/thối nhũn -> shelfLifeDays thực tế (2..30 ngày).
+               - "sap_hong": ĐỒ CÒN ĂN ĐƯỢC NHƯNG SẮP HỎNG — lá rau hơi rũ/héo hoặc ngả vàng nhẹ ở mép; chuối/xoài/bơ/cà chua chín rục, vỏ nhăn hoặc có vài đốm nâu thâm nhỏ; hộp sữa/thức ăn thừa đã mở/đã nấu -> đặt `freshnessStatus: "sap_hong"`, `shelfLifeDays: 1`, `freshnessNote` nêu rõ dấu hiệu nhìn thấy.
+               - "hong": ĐỒ ĐÃ HỎNG KHÔNG NÊN ĂN — mốc trắng/xanh/đen rõ rệt, thối nhũn chảy nước, thâm đen nặng gần như toàn bộ, thịt cá xỉn xám nhớt rõ rệt -> đặt `freshnessStatus: "hong"`, `shelfLifeDays: 0`, `freshnessNote` cảnh báo rõ lý do.
+            4. Tên tiếng Việt ngắn gọn, tự nhiên, chuẩn xác (nếu nhận ra loại trái cây cụ thể ghi gọn như "Chôm chôm", "Măng cụt", "Thanh long", "Bơ trái", "Cà chua bi"...). Đơn vị chuẩn: rau lá `"bó"`, củ `"củ"`, trái/quả/trứng `"quả"` hoặc `"trái"`, chai/hộp/lọ/gói `"chai"`, `"hộp"`, `"hũ"`, `"gói"`, thịt cá `"g"` hoặc `"miếng"`, đồ chín `"tô"`, `"đĩa"`, `"hộp"`, `"phần"`.
+            5. `category` đúng 1 trong: "Rau củ", "Trái cây", "Thức ăn thừa", "Thực phẩm", "Thịt & Hải sản", "Sữa & Đồ uống", "Gia vị", "Khác".
             Chỉ trả về JSON hợp lệ theo đúng schema.
             """;
 
@@ -230,7 +242,7 @@ public class GeminiVisionService {
         return (url, headers, jsonBody) -> {
             HttpRequest.Builder req = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .timeout(Duration.ofSeconds(30))
+                    .timeout(Duration.ofSeconds(35))
                     .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8));
             headers.forEach(req::header);
             HttpResponse<String> resp = SHARED_HTTP_CLIENT.send(
@@ -290,14 +302,14 @@ public class GeminiVisionService {
     ) {
         PreparedImage prepared = prepareImageForVision(imageBytes, mimeType);
         String base64 = Base64.getEncoder().encodeToString(prepared.bytes());
-        List<String> candidates = candidateModels();
+        List<String> candidates = visionCandidateModels();
         IllegalStateException lastRetryableError = null;
-        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(50).toNanos();
+        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(65).toNanos();
 
         for (int i = 0; i < candidates.size(); i++) {
             String model = candidates.get(i);
             if (i > 0 && System.nanoTime() >= deadlineNanos) {
-                log.warn("Gemini Vision skipped remaining fallback models starting at {} (50s deadline reached)", model);
+                log.warn("Gemini Vision skipped remaining fallback models starting at {} (65s deadline reached)", model);
                 break;
             }
             String endpoint = resolveEndpointForModel(model);
@@ -325,6 +337,11 @@ public class GeminiVisionService {
                         lastRetryableError = err;
                         continue;
                     }
+                    if (!isGenerateContentEndpoint(endpoint) && isDefaultGoogleInteractionsUrl(endpoint)) {
+                        Optional<T> gcRecovery = tryGenerateContentSchemaFallback(
+                                model, prepared, prompt, schema, 4096, parser);
+                        if (gcRecovery.isPresent()) return gcRecovery.get();
+                    }
                     throw err;
                 }
 
@@ -333,6 +350,13 @@ public class GeminiVisionService {
             } catch (IllegalStateException e) {
                 if (e.getMessage() != null && e.getMessage().contains("không trả về nội dung văn bản hợp lệ")) {
                     log.warn("Gemini Vision model={} returned empty/non-text output, trying fallback...", model);
+                    if (!isGenerateContentEndpoint(endpoint) && isDefaultGoogleInteractionsUrl(endpoint)) {
+                        try {
+                            Optional<T> gcRecovery = tryGenerateContentSchemaFallback(
+                                    model, prepared, prompt, schema, 4096, parser);
+                            if (gcRecovery.isPresent()) return gcRecovery.get();
+                        } catch (Exception ignored) { }
+                    }
                     lastRetryableError = e;
                     continue;
                 }
@@ -357,6 +381,30 @@ public class GeminiVisionService {
             throw lastRetryableError;
         }
         throw new IllegalStateException("Không thể phân tích ảnh qua Gemini AI lúc này.");
+    }
+
+    private <T> Optional<T> tryGenerateContentSchemaFallback(
+            String model,
+            PreparedImage prepared,
+            String prompt,
+            Map<String, Object> schema,
+            int maxTokens,
+            VisionParser<T> parser
+    ) {
+        try {
+            String gcUrl = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent";
+            String b64 = Base64.getEncoder().encodeToString(prepared.bytes());
+            Map<String, Object> reqBody = buildGenerateContentVisionPayload(prepared.mimeType(), b64, prompt, schema, maxTokens);
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", "application/json; charset=UTF-8");
+            headers.put("x-goog-api-key", properties.getApiKey().trim());
+            HttpResult res = transport.postJson(gcUrl, headers, objectMapper.writeValueAsString(reqBody));
+            if (res.statusCode() < 400) {
+                String txt = extractModelText(res.body());
+                return Optional.of(parser.parse(model, txt));
+            }
+        } catch (Exception ignored) { }
+        return Optional.empty();
     }
 
     private HttpResult postWithSingleIoRetry(
@@ -430,7 +478,7 @@ public class GeminiVisionService {
                 ctxBlock = "\n\nLưu ý: Người dùng chưa cung cấp danh sách tủ lạnh cụ thể; KHÔNG giả vờ như biết họ đang có nguyên liệu gì trong tủ lạnh.";
             }
             String imageGuide = hasImage
-                    ? "\n- Người dùng vừa gửi kèm 1 hình ảnh thực tế: hãy quan sát kỹ ảnh để nhận diện món ăn/nguyên liệu hiện diện trên ảnh; KHÔNG suy đoán thành phần ẩn bên trong nhân/sốt nếu không nhìn rõ, và trả lời đúng trọng tâm câu hỏi của người dùng."
+                    ? "\n- Người dùng vừa gửi kèm 1 hình ảnh thực tế: hãy quan sát cực kỳ kỹ ảnh theo từng chi tiết để nhận diện CHÍNH XÁC tên món ăn, từng loại hoa quả/trái cây (phân biệt rõ các loại gần giống như bưởi/cam/quýt/chanh/tắc, chôm chôm/vải/nhãn, măng cụt/cà tím, xoài/đu đủ, bơ trái/bơ lạt) hoặc nguyên liệu xuất hiện trong ảnh, kèm độ chín/độ tươi và ước lượng khẩu phần/dinh dưỡng hợp lý. Trả lời tự nhiên bằng tiếng Việt, KHÔNG suy đoán thành phần ẩn trong nhân/sốt nếu không nhìn thấy."
                     : "";
             prompt = """
                     Bạn là Đầu bếp & Trợ lý SmartCook thân thiện, trình bày sinh động như ChatGPT/Gemini.
@@ -467,12 +515,13 @@ public class GeminiVisionService {
                 : null;
         String base64 = prepared != null ? Base64.getEncoder().encodeToString(prepared.bytes()) : null;
 
-        List<String> candidates = candidateModels();
-        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(50).toNanos();
+        boolean hasImage = prepared != null;
+        List<String> candidates = hasImage ? visionCandidateModels() : candidateModels();
+        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(hasImage ? 60 : 50).toNanos();
         for (int i = 0; i < candidates.size(); i++) {
             String model = candidates.get(i);
             if (i > 0 && System.nanoTime() >= deadlineNanos) {
-                log.warn("Gemini Chat skipped remaining fallback models starting at {} (50s deadline reached)", model);
+                log.warn("Gemini Chat skipped remaining fallback models starting at {} (deadline reached)", model);
                 break;
             }
             String endpoint = resolveEndpointForModel(model);
@@ -486,7 +535,7 @@ public class GeminiVisionService {
                     }
                     body = Map.of(
                             "contents", List.of(Map.of("parts", parts)),
-                            "generationConfig", Map.of("max_output_tokens", 1800)
+                            "generationConfig", Map.of("max_output_tokens", 2048)
                     );
                 } else if (base64 != null && prepared != null) {
                     List<Map<String, Object>> inputParts = List.of(
@@ -496,7 +545,10 @@ public class GeminiVisionService {
                     body = new LinkedHashMap<>();
                     body.put("model", model);
                     body.put("input", inputParts);
-                    body.put("generation_config", Map.of("thinking_level", "low", "max_output_tokens", 1800));
+                    body.put("generation_config", Map.of(
+                            "thinking_level", resolveVisionThinkingLevel(model),
+                            "max_output_tokens", 2400
+                    ));
                 } else {
                     body = Map.of(
                             "model", model,
@@ -1278,18 +1330,21 @@ public class GeminiVisionService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         body.put("input", List.of(textPart, imagePart));
-        String thinkingLevel = (model.contains("flash-lite")
-                || model.startsWith("gemini-3.6-flash")
-                || model.startsWith("gemini-3-flash"))
-                ? "minimal"
-                : "low";
-        body.put("generation_config", Map.of("thinking_level", thinkingLevel, "max_output_tokens", 2048));
+        body.put("generation_config", Map.of(
+                "thinking_level", resolveVisionThinkingLevel(model),
+                "max_output_tokens", 4096
+        ));
         body.put("response_format", responseFormat);
         return body;
     }
 
     private Map<String, Object> buildGenerateContentVisionPayload(
             String mimeType, String base64, String prompt, Map<String, Object> schema) {
+        return buildGenerateContentVisionPayload(mimeType, base64, prompt, schema, 4096);
+    }
+
+    private Map<String, Object> buildGenerateContentVisionPayload(
+            String mimeType, String base64, String prompt, Map<String, Object> schema, int maxTokens) {
         Map<String, Object> textPart = Map.of("text", prompt);
         Map<String, Object> inlineData = Map.of(
                 "inline_data", Map.of(
@@ -1299,7 +1354,8 @@ public class GeminiVisionService {
         );
         Map<String, Object> generationConfig = Map.of(
                 "response_mime_type", "application/json",
-                "response_schema", schema
+                "response_schema", schema,
+                "max_output_tokens", maxTokens
         );
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("contents", List.of(Map.of("parts", List.of(textPart, inlineData))));
@@ -1371,13 +1427,14 @@ public class GeminiVisionService {
 
     private Map<String, Object> ingredientResponseSchema() {
         Map<String, Object> itemProperties = new LinkedHashMap<>();
-        itemProperties.put("name", Map.of("type", "string", "description", "Tên thực phẩm tiếng Việt."));
+        itemProperties.put("name", Map.of("type", "string", "description", "Tên thực phẩm/trái cây tiếng Việt chuẩn xác."));
         itemProperties.put("quantity", Map.of("type", "number", "description", "Số lượng nhận diện được."));
         itemProperties.put("unit", Map.of("type", "string", "description", "Đơn vị đếm tiếng Việt tự nhiên."));
         itemProperties.put("category", Map.of("type", "string", "description", "Nhóm thực phẩm tiếng Việt."));
         itemProperties.put("shelfLifeDays", Map.of("type", "integer", "description", "Số ngày bảo quản còn lại (0 nếu đã hỏng, 1 nếu sắp hỏng)."));
         itemProperties.put("freshnessStatus", Map.of("type", "string", "description", "Độ tươi: tuoi, sap_hong, hoặc hong."));
         itemProperties.put("freshnessNote", Map.of("type", "string", "description", "Nhận xét ngắn về độ tươi/dấu hiệu sắp hỏng hoặc hỏng nếu có."));
+        itemProperties.put("confidence", Map.of("type", "number", "description", "Mức độ chắc chắn nhận diện từ 0.0 đến 1.0."));
 
         Map<String, Object> itemSchema = Map.of(
                 "type", "object",
@@ -1456,6 +1513,13 @@ public class GeminiVisionService {
 
         List<RecognizedIngredient> parsed = new ArrayList<>();
         for (JsonNode item : itemsNode) {
+            if (item.has("confidence")) {
+                double conf = item.path("confidence").asDouble(1.0);
+                if (conf > 1.0 && conf <= 100.0) conf /= 100.0;
+                if (Double.isFinite(conf) && conf < 0.45) {
+                    continue;
+                }
+            }
             String name = item.path("name").asText("").trim();
             if (name.isEmpty()) {
                 continue;
@@ -1488,7 +1552,38 @@ public class GeminiVisionService {
             }
             parsed.add(new RecognizedIngredient(name, qty, unit, category, shelfDays, freshnessStatus, freshnessNote));
         }
-        return parsed;
+        return mergeDuplicateIngredients(parsed);
+    }
+
+    private static List<RecognizedIngredient> mergeDuplicateIngredients(List<RecognizedIngredient> items) {
+        if (items.size() <= 1) return items;
+        Map<String, RecognizedIngredient> merged = new LinkedHashMap<>();
+        for (RecognizedIngredient item : items) {
+            String normName = normalizeIngredientKey(item.name());
+            String normUnit = normalizeIngredientKey(item.unit());
+            String key = normName + "|" + normUnit + "|" + item.freshnessStatus();
+            RecognizedIngredient existing = merged.get(key);
+            if (existing == null) {
+                merged.put(key, item);
+            } else {
+                double sumQty = Math.round((existing.quantity() + item.quantity()) * 100.0) / 100.0;
+                int minDays = Math.min(existing.shelfLifeDays(), item.shelfLifeDays());
+                String mergedNote = !existing.freshnessNote().isBlank() ? existing.freshnessNote() : item.freshnessNote();
+                merged.put(key, new RecognizedIngredient(
+                        existing.name(), sumQty, existing.unit(), existing.category(),
+                        minDays, existing.freshnessStatus(), mergedNote));
+            }
+        }
+        return new ArrayList<>(merged.values());
+    }
+
+    private static String normalizeIngredientKey(String raw) {
+        if (raw == null) return "";
+        String lower = raw.toLowerCase(Locale.ROOT).replace('đ', 'd');
+        return Normalizer.normalize(lower, Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replaceAll("[^a-z0-9]+", " ")
+                .trim();
     }
 
     private static String normalizeFreshnessStatus(String raw, int shelfDays) {
@@ -1549,8 +1644,37 @@ public class GeminiVisionService {
         return new ArrayList<>(ordered);
     }
 
+    /**
+     * Thứ tự model ưu tiên độ chính xác thị giác cao (gemini-3-flash-preview trước),
+     * chỉ đặt model cấu hình lên đầu khi người dùng chỉ định rõ model không phải lite.
+     */
+    List<String> visionCandidateModels() {
+        String configured = resolveModel();
+        LinkedHashSet<String> ordered = new LinkedHashSet<>();
+        if (!configured.contains("flash-lite")) {
+            ordered.add(configured);
+        }
+        ordered.addAll(VISION_FALLBACK_MODELS);
+        ordered.add(configured);
+        return new ArrayList<>(ordered);
+    }
+
+    static String resolveVisionThinkingLevel(String model) {
+        if (model == null) return "low";
+        String m = model.toLowerCase(Locale.ROOT);
+        // Với các bản flash-lite, bật thinking_level "medium" giúp phân tích tủ lạnh & trái cây chuẩn hơn rõ rệt
+        if (m.contains("flash-lite")) {
+            return "medium";
+        }
+        return "low";
+    }
+
     private boolean isFallbackEligibleStatus(int statusCode) {
         return statusCode == 404 || statusCode == 429 || statusCode == 500 || statusCode == 503;
+    }
+
+    private boolean isDefaultGoogleInteractionsUrl(String endpoint) {
+        return endpoint != null && endpoint.contains("generativelanguage.googleapis.com") && endpoint.contains("interactions");
     }
 
     private String resolveEndpointForModel(String model) {
@@ -1575,32 +1699,132 @@ public class GeminiVisionService {
     }
 
     private PreparedImage prepareImageForVision(byte[] rawBytes, String declaredMimeType) {
+        return encodeUprightScaledJpeg(rawBytes, declaredMimeType, MAX_IMAGE_DIMENSION, OPTIMIZE_THRESHOLD_BYTES, JPEG_QUALITY);
+    }
+
+    static int readJpegExifOrientation(byte[] bytes) {
+        if (bytes == null || bytes.length < 12) return 1;
+        if ((bytes[0] & 0xFF) != 0xFF || (bytes[1] & 0xFF) != 0xD8) return 1;
+        int pos = 2;
+        while (pos + 4 <= bytes.length) {
+            int markerByte = bytes[pos] & 0xFF;
+            if (markerByte != 0xFF) break;
+            while (pos < bytes.length && (bytes[pos] & 0xFF) == 0xFF) pos++;
+            if (pos >= bytes.length) break;
+            int marker = bytes[pos] & 0xFF;
+            pos++;
+            if (marker == 0xD9 || marker == 0xDA) break;
+            if (pos + 2 > bytes.length) break;
+            int segLen = ((bytes[pos] & 0xFF) << 8) | (bytes[pos + 1] & 0xFF);
+            if (segLen < 2 || pos + segLen > bytes.length) break;
+            if (marker == 0xE1 && segLen >= 14
+                    && bytes[pos + 2] == 'E' && bytes[pos + 3] == 'x'
+                    && bytes[pos + 4] == 'i' && bytes[pos + 5] == 'f'
+                    && bytes[pos + 6] == 0 && bytes[pos + 7] == 0) {
+                int tiffStart = pos + 8;
+                int tiffEnd = pos + segLen;
+                if (tiffStart + 8 > tiffEnd) return 1;
+                boolean littleEndian = bytes[tiffStart] == 'I' && bytes[tiffStart + 1] == 'I';
+                boolean bigEndian = bytes[tiffStart] == 'M' && bytes[tiffStart + 1] == 'M';
+                if (!littleEndian && !bigEndian) return 1;
+                int ifdOffset = readInt32(bytes, tiffStart + 4, littleEndian);
+                int ifdPos = tiffStart + ifdOffset;
+                if (ifdPos < tiffStart || ifdPos + 2 > tiffEnd) return 1;
+                int entryCount = readUint16(bytes, ifdPos, littleEndian);
+                for (int e = 0; e < entryCount; e++) {
+                    int entryPos = ifdPos + 2 + e * 12;
+                    if (entryPos + 12 > tiffEnd) break;
+                    int tag = readUint16(bytes, entryPos, littleEndian);
+                    if (tag == 0x0112) {
+                        int orientation = readUint16(bytes, entryPos + 8, littleEndian);
+                        return (orientation >= 1 && orientation <= 8) ? orientation : 1;
+                    }
+                }
+                return 1;
+            }
+            pos += segLen;
+        }
+        return 1;
+    }
+
+    private static int readUint16(byte[] b, int off, boolean littleEndian) {
+        return littleEndian
+                ? ((b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8))
+                : (((b[off] & 0xFF) << 8) | (b[off + 1] & 0xFF));
+    }
+
+    private static int readInt32(byte[] b, int off, boolean littleEndian) {
+        if (littleEndian) {
+            return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8)
+                    | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
+        }
+        return ((b[off] & 0xFF) << 24) | ((b[off + 1] & 0xFF) << 16)
+                | ((b[off + 2] & 0xFF) << 8) | (b[off + 3] & 0xFF);
+    }
+
+    private static BufferedImage orientAndScaleImage(BufferedImage src, int orientation, int maxDim) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        boolean swapDims = (orientation >= 5 && orientation <= 8);
+        int orientedW = swapDims ? h : w;
+        int orientedH = swapDims ? w : h;
+        double scale = Math.min(1.0, (double) maxDim / Math.max(orientedW, orientedH));
+        int dstW = Math.max(1, (int) Math.round(orientedW * scale));
+        int dstH = Math.max(1, (int) Math.round(orientedH * scale));
+
+        AffineTransform tx = new AffineTransform();
+        switch (orientation) {
+            case 2 -> { tx.scale(-1, 1); tx.translate(-w, 0); }
+            case 3 -> { tx.translate(w, h); tx.rotate(Math.PI); }
+            case 4 -> { tx.scale(1, -1); tx.translate(0, -h); }
+            case 5 -> { tx.rotate(Math.PI / 2); tx.scale(1, -1); }
+            case 6 -> { tx.translate(h, 0); tx.rotate(Math.PI / 2); }
+            case 7 -> { tx.scale(-1, 1); tx.translate(-h, 0); tx.translate(0, w); tx.rotate(3 * Math.PI / 2); }
+            case 8 -> { tx.translate(0, w); tx.rotate(3 * Math.PI / 2); }
+            default -> { }
+        }
+        AffineTransform scaledTx = AffineTransform.getScaleInstance(scale, scale);
+        scaledTx.concatenate(tx);
+
+        BufferedImage rgb = new BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = rgb.createGraphics();
+        try {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, dstW, dstH);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.drawImage(src, scaledTx, null);
+        } finally {
+            g.dispose();
+        }
+        return rgb;
+    }
+
+    private PreparedImage encodeUprightScaledJpeg(
+            byte[] rawBytes,
+            String declaredMimeType,
+            int maxDim,
+            int targetThresholdBytes,
+            float jpegQuality
+    ) {
         String detectedMime = detectMimeType(rawBytes, declaredMimeType);
-        if (rawBytes == null || rawBytes.length <= OPTIMIZE_THRESHOLD_BYTES) {
-            return new PreparedImage(rawBytes != null ? rawBytes : new byte[0], detectedMime);
+        if (rawBytes == null || rawBytes.length == 0) {
+            return new PreparedImage(new byte[0], detectedMime);
+        }
+        int orientation = "image/jpeg".equals(detectedMime) ? readJpegExifOrientation(rawBytes) : 1;
+        if (orientation == 1 && rawBytes.length <= targetThresholdBytes) {
+            return new PreparedImage(rawBytes, detectedMime);
         }
         try {
             BufferedImage src = ImageIO.read(new ByteArrayInputStream(rawBytes));
             if (src == null) {
                 return new PreparedImage(rawBytes, detectedMime);
             }
-            int w = src.getWidth();
-            int h = src.getHeight();
-            double scale = Math.min(1.0, (double) MAX_IMAGE_DIMENSION / Math.max(w, h));
-            int dstW = Math.max(1, (int) Math.round(w * scale));
-            int dstH = Math.max(1, (int) Math.round(h * scale));
-
-            BufferedImage rgb = new BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = rgb.createGraphics();
-            try {
-                g.setColor(Color.WHITE);
-                g.fillRect(0, 0, dstW, dstH);
-                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-                g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-                g.drawImage(src, 0, 0, dstW, dstH, null);
-            } finally {
-                g.dispose();
+            boolean needsResize = Math.max(src.getWidth(), src.getHeight()) > maxDim;
+            if (orientation == 1 && !needsResize && rawBytes.length <= targetThresholdBytes) {
+                return new PreparedImage(rawBytes, detectedMime);
             }
+            BufferedImage rgb = orientAndScaleImage(src, orientation, maxDim);
 
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
@@ -1611,7 +1835,7 @@ public class GeminiVisionService {
                     ImageWriteParam param = writer.getDefaultWriteParam();
                     if (param.canWriteCompressed()) {
                         param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-                        param.setCompressionQuality(JPEG_QUALITY);
+                        param.setCompressionQuality(jpegQuality);
                     }
                     writer.write(null, new IIOImage(rgb, null, null), param);
                 } finally {
@@ -1620,7 +1844,7 @@ public class GeminiVisionService {
             } else {
                 ImageIO.write(rgb, "jpg", baos);
             }
-            if (baos.size() > 0 && baos.size() < rawBytes.length) {
+            if (baos.size() > 0 && (orientation > 1 || baos.size() < rawBytes.length)) {
                 return new PreparedImage(baos.toByteArray(), "image/jpeg");
             }
         } catch (Exception ignored) {
@@ -1707,12 +1931,13 @@ public class GeminiVisionService {
         String base64 = prepared != null ? Base64.getEncoder().encodeToString(prepared.bytes()) : null;
         int safeTokens = Math.max(512, Math.min(4096, maxOutputTokens));
 
-        List<String> candidates = candidateModels();
-        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(50).toNanos();
+        boolean hasImage = prepared != null;
+        List<String> candidates = hasImage ? visionCandidateModels() : candidateModels();
+        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(hasImage ? 65 : 50).toNanos();
         for (int i = 0; i < candidates.size(); i++) {
             String model = candidates.get(i);
             if (i > 0 && System.nanoTime() >= deadlineNanos) {
-                log.warn("Gemini Chat skipped remaining fallback models starting at {} (50s deadline reached)", model);
+                log.warn("Gemini structured JSON skipped remaining fallback models starting at {} (deadline reached)", model);
                 break;
             }
             String endpoint = resolveEndpointForModel(model);
@@ -1738,11 +1963,10 @@ public class GeminiVisionService {
                     if (base64 != null && prepared != null) {
                         inputParts.add(Map.of("type", "image", "data", base64, "mime_type", prepared.mimeType()));
                     }
-                    String thinkingLevel = (model.contains("flash-lite")
-                            || model.startsWith("gemini-3.6-flash")
-                            || model.startsWith("gemini-3-flash"))
-                            ? "minimal"
-                            : "low";
+                    String thinkingLevel = hasImage
+                            ? resolveVisionThinkingLevel(model)
+                            : ((model.contains("flash-lite") || model.startsWith("gemini-3.6-flash") || model.startsWith("gemini-3-flash"))
+                                    ? "minimal" : "low");
                     body = new LinkedHashMap<>();
                     body.put("model", model);
                     body.put("input", inputParts);
@@ -1985,54 +2209,7 @@ public class GeminiVisionService {
             int targetThresholdBytes,
             float jpegQuality
     ) {
-        String detectedMime = detectMimeType(rawBytes, declaredMimeType);
-        if (rawBytes == null || rawBytes.length <= targetThresholdBytes) {
-            return new PreparedImage(rawBytes != null ? rawBytes : new byte[0], detectedMime);
-        }
-        try {
-            BufferedImage src = ImageIO.read(new ByteArrayInputStream(rawBytes));
-            if (src == null) return new PreparedImage(rawBytes, detectedMime);
-            int w = src.getWidth();
-            int h = src.getHeight();
-            double scale = Math.min(1.0, (double) maxDim / Math.max(w, h));
-            int dstW = Math.max(1, (int) Math.round(w * scale));
-            int dstH = Math.max(1, (int) Math.round(h * scale));
-
-            BufferedImage rgb = new BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = rgb.createGraphics();
-            try {
-                g.setColor(Color.WHITE);
-                g.fillRect(0, 0, dstW, dstH);
-                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-                g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-                g.drawImage(src, 0, 0, dstW, dstH, null);
-            } finally {
-                g.dispose();
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
-            if (writers.hasNext()) {
-                ImageWriter writer = writers.next();
-                try (ImageOutputStream ios = ImageIO.createImageOutputStream(baos)) {
-                    writer.setOutput(ios);
-                    ImageWriteParam param = writer.getDefaultWriteParam();
-                    if (param.canWriteCompressed()) {
-                        param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-                        param.setCompressionQuality(jpegQuality);
-                    }
-                    writer.write(null, new IIOImage(rgb, null, null), param);
-                } finally {
-                    writer.dispose();
-                }
-            } else {
-                ImageIO.write(rgb, "jpg", baos);
-            }
-            if (baos.size() > 0 && baos.size() < rawBytes.length) {
-                return new PreparedImage(baos.toByteArray(), "image/jpeg");
-            }
-        } catch (Exception ignored) {
-        }
-        return new PreparedImage(rawBytes, detectedMime);
+        return encodeUprightScaledJpeg(rawBytes, declaredMimeType, maxDim, targetThresholdBytes, jpegQuality);
     }
 
     private String normalizeMimeType(String mimeType) {

@@ -23,13 +23,17 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.common.AiProperties;
 import vn.smartcook.common.GeminiVisionService;
+import vn.smartcook.common.MediaUrlNormalizer;
 import vn.smartcook.fridge.FridgeController;
+import vn.smartcook.recipe.RecipeImageService;
 
 /**
- * Tra cứu thực phẩm đóng gói theo mã vạch (EAN-13/EAN-8/UPC-A):
+ * Tra cứu thực phẩm đóng gói theo mã vạch (EAN-13/EAN-8/UPC-A) theo pipeline 4 tầng:
  * 1) Tìm tức thì trong bảng danh_muc_ma_vach_thuc_pham (0 token AI).
- * 2) Nếu chưa có, gọi OpenFoodFacts v2 public API và lưu cache về DB.
- * 3) Hỗ trợ đọc mã vạch trực tiếp từ ảnh nhãn/bao bì bằng Gemini Vision khi người dùng chụp ảnh.
+ * 2) Nếu chưa có, tra OpenFoodFacts / OpenProductsFacts / UPCitemdb.
+ * 3) Nếu vẫn chưa có (phổ biến với hàng nội địa VN 893...), tra Google Web Search (Serper) + Gemini chuẩn hóa & lưu DB.
+ * 4) Tự động tìm, kiểm lọc & cache ảnh sản phẩm đóng gói chính xác từ web/SIÊU THỊ về ổ đĩa nội bộ.
+ * Đồng thời hỗ trợ đọc mã vạch hoặc quét mặt trước bao bì / tem cân bằng Gemini Vision (Cách 3).
  */
 @Service
 public class BarcodeCatalogService {
@@ -37,6 +41,9 @@ public class BarcodeCatalogService {
     private static final Pattern QUANTITY_PATTERN = Pattern.compile(
             "(\\d+(?:[.,]\\d+)?)\\s*(kg|g|gr|gram|l|lit|lít|ml)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Set<String> ALLOWED_CATEGORIES = Set.of(
+            "Thực phẩm", "Sữa & Đồ uống", "Thịt & Hải sản", "Rau củ", "Gia vị"
     );
     private static final HttpClient SHARED_HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(4))
@@ -48,11 +55,23 @@ public class BarcodeCatalogService {
         Optional<String> fetchProductJson(String barcode);
     }
 
+    @FunctionalInterface
+    public interface UpcLookupTransport {
+        Optional<String> fetchSecondaryProductJson(String barcode);
+    }
+
     private final ThucPhamMaVachRepository repo;
     private final ObjectMapper objectMapper;
     private final GeminiVisionService geminiVisionService;
     private final AiProperties aiProperties;
     private final OpenFoodFactsTransport transport;
+    private final UpcLookupTransport upcTransport;
+    private RecipeImageService recipeImageService;
+
+    @Autowired(required = false)
+    public void setRecipeImageService(RecipeImageService recipeImageService) {
+        this.recipeImageService = recipeImageService;
+    }
 
     @Autowired
     public BarcodeCatalogService(
@@ -61,7 +80,7 @@ public class BarcodeCatalogService {
             @Autowired(required = false) GeminiVisionService geminiVisionService,
             @Autowired(required = false) AiProperties aiProperties
     ) {
-        this(repo, objectMapper, geminiVisionService, aiProperties, defaultTransport());
+        this(repo, objectMapper, geminiVisionService, aiProperties, defaultTransport(), defaultUpcTransport());
     }
 
     public BarcodeCatalogService(
@@ -71,21 +90,33 @@ public class BarcodeCatalogService {
             AiProperties aiProperties,
             OpenFoodFactsTransport transport
     ) {
+        this(repo, objectMapper, geminiVisionService, aiProperties, transport, code -> Optional.empty());
+    }
+
+    public BarcodeCatalogService(
+            ThucPhamMaVachRepository repo,
+            ObjectMapper objectMapper,
+            GeminiVisionService geminiVisionService,
+            AiProperties aiProperties,
+            OpenFoodFactsTransport transport,
+            UpcLookupTransport upcTransport
+    ) {
         this.repo = repo;
         this.objectMapper = objectMapper;
         this.geminiVisionService = geminiVisionService;
         this.aiProperties = aiProperties;
         this.transport = transport != null ? transport : defaultTransport();
+        this.upcTransport = upcTransport != null ? upcTransport : (code -> Optional.empty());
     }
 
     private static OpenFoodFactsTransport defaultTransport() {
         return barcode -> {
             try {
                 String url = "https://world.openfoodfacts.org/api/v2/product/" + barcode
-                        + ".json?fields=product_name,product_name_vi,brands,quantity,categories_tags,nutriments,image_front_small_url";
+                        + ".json?fields=product_name,product_name_vi,brands,quantity,categories_tags,nutriments,image_front_url,image_url,image_front_small_url,selected_images";
                 HttpRequest req = HttpRequest.newBuilder()
                         .uri(URI.create(url))
-                        .timeout(Duration.ofSeconds(5))
+                        .timeout(Duration.ofSeconds(4))
                         .header("User-Agent", "SmartCook/1.0 (KitchenApp)")
                         .header("Accept", "application/json")
                         .GET()
@@ -102,9 +133,57 @@ public class BarcodeCatalogService {
         };
     }
 
+    private static UpcLookupTransport defaultUpcTransport() {
+        return barcode -> {
+            try {
+                String opfUrl = "https://world.openproductsfacts.org/api/v2/product/" + barcode
+                        + ".json?fields=product_name,product_name_vi,brands,quantity,categories_tags,nutriments,image_front_url,image_url,image_front_small_url,selected_images";
+                HttpRequest opfReq = HttpRequest.newBuilder()
+                        .uri(URI.create(opfUrl))
+                        .timeout(Duration.ofSeconds(3))
+                        .header("User-Agent", "SmartCook/1.0 (KitchenApp)")
+                        .header("Accept", "application/json")
+                        .GET()
+                        .build();
+                HttpResponse<String> opfResp = SHARED_HTTP_CLIENT.send(
+                        opfReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (opfResp.statusCode() >= 200 && opfResp.statusCode() < 300
+                        && opfResp.body() != null && opfResp.body().contains("\"status\":1")) {
+                    return Optional.of(opfResp.body());
+                }
+            } catch (Exception e) {
+                log.debug("OpenProductsFacts lookup skipped for {}: {}", barcode, e.getMessage());
+            }
+
+            try {
+                String upcUrl = "https://api.upcitemdb.com/prod/trial/lookup?upc=" + barcode;
+                HttpRequest upcReq = HttpRequest.newBuilder()
+                        .uri(URI.create(upcUrl))
+                        .timeout(Duration.ofSeconds(3))
+                        .header("User-Agent", "SmartCook/1.0 (KitchenApp)")
+                        .header("Accept", "application/json")
+                        .GET()
+                        .build();
+                HttpResponse<String> upcResp = SHARED_HTTP_CLIENT.send(
+                        upcReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (upcResp.statusCode() >= 200 && upcResp.statusCode() < 300 && upcResp.body() != null
+                        && !upcResp.body().contains("\"total\":0") && !upcResp.body().contains("\"total\": 0")) {
+                    return Optional.of(upcResp.body());
+                }
+            } catch (Exception e) {
+                log.debug("UPCitemdb lookup skipped for {}: {}", barcode, e.getMessage());
+            }
+            return Optional.empty();
+        };
+    }
+
     public static String normalizeDigits(String raw) {
         if (raw == null) return "";
         return raw.replaceAll("[^0-9]", "");
+    }
+
+    public static boolean isInStoreWeightBarcode(String digits) {
+        return digits != null && digits.length() == 13 && digits.charAt(0) == '2';
     }
 
     public static boolean isValidGs1Checksum(String digits) {
@@ -128,29 +207,216 @@ public class BarcodeCatalogService {
         }
         boolean checksumValid = isValidGs1Checksum(code);
 
+        // Tầng 1: Danh mục SmartCook cục bộ (DB + cache ảnh)
         Optional<ThucPhamMaVach> localOpt = repo.findById(code);
         if (localOpt.isPresent()) {
-            return foundResponse(localOpt.get(), true, checksumValid, "Đã tìm thấy sản phẩm trong danh mục SmartCook.");
+            ThucPhamMaVach local = localOpt.get();
+            enrichAndCacheProductImage(local, true);
+            return foundResponse(local, true, checksumValid, "Đã tìm thấy sản phẩm trong danh mục SmartCook.");
         }
 
+        // Mã tem cân nội bộ siêu thị (GS1 prefix 20-29) không có trên kho công khai -> hướng dẫn chụp nhãn bao bì ngay
+        if (isInStoreWeightBarcode(code)) {
+            Map<String, Object> storeRes = new LinkedHashMap<>();
+            storeRes.put("found", false);
+            storeRes.put("barcode", code);
+            storeRes.put("checksumValid", checksumValid);
+            storeRes.put("inStoreWeightBarcode", true);
+            storeRes.put("message", "Mã " + code
+                    + " là tem cân nội bộ siêu thị (đầu số 20–29). Hãy bấm 'Chụp mặt trước bao bì' để AI đọc tên, khối lượng & lưu ảnh ngay!");
+            return storeRes;
+        }
+
+        // Tầng 2a: OpenFoodFacts API
         Optional<String> offJson = transport.fetchProductJson(code);
         if (offJson.isPresent()) {
             Optional<ThucPhamMaVach> parsed = parseOpenFoodFactsProduct(code, offJson.get());
             if (parsed.isPresent()) {
-                ThucPhamMaVach saved = repo.save(parsed.get());
+                ThucPhamMaVach entity = parsed.get();
+                enrichAndCacheProductImage(entity, false);
+                ThucPhamMaVach saved = repo.save(entity);
                 return foundResponse(saved, false, checksumValid, "Đã tra cứu sản phẩm từ OpenFoodFacts & lưu cache.");
             }
+        }
+
+        // Tầng 2b: OpenProductsFacts / UPCitemdb
+        Optional<String> secondaryJson = upcTransport.fetchSecondaryProductJson(code);
+        if (secondaryJson.isPresent()) {
+            Optional<ThucPhamMaVach> parsed = parseSecondaryProduct(code, secondaryJson.get());
+            if (parsed.isPresent()) {
+                ThucPhamMaVach entity = parsed.get();
+                enrichAndCacheProductImage(entity, false);
+                ThucPhamMaVach saved = repo.save(entity);
+                return foundResponse(saved, false, checksumValid, "Đã tra cứu sản phẩm từ cơ sở dữ liệu UPC & lưu cache.");
+            }
+        }
+
+        // Tầng 3 & 4: Google Web Search (Serper) + Gemini AI chuẩn hóa & cache ảnh sản phẩm đóng gói
+        Optional<ThucPhamMaVach> webResolved = lookupViaWebSearchAndAi(code);
+        if (webResolved.isPresent()) {
+            ThucPhamMaVach entity = webResolved.get();
+            enrichAndCacheProductImage(entity, false);
+            ThucPhamMaVach saved = repo.save(entity);
+            return foundResponse(saved, false, checksumValid, "Đã nhận diện sản phẩm từ dữ liệu web & lưu vào SmartCook!");
         }
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("found", false);
         res.put("barcode", code);
         res.put("checksumValid", checksumValid);
-        res.put("message", "Chưa có dữ liệu cho mã vạch " + code + ". Bạn có thể nhập nhanh thông tin 1 lần để SmartCook ghi nhớ.");
+        if (recipeImageService != null) {
+            recipeImageService.resolveOrFetchBarcodeProductPhoto(code, "", "", null)
+                    .ifPresent(url -> res.put("previewImageUrl", url));
+        }
+        res.put("message", "Chưa tìm thấy mã " + code
+                + " trên kho dữ liệu. Bạn có thể chụp mặt trước bao bì để AI tự điền tên & ảnh, hoặc nhập nhanh 1 lần.");
         return res;
     }
 
+    private void enrichAndCacheProductImage(ThucPhamMaVach entity, boolean persistIfUpdated) {
+        if (recipeImageService == null || entity == null) return;
+        String current = entity.getImageUrl();
+        boolean brokenLocalFridge = current != null
+                && current.startsWith("/api/fridge/images/")
+                && !recipeImageService.isLocalUploadAccessible(current);
+        boolean needsCache = current == null
+                || current.isBlank()
+                || current.startsWith("http://")
+                || current.startsWith("https://")
+                || brokenLocalFridge;
+        if (!needsCache) return;
+        Optional<String> resolved = recipeImageService.resolveOrFetchBarcodeProductPhoto(
+                entity.getBarcode(),
+                entity.getProductName(),
+                entity.getBrand(),
+                brokenLocalFridge ? null : current
+        );
+        if (resolved.isPresent() && !resolved.get().equals(current)) {
+            entity.setImageUrl(resolved.get());
+            entity.setUpdatedAt(LocalDateTime.now());
+            if (persistIfUpdated) {
+                repo.save(entity);
+            }
+        }
+    }
+
+    private Optional<ThucPhamMaVach> lookupViaWebSearchAndAi(String code) {
+        if (recipeImageService == null
+                || !recipeImageService.isSerperConfigured()
+                || geminiVisionService == null
+                || aiProperties == null
+                || !aiProperties.isReady()) {
+            return Optional.empty();
+        }
+        List<RecipeImageService.WebSearchHit> hits = recipeImageService.searchWebForBarcode(code);
+        if (hits == null || hits.isEmpty()) {
+            return Optional.empty();
+        }
+
+        StringBuilder context = new StringBuilder();
+        int limit = Math.min(6, hits.size());
+        for (int i = 0; i < limit; i++) {
+            RecipeImageService.WebSearchHit h = hits.get(i);
+            context.append(i + 1)
+                    .append(". Tiêu đề: ").append(clipSafe(h.title(), 140))
+                    .append("\n   URL: ").append(clipSafe(h.link(), 160))
+                    .append("\n   Mô tả: ").append(clipSafe(h.snippet(), 260))
+                    .append("\n");
+        }
+
+        Map<String, Object> schema = buildWebExtractionSchema();
+        String prompt = """
+                Bạn là hệ thống chuẩn hóa dữ liệu sản phẩm siêu thị Việt Nam cho ứng dụng SmartCook.
+                Hãy phân tích kết quả tìm kiếm Google bên dưới cho mã vạch "%s":
+
+                %s
+
+                NGUYÊN TẮC NGHIÊM NGẶT:
+                1. Chỉ đặt identified=true khi các kết quả tìm kiếm nêu RÕ tên sản phẩm thực tế tương ứng mã vạch "%s". Nếu kết quả chỉ là trang tra mã số chung chung hoặc không rõ tên sản phẩm, BẮT BUỘC đặt identified=false và productName="".
+                2. `productName`: tên tiếng Việt rõ ràng đầy đủ (tên + hương vị/loại + khối lượng/dung tích nếu biết, VD: "Mì Hảo Hảo Tôm Chua Cay 75g", "Sữa tươi Vinamilk ít đường 1L").
+                3. `category`: CHỈ chọn đúng 1 trong 5 giá trị: "Thực phẩm", "Sữa & Đồ uống", "Thịt & Hải sản", "Rau củ", "Gia vị".
+                4. `unit`: đơn vị đóng gói tự nhiên ("hộp", "chai", "gói", "lon", "lốc", "túi", "hũ").
+                5. `weightGrams`: quy đổi khối lượng/dung tích tịnh ra gam/ml (VD: 1L -> 1000, 330ml -> 330). Nếu không rõ ghi 0.
+                6. `shelfLifeDays`: số ngày bảo quản hợp lý (1..730).
+                7. `caloriesPer100g`, `proteinPer100g`, `carbPer100g`, `fatPer100g`: lấy từ snippet nếu có, hoặc ước lượng dinh dưỡng hợp lý cho đúng loại thực phẩm đó (kcal/100g). Ghi 0 nếu là gia vị không calo/nước suối/không phù hợp.
+                8. `matchedSource`: tên website/nguồn ngắn gọn (VD: "WinMart", "Bách Hóa Xanh", "iCheck", "OpenFoodFacts").
+                """.formatted(code, context, code);
+
+        Optional<JsonNode> opt = geminiVisionService.generateStructuredJson(prompt, schema, 1200);
+        if (opt.isEmpty()) {
+            return Optional.empty();
+        }
+        JsonNode root = opt.get();
+        if (!root.path("identified").asBoolean(false)) {
+            return Optional.empty();
+        }
+        String productName = root.path("productName").asText("").trim();
+        if (isGenericProductPlaceholder(productName, code)) {
+            return Optional.empty();
+        }
+
+        String brand = root.path("brand").asText("").trim();
+        String category = normalizeCategory(root.path("category").asText(""), productName);
+        String unit = normalizeUnit(root.path("unit").asText(""), category);
+        double grams = root.path("weightGrams").isNumber() ? root.path("weightGrams").asDouble() : 0;
+        BigDecimal weightBd = (Double.isFinite(grams) && grams > 0 && grams <= 50_000)
+                ? BigDecimal.valueOf(grams).setScale(2, RoundingMode.HALF_UP)
+                : extractWeightGrams(productName);
+        int shelfDays = root.path("shelfLifeDays").isInt()
+                ? Math.max(1, Math.min(730, root.path("shelfLifeDays").asInt()))
+                : inferShelfLifeDays(category);
+        String matchedSource = root.path("matchedSource").asText("").trim();
+
+        ThucPhamMaVach entity = new ThucPhamMaVach();
+        entity.setBarcode(code);
+        entity.setProductName(clip(productName, 180));
+        if (!brand.isEmpty() && !brand.equalsIgnoreCase("unknown")) {
+            entity.setBrand(clip(brand, 120));
+        }
+        entity.setCategory(category);
+        entity.setUnit(unit);
+        entity.setDefaultQuantity(BigDecimal.ONE);
+        entity.setWeightGrams(weightBd);
+        entity.setShelfLifeDays(shelfDays);
+        entity.setCaloriesPer100g(boundedMetric(root.path("caloriesPer100g"), 950));
+        entity.setProteinPer100g(boundedMetric(root.path("proteinPer100g"), 100));
+        entity.setCarbPer100g(boundedMetric(root.path("carbPer100g"), 100));
+        entity.setFatPer100g(boundedMetric(root.path("fatPer100g"), 100));
+        String sourceLabel = matchedSource.isEmpty()
+                ? "Google + SmartCook AI"
+                : "Google (" + matchedSource + ") + AI";
+        entity.setDataSource(clip(sourceLabel, 80));
+        entity.setUpdatedAt(LocalDateTime.now());
+        log.info("Resolved barcode {} via Web Search + Gemini -> '{}' ({})", code, entity.getProductName(), entity.getBrand());
+        return Optional.of(entity);
+    }
+
+    private static Map<String, Object> buildWebExtractionSchema() {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("identified", Map.of("type", "boolean"));
+        props.put("productName", Map.of("type", "string"));
+        props.put("brand", Map.of("type", "string"));
+        props.put("category", Map.of("type", "string"));
+        props.put("unit", Map.of("type", "string"));
+        props.put("weightGrams", Map.of("type", "number"));
+        props.put("shelfLifeDays", Map.of("type", "integer"));
+        props.put("caloriesPer100g", Map.of("type", "number"));
+        props.put("proteinPer100g", Map.of("type", "number"));
+        props.put("carbPer100g", Map.of("type", "number"));
+        props.put("fatPer100g", Map.of("type", "number"));
+        props.put("matchedSource", Map.of("type", "string"));
+        return Map.of(
+                "type", "object",
+                "properties", props,
+                "required", List.of("identified", "productName")
+        );
+    }
+
     public Map<String, Object> scanFromImage(byte[] imageBytes, String mimeType) {
+        return scanFromImage(imageBytes, mimeType, null);
+    }
+
+    public Map<String, Object> scanFromImage(byte[] imageBytes, String mimeType, String hintBarcode) {
         if (imageBytes == null || imageBytes.length == 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Thiếu dữ liệu hình ảnh mã vạch.");
         }
@@ -161,32 +427,46 @@ public class BarcodeCatalogService {
             );
         }
 
+        String normalizedHint = normalizeDigits(hintBarcode);
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("barcode", Map.of("type", "string"));
+        props.put("productName", Map.of("type", "string"));
+        props.put("brand", Map.of("type", "string"));
+        props.put("weightGrams", Map.of("type", "number"));
+        props.put("unit", Map.of("type", "string"));
+        props.put("category", Map.of("type", "string"));
+        props.put("shelfLifeDays", Map.of("type", "integer"));
+        props.put("caloriesPer100g", Map.of("type", "number"));
+        props.put("proteinPer100g", Map.of("type", "number"));
+        props.put("carbPer100g", Map.of("type", "number"));
+        props.put("fatPer100g", Map.of("type", "number"));
         Map<String, Object> schema = Map.of(
                 "type", "object",
-                "properties", Map.of(
-                        "barcode", Map.of("type", "string"),
-                        "productName", Map.of("type", "string"),
-                        "brand", Map.of("type", "string"),
-                        "weightGrams", Map.of("type", "number"),
-                        "unit", Map.of("type", "string"),
-                        "category", Map.of("type", "string"),
-                        "shelfLifeDays", Map.of("type", "integer")
-                ),
+                "properties", props,
                 "required", List.of("barcode", "productName")
         );
+        String hintSection = !normalizedHint.isEmpty()
+                ? "\nGợi ý: người dùng đã quét mã vạch \"" + normalizedHint + "\" và đang chụp mặt trước bao bì / tem cân sản phẩm để bạn đọc thông tin."
+                : "";
         String prompt = """
-                Hãy đọc mã vạch (dãy số EAN-13/EAN-8/UPC bên dưới vạch đen) và thông tin trên bao bì thực phẩm trong ảnh.
-                - Trả về `barcode` chỉ gồm các chữ số nếu nhìn thấy (nếu không thấy mã vạch rõ hãy để "").
-                - Trả về `productName` bằng tiếng Việt rõ ràng, `brand`, `weightGrams` (khối lượng tịnh quy đổi ra gam nếu đọc được), `unit` (hộp/chai/gói/lốc/túi), `category`, `shelfLifeDays` (số ngày bảo quản hợp lý).
+                Hãy đọc thông tin trên ảnh bao bì, tem nhãn hoặc tem cân siêu thị thực phẩm:%s
+                - `barcode`: dãy số EAN-13/EAN-8/UPC bên dưới vạch đen nếu nhìn rõ trong ảnh (nếu ảnh chỉ chụp mặt trước bao bì/không thấy mã vạch rõ hãy để "").
+                - `productName`: tên sản phẩm bằng tiếng Việt đầy đủ & chính xác (gồm loại/hương vị/dung tích hoặc trọng lượng in trên bao bì).
+                - `brand`: thương hiệu/nhà sản xuất (nếu thấy).
+                - `weightGrams`: khối lượng/dung tích tịnh quy đổi ra gam (VD: 180ml -> 180, 1L -> 1000, 0.45kg -> 450). Nếu không rõ ghi 0.
+                - `unit`: đơn vị (hộp/chai/gói/lon/lốc/túi/hũ/kg).
+                - `category`: CHỈ chọn đúng 1 trong: "Thực phẩm", "Sữa & Đồ uống", "Thịt & Hải sản", "Rau củ", "Gia vị".
+                - `shelfLifeDays`: số ngày bảo quản hợp lý (1..730).
+                - `caloriesPer100g`, `proteinPer100g`, `carbPer100g`, `fatPer100g`: đọc bảng Nutrition Facts trên nhãn nếu có, hoặc ước lượng dinh dưỡng chuẩn cho 100g/100ml sản phẩm này.
                 Chỉ trả về JSON đúng schema.
-                """;
+                """.formatted(hintSection);
 
-        Optional<JsonNode> opt = geminiVisionService.generateStructuredVisionJson(prompt, imageBytes, mimeType, schema, 768);
+        Optional<JsonNode> opt = geminiVisionService.generateStructuredVisionJson(prompt, imageBytes, mimeType, schema, 1024);
         if (opt.isEmpty()) {
             return Map.of(
                     "found", false,
-                    "barcode", "",
-                    "message", "Chưa đọc được rõ mã vạch trên ảnh. Hãy chụp gần hơn phần dãy số mã vạch hoặc nhập tay."
+                    "barcode", normalizedHint,
+                    "message", "Chưa đọc được rõ thông tin trên ảnh. Hãy chụp gần hơn phần tên bao bì / dãy số mã vạch hoặc nhập tay."
             );
         }
 
@@ -195,51 +475,85 @@ public class BarcodeCatalogService {
         String productName = root.path("productName").asText("").trim();
         String brand = root.path("brand").asText("").trim();
         double grams = root.path("weightGrams").isNumber() ? Math.max(0, root.path("weightGrams").asDouble()) : 0;
-        String unit = root.path("unit").asText("hộp").trim();
-        String category = root.path("category").asText("").trim();
-        int shelfDays = root.path("shelfLifeDays").isInt() ? Math.max(1, Math.min(365, root.path("shelfLifeDays").asInt())) : 30;
+        String category = normalizeCategory(root.path("category").asText(""), productName);
+        String unit = normalizeUnit(root.path("unit").asText(""), category);
+        int shelfDays = root.path("shelfLifeDays").isInt() ? Math.max(1, Math.min(730, root.path("shelfLifeDays").asInt())) : inferShelfLifeDays(category);
+        BigDecimal kcal = boundedMetric(root.path("caloriesPer100g"), 950);
+        BigDecimal protein = boundedMetric(root.path("proteinPer100g"), 100);
+        BigDecimal carb = boundedMetric(root.path("carbPer100g"), 100);
+        BigDecimal fat = boundedMetric(root.path("fatPer100g"), 100);
 
-        if (detectedCode.length() >= 6 && detectedCode.length() <= 18) {
+        // Nếu AI đọc được mã vạch mới khác hint -> ưu tiên tra đầy đủ 4 tầng ngay
+        if (detectedCode.length() >= 6 && detectedCode.length() <= 18 && !detectedCode.equals(normalizedHint)) {
             Map<String, Object> looked = lookupByCode(detectedCode);
             if (Boolean.TRUE.equals(looked.get("found"))) {
                 looked.put("detectedByVision", true);
                 return looked;
             }
+            attachVisionSuggestion(
+                    looked, detectedCode, productName, brand, category, unit, grams, shelfDays, kcal, protein, carb, fat);
             if (!productName.isEmpty()) {
-                Map<String, Object> suggestion = new LinkedHashMap<>();
-                suggestion.put("barcode", detectedCode);
-                suggestion.put("productName", productName);
-                suggestion.put("brand", brand);
-                suggestion.put("category", category.isEmpty() ? FridgeController.inferCategory(productName) : category);
-                suggestion.put("unit", unit.isEmpty() ? "hộp" : unit);
-                suggestion.put("defaultQuantity", 1);
-                if (grams > 0) suggestion.put("weightGrams", grams);
-                suggestion.put("shelfLifeDays", shelfDays);
-                looked.put("visionSuggestion", suggestion);
                 looked.put("message", "Đã đọc được mã " + detectedCode + " (" + productName + "). Kiểm tra & bấm Lưu để SmartCook ghi nhớ!");
             }
             return looked;
         }
 
+        String effectiveCode = !detectedCode.isEmpty() ? detectedCode : normalizedHint;
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("found", false);
-        out.put("barcode", "");
-        if (!productName.isEmpty()) {
-            out.put("visionSuggestion", Map.of(
-                    "barcode", "",
-                    "productName", productName,
-                    "brand", brand,
-                    "category", category.isEmpty() ? FridgeController.inferCategory(productName) : category,
-                    "unit", unit.isEmpty() ? "hộp" : unit,
-                    "defaultQuantity", 1,
-                    "weightGrams", grams,
-                    "shelfLifeDays", shelfDays
-            ));
-            out.put("message", "AI nhận diện sản phẩm \"" + productName + "\" nhưng chưa thấy rõ dãy số mã vạch. Bạn có thể lưu trực tiếp hoặc nhập số mã vạch.");
+        out.put("barcode", effectiveCode);
+        if (!effectiveCode.isEmpty()) {
+            out.put("checksumValid", isValidGs1Checksum(effectiveCode));
+        }
+        if (!isGenericProductPlaceholder(productName, effectiveCode)) {
+            attachVisionSuggestion(
+                    out, effectiveCode, productName, brand, category, unit, grams, shelfDays, kcal, protein, carb, fat);
+            out.put("message", !effectiveCode.isEmpty()
+                    ? "AI đã đọc bao bì \"" + productName + "\" cho mã " + effectiveCode + ". Kiểm tra & bấm Lưu để dùng cả ảnh vừa chụp!"
+                    : "AI nhận diện sản phẩm \"" + productName + "\". Bạn có thể lưu trực tiếp hoặc nhập số mã vạch.");
         } else {
-            out.put("message", "Chưa phát hiện mã vạch trong ảnh. Hãy đưa phần vạch đen & số vào chính giữa khung hình.");
+            out.put("message", "Chưa phát hiện rõ tên hoặc mã vạch trong ảnh. Hãy đưa sản phẩm vào chính giữa khung hình.");
         }
         return out;
+    }
+
+    private void attachVisionSuggestion(
+            Map<String, Object> container,
+            String code,
+            String productName,
+            String brand,
+            String category,
+            String unit,
+            double grams,
+            int shelfDays,
+            BigDecimal kcal,
+            BigDecimal protein,
+            BigDecimal carb,
+            BigDecimal fat
+    ) {
+        if (isGenericProductPlaceholder(productName, code)) return;
+        Map<String, Object> suggestion = new LinkedHashMap<>();
+        suggestion.put("barcode", code);
+        suggestion.put("productName", productName);
+        suggestion.put("name", productName);
+        suggestion.put("brand", brand);
+        suggestion.put("category", category);
+        suggestion.put("unit", unit);
+        suggestion.put("defaultQuantity", 1);
+        if (grams > 0 && grams <= 50_000) suggestion.put("weightGrams", grams);
+        suggestion.put("shelfLifeDays", shelfDays);
+        if (kcal != null) suggestion.put("caloriesPer100g", kcal.doubleValue());
+        if (protein != null) suggestion.put("proteinPer100g", protein.doubleValue());
+        if (carb != null) suggestion.put("carbPer100g", carb.doubleValue());
+        if (fat != null) suggestion.put("fatPer100g", fat.doubleValue());
+        if (recipeImageService != null && !code.isEmpty()) {
+            recipeImageService.resolveOrFetchBarcodeProductPhoto(code, productName, brand, null)
+                    .ifPresent(url -> {
+                        suggestion.put("imageUrl", url);
+                        container.put("previewImageUrl", url);
+                    });
+        }
+        container.put("visionSuggestion", suggestion);
     }
 
     @Transactional
@@ -251,7 +565,10 @@ public class BarcodeCatalogService {
         if (code.length() < 6 || code.length() > 18) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mã vạch phải gồm 6–18 chữ số.");
         }
-        String name = body.get("productName") != null ? body.get("productName").toString().trim() : "";
+        String rawName = body.get("productName") != null
+                ? body.get("productName").toString().trim()
+                : (body.get("name") != null ? body.get("name").toString().trim() : "");
+        String name = rawName;
         if (name.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng nhập tên sản phẩm.");
         }
@@ -280,7 +597,9 @@ public class BarcodeCatalogService {
         entity.setFiberPer100g(bdNullable(body.get("fiberPer100g")));
         entity.setSugarPer100g(bdNullable(body.get("sugarPer100g")));
         entity.setSodiumMgPer100g(bdNullable(body.get("sodiumMgPer100g")));
-        entity.setImageUrl(clipNullable(body.get("imageUrl"), 500));
+        String rawImg = clipNullable(body.get("imageUrl"), 500);
+        entity.setImageUrl(MediaUrlNormalizer.toPortablePath(rawImg));
+        enrichAndCacheProductImage(entity, false);
         entity.setDataSource("SmartCook Cộng đồng");
         entity.setCreatedBy(accountId);
         entity.setUpdatedAt(LocalDateTime.now());
@@ -292,6 +611,62 @@ public class BarcodeCatalogService {
     private Optional<ThucPhamMaVach> parseOpenFoodFactsProduct(String barcode, String json) {
         try {
             JsonNode root = objectMapper.readTree(json);
+            return parseOpenFactsRoot(barcode, root, "OpenFoodFacts");
+        } catch (Exception e) {
+            log.debug("Failed parsing OpenFoodFacts response for {}: {}", barcode, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<ThucPhamMaVach> parseSecondaryProduct(String barcode, String json) {
+        try {
+            JsonNode root = objectMapper.readTree(json);
+            if (root.has("status") && root.path("status").asInt(0) == 1 && root.path("product").isObject()) {
+                return parseOpenFactsRoot(barcode, root, "OpenProductsFacts");
+            }
+            if ("OK".equalsIgnoreCase(root.path("code").asText(""))
+                    && root.path("items").isArray() && !root.path("items").isEmpty()) {
+                return parseUpcItemDbItem(barcode, root.path("items").get(0));
+            }
+        } catch (Exception e) {
+            log.debug("Failed parsing secondary barcode response for {}: {}", barcode, e.getMessage());
+        }
+        return Optional.empty();
+    }
+
+    private Optional<ThucPhamMaVach> parseUpcItemDbItem(String barcode, JsonNode item) {
+        String title = item.path("title").asText("").trim();
+        if (isGenericProductPlaceholder(title, barcode)) {
+            return Optional.empty();
+        }
+        String brand = item.path("brand").asText("").trim();
+        String size = item.path("size").asText("").trim();
+        String weight = item.path("weight").asText("").trim();
+        String rawCat = item.path("category").asText("").trim();
+
+        ThucPhamMaVach entity = new ThucPhamMaVach();
+        entity.setBarcode(barcode);
+        entity.setProductName(clip(title, 180));
+        if (!brand.isEmpty()) entity.setBrand(clip(brand, 120));
+        entity.setCategory(normalizeCategory("", title + " " + rawCat));
+        entity.setUnit(inferPackageUnit(size + " " + title, entity.getCategory()));
+        entity.setDefaultQuantity(BigDecimal.ONE);
+        BigDecimal grams = extractWeightGrams(size + " " + weight + " " + title);
+        entity.setWeightGrams(grams);
+        entity.setShelfLifeDays(inferShelfLifeDays(entity.getCategory()));
+        if (item.path("images").isArray() && !item.path("images").isEmpty()) {
+            String firstImg = item.path("images").get(0).asText("").trim();
+            if (firstImg.startsWith("http://") || firstImg.startsWith("https://")) {
+                entity.setImageUrl(clip(firstImg, 500));
+            }
+        }
+        entity.setDataSource("UPCitemdb");
+        entity.setUpdatedAt(LocalDateTime.now());
+        return Optional.of(entity);
+    }
+
+    private Optional<ThucPhamMaVach> parseOpenFactsRoot(String barcode, JsonNode root, String sourceName) {
+        try {
             if (root.path("status").asInt(0) != 1) return Optional.empty();
             JsonNode p = root.path("product");
             String name = p.path("product_name_vi").asText("").trim();
@@ -312,7 +687,7 @@ public class BarcodeCatalogService {
             entity.setShelfLifeDays(inferShelfLifeDays(entity.getCategory()));
 
             JsonNode nutr = p.path("nutriments");
-            entity.setCaloriesPer100g(jsonBd(nutr.path("energy-kcal_100g")));
+            entity.setCaloriesPer100g(extractKcalPer100g(nutr));
             entity.setProteinPer100g(jsonBd(nutr.path("proteins_100g")));
             entity.setCarbPer100g(jsonBd(nutr.path("carbohydrates_100g")));
             entity.setFatPer100g(jsonBd(nutr.path("fat_100g")));
@@ -326,21 +701,94 @@ public class BarcodeCatalogService {
                     entity.setSodiumMgPer100g(BigDecimal.valueOf(mg).setScale(2, RoundingMode.HALF_UP));
                 }
             }
-            String img = p.path("image_front_small_url").asText("").trim();
+            String img = firstNonEmpty(
+                    p.path("image_front_url").asText(""),
+                    p.path("image_url").asText(""),
+                    p.path("image_front_small_url").asText(""),
+                    p.path("selected_images").path("front").path("display").path("vi").asText(""),
+                    p.path("selected_images").path("front").path("display").path("en").asText(""),
+                    p.path("selected_images").path("front").path("display").path("fr").asText("")
+            );
             if (!img.isEmpty()) entity.setImageUrl(clip(img, 500));
-            entity.setDataSource("OpenFoodFacts");
+            entity.setDataSource(clip(sourceName, 80));
             entity.setUpdatedAt(LocalDateTime.now());
             return Optional.of(entity);
         } catch (Exception e) {
-            log.debug("Failed parsing OpenFoodFacts response for {}: {}", barcode, e.getMessage());
+            log.debug("Failed parsing OpenFacts response for {}: {}", barcode, e.getMessage());
             return Optional.empty();
         }
     }
 
+    private static boolean isGenericProductPlaceholder(String name, String barcode) {
+        if (name == null) return true;
+        String clean = name.trim();
+        if (clean.length() < 3) return true;
+        if (barcode != null && !barcode.isEmpty() && clean.replaceAll("\\s+", "").equals(barcode)) {
+            return true;
+        }
+        String lower = clean.toLowerCase(Locale.ROOT);
+        return lower.equals("unknown")
+                || lower.equals("n/a")
+                || lower.equals("none")
+                || lower.equals("product")
+                || lower.equals("barcode")
+                || lower.equals("sản phẩm")
+                || lower.equals("không rõ")
+                || lower.equals("chưa rõ")
+                || lower.equals("chưa xác định");
+    }
+
+    private static String normalizeCategory(String rawCategory, String productName) {
+        if (rawCategory != null) {
+            String trimmed = rawCategory.trim();
+            for (String allowed : ALLOWED_CATEGORIES) {
+                if (allowed.equalsIgnoreCase(trimmed)) {
+                    return allowed;
+                }
+            }
+        }
+        return FridgeController.inferCategory(productName + " " + (rawCategory == null ? "" : rawCategory));
+    }
+
+    private static String normalizeUnit(String rawUnit, String category) {
+        if (rawUnit != null && !rawUnit.isBlank()) {
+            String t = rawUnit.trim();
+            if (t.length() <= 24) {
+                return clip(t, 40);
+            }
+        }
+        return category != null && category.contains("Gia vị") ? "chai" : "hộp";
+    }
+
+    private static BigDecimal boundedMetric(JsonNode node, double maxVal) {
+        if (node == null || !node.isNumber()) return null;
+        double d = node.asDouble();
+        if (!Double.isFinite(d) || d <= 0 || d > maxVal) return null;
+        return BigDecimal.valueOf(d).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private static String clipSafe(String s, int max) {
+        if (s == null) return "";
+        String t = s.replaceAll("\\s+", " ").trim();
+        return t.length() > max ? t.substring(0, max) : t;
+    }
+
+    private static String firstNonEmpty(String... values) {
+        if (values == null) return "";
+        for (String v : values) {
+            if (v != null && !v.trim().isEmpty()) {
+                return v.trim();
+            }
+        }
+        return "";
+    }
+
     private Map<String, Object> foundResponse(ThucPhamMaVach e, boolean cached, boolean checksumValid, String message) {
+        String portableImg = MediaUrlNormalizer.toPortablePath(e.getImageUrl());
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("barcode", e.getBarcode());
         item.put("productName", e.getProductName());
+        item.put("name", e.getProductName());
         item.put("brand", e.getBrand() != null ? e.getBrand() : "");
         item.put("category", e.getCategory());
         item.put("unit", e.getUnit());
@@ -355,7 +803,8 @@ public class BarcodeCatalogService {
         item.put("sugarPer100g", bdToDouble(e.getSugarPer100g()));
         item.put("sodiumMgPer100g", bdToDouble(e.getSodiumMgPer100g()));
         item.put("dataSource", e.getDataSource());
-        item.put("imageUrl", e.getImageUrl());
+        item.put("source", e.getDataSource());
+        item.put("imageUrl", portableImg);
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("found", true);
@@ -399,6 +848,21 @@ public class BarcodeCatalogService {
         if (category.contains("Rau")) return 5;
         if (category.contains("Thịt")) return 14;
         return 60;
+    }
+
+    private static BigDecimal extractKcalPer100g(JsonNode nutr) {
+        BigDecimal direct = jsonBd(nutr.path("energy-kcal_100g"));
+        if (direct != null) return direct;
+        BigDecimal alt = jsonBd(nutr.path("energy-kcal_value"));
+        if (alt != null) return alt;
+        JsonNode kj = nutr.path("energy_100g");
+        if (kj != null && kj.isNumber() && kj.asDouble() > 0) {
+            double kcal = kj.asDouble() / 4.184;
+            if (Double.isFinite(kcal) && kcal >= 0 && kcal <= 10_000) {
+                return BigDecimal.valueOf(kcal).setScale(2, RoundingMode.HALF_UP);
+            }
+        }
+        return null;
     }
 
     private static BigDecimal jsonBd(JsonNode node) {

@@ -679,12 +679,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () => _openTermsAndPrivacySheet(context),
           ),
           _SettingsItemEntry.action(
-            keywords: 'may chu ket noi server ip zerotier lan wifi dong bo',
+            keywords: 'may chu ket noi server ip ngrok lan wifi usb dong bo',
             icon: 'globe',
             accentColor: state.demoMode ? c.warning : c.success,
-            title: 'Máy chủ & Đồng bộ (ZeroTier / LAN)',
+            title: 'Máy chủ & Đồng bộ (ngrok / Wi-Fi)',
             subtitle: state.demoMode
-                ? 'Chưa kết nối Backend • Chạm để nhập IP ZeroTier'
+                ? 'Chưa kết nối Backend • Chạm để nhập link ngrok'
                 : 'Đang kết nối: ${state.serverUrl}',
             trailingBadge: state.demoMode ? 'Demo' : 'Live',
             onTap: () => ServerConnectionSheet.show(context, state: state),

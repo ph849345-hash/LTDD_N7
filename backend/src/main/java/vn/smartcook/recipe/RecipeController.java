@@ -1247,8 +1247,11 @@ public class RecipeController {
         String description = str(body.get("description"));
         if (description.isEmpty()) description = "Công thức chia sẻ bởi " + author.getFullName();
         if (description.length() > 1000) description = description.substring(0, 1000);
-        String imageUrl = str(body.get("imageUrl"));
-        if (imageUrl.isEmpty()) imageUrl = null;
+        String rawImageUrl = str(body.get("imageUrl"));
+        String imageUrl = rawImageUrl.isEmpty()
+                ? null
+                : vn.smartcook.common.MediaUrlNormalizer.toPortablePath(rawImageUrl);
+        if (imageUrl != null && imageUrl.isBlank()) imageUrl = null;
         if (imageUrl != null && imageUrl.length() > 500) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Đường dẫn ảnh công thức quá dài.");
         }

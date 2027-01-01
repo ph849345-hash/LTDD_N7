@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.auth.TaiKhoan;
 import vn.smartcook.auth.TaiKhoanRepository;
+import vn.smartcook.common.MediaUrlNormalizer;
 
 @RestController
 @RequestMapping("/api/stories")
@@ -53,8 +54,8 @@ public class StoryController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản."));
 
         String content = body.get("content") != null ? body.get("content").toString().trim() : null;
-        String imageUrl = body.get("imageUrl") != null ? body.get("imageUrl").toString().trim() : null;
-        String thumbnailUrl = body.get("thumbnailUrl") != null ? body.get("thumbnailUrl").toString().trim() : null;
+        String imageUrl = body.get("imageUrl") != null ? MediaUrlNormalizer.toPortablePath(body.get("imageUrl").toString()) : null;
+        String thumbnailUrl = body.get("thumbnailUrl") != null ? MediaUrlNormalizer.toPortablePath(body.get("thumbnailUrl").toString()) : null;
         String backgroundColor = body.get("backgroundColor") != null ? body.get("backgroundColor").toString().trim() : null;
 
         if ((content == null || content.isEmpty()) && (imageUrl == null || imageUrl.isEmpty())) {
@@ -158,10 +159,10 @@ public class StoryController {
         m.put("id", s.getId().toString());
         m.put("authorId", s.getAuthor().getId().toString());
         m.put("authorName", s.getAuthor().getFullName());
-        m.put("authorAvatarUrl", s.getAuthor().getAvatarUrl());
+        m.put("authorAvatarUrl", MediaUrlNormalizer.toPortablePath(s.getAuthor().getAvatarUrl()));
         m.put("content", s.getContent());
-        m.put("imageUrl", s.getImageUrl());
-        m.put("thumbnailUrl", s.getThumbnailUrl());
+        m.put("imageUrl", MediaUrlNormalizer.toPortablePath(s.getImageUrl()));
+        m.put("thumbnailUrl", MediaUrlNormalizer.toPortablePath(s.getThumbnailUrl()));
         m.put("backgroundColor", s.getBackgroundColor());
         m.put("privacy", "private".equals(s.getPrivacy()) ? "Chỉ mình tôi" : "Công khai");
         m.put("privacyKey", s.getPrivacy());

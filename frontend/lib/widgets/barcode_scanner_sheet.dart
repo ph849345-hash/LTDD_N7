@@ -4,11 +4,14 @@ import 'package:image_picker/image_picker.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
 import '../models/nutrition_models.dart';
+import '../services/api_service.dart';
 import '../services/image_capture.dart';
+import '../services/kitchen_platform_service.dart';
 import '../services/nutrition_api.dart';
 import '../state/app_state.dart';
 import 'common.dart';
 import 'liquid_glass.dart';
+import 'post_media_viewer.dart';
 import 'scan_overlay.dart';
 import 'sc_icon.dart';
 
@@ -398,18 +401,51 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
   final _customCaloriesCtrl = TextEditingController(text: '120');
   final _customDaysCtrl = TextEditingController(text: '14');
   static const String _customCategoryDefault = 'Thực phẩm';
-  static const String _customUnit = 'hộp';
+  static const List<String> _customCategories = [
+    'Thực phẩm',
+    'Sữa & Đồ uống',
+    'Thịt & Hải sản',
+    'Rau củ',
+    'Gia vị',
+  ];
   String _customCategory = _customCategoryDefault;
+  String _customUnit = 'hộp';
+  double? _customProteinPer100g;
+  double? _customCarbPer100g;
+  double? _customFatPer100g;
 
   bool _scanning = false;
   bool _savingAction = false;
+  bool _inStoreWeightBarcode = false;
   Uint8List? _scanImageBytes;
+  XFile? _scanImageFile;
+  String? _lookupReferenceImageUrl;
   String? _statusMessage;
   String? _notFoundCode;
   Map<String, dynamic>? _product;
   bool _checksumValid = true;
   String _diaryMealType = _defaultMealForNow();
   double _servingGrams = 100.0;
+
+  Map<String, dynamic> _normalizeProduct(Map<String, dynamic> raw) {
+    final normalized = Map<String, dynamic>.from(raw);
+    final rawName = (normalized['productName'] ?? normalized['name'] ?? '').toString().trim();
+    if (rawName.isNotEmpty) {
+      normalized['name'] = rawName;
+      normalized['productName'] = rawName;
+    }
+    final rawSource = (normalized['dataSource'] ?? normalized['source'] ?? 'SmartCook').toString();
+    normalized['source'] = rawSource;
+    normalized['dataSource'] = rawSource;
+    final resolvedImg = ApiService.resolveServerMediaUrl(
+      normalized['imageUrl']?.toString(),
+      baseUrl: widget.state.api.baseUrl,
+    );
+    if (resolvedImg != null && resolvedImg.isNotEmpty) {
+      normalized['imageUrl'] = resolvedImg;
+    }
+    return normalized;
+  }
 
   static String _defaultMealForNow() {
     final h = DateTime.now().hour;
@@ -430,7 +466,10 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
     super.dispose();
   }
 
-  Future<void> _lookupCode([String? explicitCode]) async {
+  Future<void> _lookupCode({
+    String? explicitCode,
+    bool preserveScanMedia = false,
+  }) async {
     final clean = (explicitCode ?? _codeCtrl.text).replaceAll(RegExp(r'[^0-9]'), '').trim();
     if (clean.length < 8) {
       setState(() {
@@ -441,21 +480,36 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
     _codeCtrl.text = clean;
     setState(() {
       _scanning = true;
-      _scanImageBytes = null;
+      _inStoreWeightBarcode = false;
+      if (!preserveScanMedia) {
+        _scanImageBytes = null;
+        _scanImageFile = null;
+      }
+      _lookupReferenceImageUrl = null;
       _product = null;
       _notFoundCode = null;
       _statusMessage = null;
+      _customProteinPer100g = null;
+      _customCarbPer100g = null;
+      _customFatPer100g = null;
       _checksumValid = isValidGs1Barcode(clean);
     });
 
     try {
       Map<String, dynamic>? found;
+      String? previewRefImg;
+      bool inStoreWeight = false;
       if (widget.state.api.isConfigured) {
         try {
           final res = await widget.state.kitchenApi.lookupBarcode(clean);
           _checksumValid = res['checksumValid'] != false && isValidGs1Barcode(clean);
+          inStoreWeight = res['inStoreWeightBarcode'] == true;
+          previewRefImg = ApiService.resolveServerMediaUrl(
+            res['previewImageUrl']?.toString(),
+            baseUrl: widget.state.api.baseUrl,
+          );
           if (res['found'] == true && res['product'] is Map) {
-            found = Map<String, dynamic>.from(res['product'] as Map);
+            found = _normalizeProduct(Map<String, dynamic>.from(res['product'] as Map));
           } else {
             _statusMessage = res['message']?.toString();
           }
@@ -464,22 +518,28 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
         }
       }
 
-      found ??= kOfflineSeededBarcodes[clean];
+      if (found == null && kOfflineSeededBarcodes.containsKey(clean)) {
+        found = _normalizeProduct(kOfflineSeededBarcodes[clean]!);
+      }
 
       if (!mounted) return;
       if (found != null) {
         final w = (found['weightGrams'] as num?)?.toDouble();
         setState(() {
           _product = found;
+          _lookupReferenceImageUrl = previewRefImg;
           _servingGrams = (w != null && w > 0 && w <= 400) ? w : 100.0;
           _notFoundCode = null;
+          _inStoreWeightBarcode = false;
         });
       } else {
         setState(() {
           _product = null;
+          _lookupReferenceImageUrl = previewRefImg;
           _notFoundCode = clean;
+          _inStoreWeightBarcode = inStoreWeight || (clean.length == 13 && clean.startsWith('2'));
           _statusMessage ??=
-              'Chưa có mã vạch $clean trong thư viện hoặc OpenFoodFacts. Bạn có thể tự lưu thông tin bên dưới.';
+              'Chưa có mã vạch $clean trong thư viện hoặc OpenFoodFacts. Bạn có thể chụp mặt trước bao bì để AI điền nhanh hoặc tự lưu bên dưới.';
         });
       }
     } finally {
@@ -487,7 +547,51 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
     }
   }
 
-  Future<void> _scanFromImage(ImageSource source) async {
+  Future<void> _scanLiveCamera() async {
+    if (_scanning) return;
+    try {
+      final capture = await smartCookKitchenPlatform.scanLiveBarcodeCapture();
+      if (!mounted) return;
+      if (capture == null || capture.barcode.trim().isEmpty) {
+        setState(() {
+          _statusMessage = 'Quét trực tiếp khả dụng trên Android (hoặc bạn hãy chụp ảnh / nhập mã số bên dưới).';
+        });
+        return;
+      }
+      Uint8List? snapBytes = capture.imageBytes;
+      XFile? snapFile;
+      final imgPath = capture.imagePath?.trim() ?? '';
+      if (imgPath.isNotEmpty) {
+        snapFile = XFile(imgPath);
+        if (snapBytes == null || snapBytes.isEmpty) {
+          try {
+            final readBytes = await snapFile.readAsBytes();
+            if (readBytes.isNotEmpty) snapBytes = readBytes;
+          } catch (_) {}
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _scanImageFile = snapFile;
+        _scanImageBytes = snapBytes;
+      });
+      _codeCtrl.text = capture.barcode.trim();
+      await _lookupCode(
+        explicitCode: capture.barcode.trim(),
+        preserveScanMedia: true,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statusMessage = e.toString().replaceFirst('PlatformException(', '').replaceAll(')', '');
+      });
+    }
+  }
+
+  Future<void> _scanFromImage(
+    ImageSource source, {
+    String? hintBarcode,
+  }) async {
     final picked = await pickSmartCookImage(
       context,
       _picker,
@@ -497,6 +601,7 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
     );
     if (picked == null || !mounted) return;
 
+    final cleanHint = (hintBarcode ?? '').replaceAll(RegExp(r'[^0-9]'), '').trim();
     Uint8List? bytes;
     try {
       bytes = await picked.readAsBytes();
@@ -505,8 +610,10 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
     setState(() {
       _scanning = true;
       _scanImageBytes = bytes;
+      _scanImageFile = picked;
+      _lookupReferenceImageUrl = null;
       _product = null;
-      _notFoundCode = null;
+      _notFoundCode = cleanHint.isNotEmpty ? cleanHint : null;
       _statusMessage = null;
     });
 
@@ -515,47 +622,98 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
         if (!mounted) return;
         setState(() {
           _scanning = false;
-          _statusMessage =
-              'Chế độ Offline: Chụp ảnh xong hãy nhập 8–13 số mã vạch bên dưới (hoặc chọn nhanh mẫu VN).';
+          _notFoundCode = cleanHint.isNotEmpty ? cleanHint : _notFoundCode;
+          _statusMessage = cleanHint.isNotEmpty
+              ? 'Chế độ Offline: Đã đính kèm ảnh bao bì cho mã $cleanHint. Nhập tên bên dưới để lưu cùng ảnh này!'
+              : 'Chế độ Offline: Đã ghi nhận ảnh bạn chọn. Hãy nhập 8–14 chữ số mã vạch bên dưới để tra cứu.';
         });
         return;
       }
 
-      final res = await widget.state.kitchenApi.scanBarcodeImage(picked);
+      final res = await widget.state.kitchenApi.scanBarcodeImage(
+        picked,
+        hintBarcode: cleanHint.isEmpty ? null : cleanHint,
+      );
       if (!mounted) return;
-      final detectedCode = res['barcode']?.toString().trim();
-      if (detectedCode != null && detectedCode.isNotEmpty) {
-        _codeCtrl.text = detectedCode;
-        _checksumValid = isValidGs1Barcode(detectedCode);
+      final detectedRaw = res['barcode']?.toString().replaceAll(RegExp(r'[^0-9]'), '').trim() ?? '';
+      final effectiveCode = detectedRaw.isNotEmpty ? detectedRaw : cleanHint;
+      if (effectiveCode.isNotEmpty) {
+        _codeCtrl.text = effectiveCode;
+        _checksumValid = isValidGs1Barcode(effectiveCode);
       }
+      final previewRefImg = ApiService.resolveServerMediaUrl(
+        res['previewImageUrl']?.toString(),
+        baseUrl: widget.state.api.baseUrl,
+      );
 
       if (res['found'] == true && res['product'] is Map) {
-        final p = Map<String, dynamic>.from(res['product'] as Map);
+        final p = _normalizeProduct(Map<String, dynamic>.from(res['product'] as Map));
         final w = (p['weightGrams'] as num?)?.toDouble();
         setState(() {
           _product = p;
+          _lookupReferenceImageUrl = previewRefImg;
           _servingGrams = (w != null && w > 0 && w <= 400) ? w : 100.0;
           _notFoundCode = null;
+          _inStoreWeightBarcode = false;
         });
-      } else if (detectedCode != null &&
-          detectedCode.isNotEmpty &&
-          kOfflineSeededBarcodes.containsKey(detectedCode)) {
-        final p = kOfflineSeededBarcodes[detectedCode]!;
+      } else if (effectiveCode.isNotEmpty && kOfflineSeededBarcodes.containsKey(effectiveCode)) {
+        final p = _normalizeProduct(kOfflineSeededBarcodes[effectiveCode]!);
         setState(() {
           _product = p;
+          _lookupReferenceImageUrl = previewRefImg;
           _notFoundCode = null;
+          _inStoreWeightBarcode = false;
         });
       } else {
         setState(() {
-          _notFoundCode = (detectedCode != null && detectedCode.isNotEmpty)
-              ? detectedCode
-              : null;
+          _lookupReferenceImageUrl = previewRefImg;
+          final hasSuggestion = res['visionSuggestion'] is Map;
+          _notFoundCode = effectiveCode.isNotEmpty
+              ? effectiveCode
+              : (hasSuggestion ? 'CUSTOM' : null);
           _statusMessage = res['message']?.toString() ??
-              'Chưa đọc rõ dãy số mã vạch trên ảnh. Bạn hãy gõ 13 số dưới vạch để tra ngay nhé.';
+              'Chưa đọc rõ dãy số mã vạch trên ảnh. Bạn hãy gõ 8–14 số dưới vạch để tra ngay nhé.';
           if (res['visionSuggestion'] is Map) {
             final vs = res['visionSuggestion'] as Map;
-            if (vs['name'] != null) _customNameCtrl.text = vs['name'].toString();
-            if (vs['brand'] != null) _customBrandCtrl.text = vs['brand'].toString();
+            final vsName = vs['productName'] ?? vs['name'];
+            if (vsName != null && vsName.toString().trim().isNotEmpty) {
+              _customNameCtrl.text = vsName.toString().trim();
+            }
+            if (vs['brand'] != null) {
+              _customBrandCtrl.text = vs['brand'].toString().trim();
+            }
+            final vsWeight = (vs['weightGrams'] as num?)?.toDouble();
+            if (vsWeight != null && vsWeight > 0) {
+              _customWeightCtrl.text = vsWeight.round().toString();
+            }
+            final vsKcal = (vs['caloriesPer100g'] as num?)?.toDouble();
+            if (vsKcal != null && vsKcal > 0) {
+              _customCaloriesCtrl.text = vsKcal.round().toString();
+            }
+            final vsDays = (vs['shelfLifeDays'] as num?)?.toInt();
+            if (vsDays != null && vsDays > 0) {
+              _customDaysCtrl.text = vsDays.toString();
+            }
+            final vsCat = vs['category']?.toString().trim() ?? '';
+            if (_customCategories.contains(vsCat)) {
+              _customCategory = vsCat;
+            }
+            final vsUnit = vs['unit']?.toString().trim() ?? '';
+            if (vsUnit.isNotEmpty) {
+              _customUnit = vsUnit;
+            }
+            _customProteinPer100g = (vs['proteinPer100g'] as num?)?.toDouble();
+            _customCarbPer100g = (vs['carbPer100g'] as num?)?.toDouble();
+            _customFatPer100g = (vs['fatPer100g'] as num?)?.toDouble();
+            final vsImg = ApiService.resolveServerMediaUrl(
+              vs['imageUrl']?.toString(),
+              baseUrl: widget.state.api.baseUrl,
+            );
+            if ((_lookupReferenceImageUrl == null || _lookupReferenceImageUrl!.isEmpty) &&
+                vsImg != null &&
+                vsImg.isNotEmpty) {
+              _lookupReferenceImageUrl = vsImg;
+            }
           }
         });
       }
@@ -574,14 +732,20 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
     setState(() => _savingAction = true);
     try {
       final shelfDays = (p['shelfLifeDays'] as num?)?.toInt() ?? 14;
+      final resolvedName = (p['productName'] ?? p['name'] ?? '').toString().trim();
+      final resolvedImg = p['imageUrl']?.toString().trim();
+      final portableImg = (resolvedImg != null && resolvedImg.isNotEmpty)
+          ? ApiService.toPortableMediaPath(resolvedImg)
+          : null;
       final item = FridgeItem(
         id: 'bc-${DateTime.now().microsecondsSinceEpoch}',
-        name: p['name']?.toString() ?? 'Sản phẩm mã vạch',
+        name: resolvedName.isNotEmpty ? resolvedName : 'Sản phẩm mã vạch',
         quantity: (p['defaultQuantity'] as num?)?.toDouble() ?? 1.0,
         unit: p['unit']?.toString() ?? 'hộp',
         expiry: DateTime.now().add(Duration(days: shelfDays.clamp(1, 730))),
         category: p['category']?.toString() ?? 'Thực phẩm',
         addedDate: DateTime.now(),
+        imageUrl: portableImg,
         weightGrams: (p['weightGrams'] as num?)?.toDouble(),
         caloriesPer100g: (p['caloriesPer100g'] as num?)?.toDouble(),
         proteinPer100g: (p['proteinPer100g'] as num?)?.toDouble(),
@@ -590,9 +754,12 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
         fiberPer100g: (p['fiberPer100g'] as num?)?.toDouble(),
         sugarPer100g: (p['sugarPer100g'] as num?)?.toDouble(),
         sodiumMgPer100g: (p['sodiumMgPer100g'] as num?)?.toDouble(),
-        dataSource: p['source']?.toString() ?? 'Barcode',
+        dataSource: (p['dataSource'] ?? p['source'])?.toString() ?? 'Barcode',
       );
-      await widget.state.addFridgeItem(item);
+      await widget.state.addFridgeItem(
+        item,
+        imageFile: (portableImg == null || portableImg.isEmpty) ? _scanImageFile : null,
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -626,11 +793,12 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
         sugar: (p['sugarPer100g'] as num?)?.toDouble() ?? 0,
         sodiumMg: (p['sodiumMgPer100g'] as num?)?.toDouble() ?? 0,
       );
+      final resolvedName = (p['productName'] ?? p['name'] ?? '').toString().trim();
       final nutritionApi = NutritionApi(widget.state.api);
       await nutritionApi.addManualDiaryEntry(
         mealDate: DateTime.now(),
         mealType: _diaryMealType,
-        dishName: p['name']?.toString() ?? 'Sản phẩm mã vạch',
+        dishName: resolvedName.isNotEmpty ? resolvedName : 'Sản phẩm mã vạch',
         servingMultiplier: 1.0,
         weightGrams: _servingGrams,
         nutrition: per100.scale(factor),
@@ -641,7 +809,7 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Đã ghi "${p['name']}" (${_servingGrams.round()}g) vào Nhật ký dinh dưỡng!',
+            'Đã ghi "${resolvedName.isNotEmpty ? resolvedName : 'Sản phẩm mã vạch'}" (${_servingGrams.round()}g) vào Nhật ký dinh dưỡng!',
           ),
         ),
       );
@@ -656,20 +824,38 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
     }
   }
 
-  Future<void> _saveCustomAndAdd() async {
-    final code = (_notFoundCode ?? _codeCtrl.text).replaceAll(RegExp(r'[^0-9]'), '');
+  Future<Map<String, dynamic>?> _persistCustomProductPayload() async {
+    final rawNotFound = _notFoundCode == 'CUSTOM' ? '' : (_notFoundCode ?? '');
+    final code = (rawNotFound.isNotEmpty ? rawNotFound : _codeCtrl.text)
+        .replaceAll(RegExp(r'[^0-9]'), '');
     final name = _customNameCtrl.text.trim();
     if (name.isEmpty) {
       setState(() => _statusMessage = 'Nhập tên sản phẩm trước khi lưu nhé.');
-      return;
+      return null;
     }
     setState(() => _savingAction = true);
     try {
+      String? customImageUrl = _lookupReferenceImageUrl != null
+          ? ApiService.toPortableMediaPath(_lookupReferenceImageUrl!)
+          : null;
+      if ((customImageUrl == null || customImageUrl.isEmpty) &&
+          _scanImageFile != null &&
+          widget.state.api.isConfigured &&
+          widget.state.isLoggedIn) {
+        try {
+          final uploaded = await widget.state.api.uploadCommunityImages([_scanImageFile!]);
+          if (uploaded.isNotEmpty) {
+            customImageUrl = ApiService.toPortableMediaPath(uploaded.first);
+          }
+        } catch (_) {}
+      }
+
       final weight = double.tryParse(_customWeightCtrl.text.replaceAll(',', '.')) ?? 250.0;
       final kcal = double.tryParse(_customCaloriesCtrl.text.replaceAll(',', '.')) ?? 120.0;
       final days = int.tryParse(_customDaysCtrl.text.trim()) ?? 14;
       final payload = <String, dynamic>{
         'barcode': code.isNotEmpty ? code : 'CUSTOM-${DateTime.now().millisecondsSinceEpoch}',
+        'productName': name,
         'name': name,
         'brand': _customBrandCtrl.text.trim(),
         'category': _customCategory,
@@ -678,27 +864,163 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
         'weightGrams': weight,
         'shelfLifeDays': days.clamp(1, 730),
         'caloriesPer100g': kcal,
+        if (_customProteinPer100g != null) 'proteinPer100g': _customProteinPer100g,
+        if (_customCarbPer100g != null) 'carbPer100g': _customCarbPer100g,
+        if (_customFatPer100g != null) 'fatPer100g': _customFatPer100g,
+        if (customImageUrl != null && customImageUrl.isNotEmpty) 'imageUrl': customImageUrl,
         'source': 'Người dùng SmartCook',
       };
       Map<String, dynamic> savedProduct = payload;
-      if (widget.state.api.isConfigured && widget.state.isLoggedIn && code.length >= 8) {
+      if (widget.state.api.isConfigured && widget.state.isLoggedIn && code.length >= 6) {
         try {
           final res = await widget.state.kitchenApi.saveCustomBarcode(payload);
           if (res['product'] is Map) {
-            savedProduct = Map<String, dynamic>.from(res['product'] as Map);
+            savedProduct = _normalizeProduct(Map<String, dynamic>.from(res['product'] as Map));
           }
         } catch (_) {}
       }
-      if (!mounted) return;
-      setState(() => _savingAction = false);
-      await _addProductToFridge(savedProduct);
+      return savedProduct;
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _savingAction = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Lỗi lưu sản phẩm: $e')),
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi lưu sản phẩm: $e')),
+        );
+      }
+      return null;
+    } finally {
+      if (mounted) setState(() => _savingAction = false);
+    }
+  }
+
+  Future<void> _saveCustomAndAdd({bool logDiary = false}) async {
+    final savedProduct = await _persistCustomProductPayload();
+    if (savedProduct == null || !mounted) return;
+    if (logDiary) {
+      final w = (savedProduct['weightGrams'] as num?)?.toDouble();
+      if (w != null && w > 0 && w <= 500) {
+        _servingGrams = w;
+      }
+      await _addProductToDiary(savedProduct);
+    } else {
+      await _addProductToFridge(savedProduct);
+    }
+  }
+
+  Widget _buildMediaPreviewStrip({
+    String? productImageUrl,
+    required String title,
+    String lookupBadge = 'Ảnh tra cứu',
+  }) {
+    final hasProductImg = productImageUrl != null && productImageUrl.trim().isNotEmpty;
+    final hasScanImg = _scanImageBytes != null && _scanImageBytes!.isNotEmpty;
+    if (!hasProductImg && !hasScanImg) return const SizedBox.shrink();
+
+    final c = context.scColors;
+    final t = context.scText;
+
+    Widget buildTile({
+      required Widget child,
+      required String badge,
+      required VoidCallback onTap,
+      Key? key,
+    }) {
+      return GestureDetector(
+        key: key,
+        onTap: onTap,
+        child: Container(
+          decoration: BoxDecoration(
+            color: c.surfaceSecondary,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: c.divider),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: [
+              SizedBox(width: double.infinity, height: 112, child: child),
+              Positioned(
+                left: 6,
+                bottom: 6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    badge,
+                    style: t.caption.copyWith(
+                      color: Colors.white,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 6,
+                top: 6,
+                child: Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Center(
+                    child: Icon(Icons.zoom_in_rounded, size: 14, color: Colors.white),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       );
     }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        children: [
+          if (hasProductImg)
+            Expanded(
+              child: buildTile(
+                key: const ValueKey('barcode-product-image'),
+                badge: lookupBadge,
+                onTap: () => showSmartCookImageViewer(
+                  context,
+                  imagePaths: [productImageUrl],
+                  title: title,
+                ),
+                child: SmartCookFoodImage(
+                  imagePath: productImageUrl,
+                  title: title,
+                  width: double.infinity,
+                  height: 112,
+                  borderRadius: 0,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+          if (hasProductImg && hasScanImg) const SizedBox(width: 10),
+          if (hasScanImg)
+            Expanded(
+              child: buildTile(
+                key: const ValueKey('barcode-scanned-image'),
+                badge: 'Ảnh bạn vừa quét',
+                onTap: () => showSmartCookImageViewer(
+                  context,
+                  memoryImages: [_scanImageBytes!],
+                  title: 'Ảnh mã vạch vừa quét',
+                ),
+                child: Image.memory(
+                  _scanImageBytes!,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -746,15 +1068,24 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
           ),
           const SizedBox(height: 14),
 
-          // Nút Chụp ảnh / Chọn thư viện
+          // Nút Quét Live Camera (Android ML Kit) + Chụp ảnh / Chọn thư viện
+          SmartCookButton(
+            key: const ValueKey('barcode-live-scan-btn'),
+            label: 'Quét mã vạch trực tiếp (Live Camera)',
+            icon: 'barcode',
+            height: 46,
+            onPressed: _scanning ? null : _scanLiveCamera,
+          ),
+          const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
                 child: SmartCookButton(
                   key: const ValueKey('barcode-scan-camera-btn'),
-                  label: 'Chụp mã vạch',
+                  label: 'Chụp ảnh nhãn',
                   icon: 'camera',
-                  height: 46,
+                  secondary: true,
+                  height: 44,
                   onPressed: _scanning ? null : () => _scanFromImage(ImageSource.camera),
                 ),
               ),
@@ -765,7 +1096,7 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
                   label: 'Chọn ảnh có sẵn',
                   icon: 'image',
                   secondary: true,
-                  height: 46,
+                  height: 44,
                   onPressed: _scanning ? null : () => _scanFromImage(ImageSource.gallery),
                 ),
               ),
@@ -814,34 +1145,6 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
             ),
           ],
 
-          const SizedBox(height: 12),
-          Text('Mẫu nhanh Việt Nam (chạm để thử ngay):', style: t.caption),
-          const SizedBox(height: 6),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final sample in const [
-                  ('8934673100124', 'Sữa Vinamilk 1L'),
-                  ('8936036740118', 'Trứng Ba Huân 10q'),
-                  ('8934563138165', 'Mì Hảo Hảo'),
-                  ('8935049500544', 'Nước mắm Nam Ngư'),
-                  ('8936017360113', 'Đậu hũ Ichiban'),
-                  ('8934588012126', 'Yến mạch Quaker'),
-                ])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ActionChip(
-                      key: ValueKey('barcode-sample-${sample.$1}'),
-                      label: Text('${sample.$2} (${sample.$1.substring(sample.$1.length - 4)})',
-                          style: t.caption.copyWith(fontWeight: FontWeight.w600)),
-                      onPressed: _scanning ? null : () => _lookupCode(sample.$1),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-
           // Hoạt ảnh quét Laser + Viewfinder khi đang phân tích
           if (_scanning) ...[
             const SizedBox(height: 14),
@@ -876,6 +1179,10 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    _buildMediaPreviewStrip(
+                      productImageUrl: _product!['imageUrl']?.toString(),
+                      title: (_product!['productName'] ?? _product!['name'] ?? 'Sản phẩm mã vạch').toString(),
+                    ),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -884,19 +1191,19 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                _product!['name']?.toString() ?? '',
+                                (_product!['productName'] ?? _product!['name'] ?? '').toString(),
                                 style: t.h3.copyWith(fontSize: 16),
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                '${_product!['brand'] ?? 'Thương hiệu VN'} • ${_product!['category'] ?? 'Thực phẩm'} • Mã ${_product!['barcode'] ?? _codeCtrl.text}',
+                                '${(_product!['brand']?.toString().trim().isNotEmpty == true) ? _product!['brand'] : 'SmartCook'} • ${_product!['category'] ?? 'Thực phẩm'} • Mã ${_product!['barcode'] ?? _codeCtrl.text}',
                                 style: t.caption,
                               ),
                             ],
                           ),
                         ),
                         ScTag(
-                          _checksumValid ? 'GS1 ✓' : (_product!['source']?.toString() ?? 'SmartCook'),
+                          _checksumValid ? 'GS1 ✓' : ((_product!['dataSource'] ?? _product!['source'])?.toString() ?? 'SmartCook'),
                           color: (_checksumValid ? c.success : c.primary).withValues(alpha: 0.15),
                           textColor: _checksumValid ? c.success : c.primary,
                         ),
@@ -995,7 +1302,77 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Tự lưu mã $_notFoundCode vào kho chung', style: t.label),
+                  _buildMediaPreviewStrip(
+                    productImageUrl: _lookupReferenceImageUrl,
+                    title: _notFoundCode == 'CUSTOM' ? 'Sản phẩm vừa quét' : 'Mã vạch $_notFoundCode',
+                    lookupBadge: 'Ảnh tham khảo mã vạch',
+                  ),
+                  Container(
+                    padding: const EdgeInsets.all(11),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: c.primarySoft.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: c.primary.withValues(alpha: 0.25)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _inStoreWeightBarcode
+                              ? 'Tem cân siêu thị — Chụp mặt trước / tem nhãn'
+                              : 'Chưa có trên kho — Chụp mặt trước bao bì để AI điền tự động',
+                          style: t.label.copyWith(color: c.primary, fontSize: 12.5),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'AI sẽ tự đọc tên sản phẩm, thương hiệu, khối lượng, calo và lấy chính ảnh bạn chụp làm ảnh sản phẩm.',
+                          style: t.caption,
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: SmartCookButton(
+                                key: const ValueKey('barcode-fallback-camera-btn'),
+                                label: 'Chụp bao bì',
+                                icon: 'camera',
+                                height: 38,
+                                onPressed: _scanning
+                                    ? null
+                                    : () => _scanFromImage(
+                                          ImageSource.camera,
+                                          hintBarcode: _notFoundCode == 'CUSTOM' ? null : _notFoundCode,
+                                        ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: SmartCookButton(
+                                key: const ValueKey('barcode-fallback-gallery-btn'),
+                                label: 'Chọn ảnh',
+                                icon: 'image',
+                                secondary: true,
+                                height: 38,
+                                onPressed: _scanning
+                                    ? null
+                                    : () => _scanFromImage(
+                                          ImageSource.gallery,
+                                          hintBarcode: _notFoundCode == 'CUSTOM' ? null : _notFoundCode,
+                                        ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    _notFoundCode == 'CUSTOM'
+                        ? 'Thông tin sản phẩm từ ảnh bao bì'
+                        : 'Tự lưu mã $_notFoundCode vào kho chung',
+                    style: t.label,
+                  ),
                   const SizedBox(height: 10),
                   SmartCookTextField(
                     key: const ValueKey('barcode-custom-name'),
@@ -1019,13 +1396,7 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
                           isExpanded: true,
                           initialValue: _customCategory,
                           decoration: const InputDecoration(labelText: 'Danh mục', isDense: true),
-                          items: const [
-                            'Thực phẩm',
-                            'Sữa & Đồ uống',
-                            'Thịt & Hải sản',
-                            'Rau củ',
-                            'Gia vị',
-                          ]
+                          items: _customCategories
                               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                               .toList(),
                           onChanged: (v) {
@@ -1068,7 +1439,17 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
                     key: const ValueKey('barcode-save-custom-btn'),
                     label: 'Lưu mã & Thêm vào Tủ lạnh',
                     icon: 'check',
-                    onPressed: _savingAction ? null : _saveCustomAndAdd,
+                    secondary: widget.initialTarget == 'diary',
+                    onPressed: _savingAction ? null : () => _saveCustomAndAdd(),
+                  ),
+                  const SizedBox(height: 8),
+                  SmartCookButton(
+                    key: const ValueKey('barcode-save-custom-diary-btn'),
+                    label: 'Lưu & Ghi Nhật ký',
+                    icon: 'chart',
+                    secondary: widget.initialTarget != 'diary',
+                    height: 42,
+                    onPressed: _savingAction ? null : () => _saveCustomAndAdd(logDiary: true),
                   ),
                 ],
               ),

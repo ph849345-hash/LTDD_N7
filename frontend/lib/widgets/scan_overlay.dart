@@ -170,6 +170,7 @@ class _SmartCookScanOverlayState extends State<SmartCookScanOverlay>
                     Image.memory(
                       widget.imageBytes!,
                       fit: BoxFit.cover,
+                      cacheWidth: 960,
                       gaplessPlayback: true,
                     )
                   else

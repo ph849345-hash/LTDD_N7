@@ -108,11 +108,15 @@ if exist "%ADB%" (
 set "RUN_WEB=0"
 set "RUN_ANDROID=0"
 set "BACKEND_ONLY=0"
+set "RUN_NGROK=0"
 
 if /I "%MODE%"=="backend" (
     set "BACKEND_ONLY=1"
 ) else if /I "%MODE%"=="api" (
     set "BACKEND_ONLY=1"
+) else if /I "%MODE%"=="ngrok" (
+    set "BACKEND_ONLY=1"
+    set "RUN_NGROK=1"
 ) else if /I "%MODE%"=="web" (
     set "RUN_WEB=1"
 ) else if /I "%MODE%"=="android" (
@@ -126,9 +130,13 @@ if /I "%MODE%"=="backend" (
     echo   [1] Chay Flutter Web ^(Chrome/Edge - nhanh, muot^)
     echo   [2] Chay Android ^(Thiet bi/May ao^)
     echo   [3] Chay song song CA HAI ^(Web + Android^)
-    echo   [4] Chi chay Full Backend ^(cho Dien thoai qua ZeroTier / LAN^)
-    choice /C 1234 /N /M "Chon che do (1/2/3/4): "
-    if errorlevel 4 (
+    echo   [4] Chi chay Full Backend ^(cho USB / Wi-Fi LAN^)
+    echo   [5] Chay Full Backend + ngrok ^(Chia se qua 4G / Wi-Fi / APK^)
+    choice /C 12345 /N /M "Chon che do (1/2/3/4/5): "
+    if errorlevel 5 (
+        set "BACKEND_ONLY=1"
+        set "RUN_NGROK=1"
+    ) else if errorlevel 4 (
         set "BACKEND_ONLY=1"
     ) else if errorlevel 3 (
         set "RUN_WEB=1"
@@ -140,6 +148,15 @@ if /I "%MODE%"=="backend" (
     )
 ) else (
     set "RUN_WEB=1"
+)
+
+if "%RUN_NGROK%"=="1" (
+    if exist "%ROOT%tools\bat-ngrok.bat" (
+        echo [2/2] Starting ngrok tunnel for port %API_PORT%...
+        start "SmartCook ngrok - Port %API_PORT%" /D "%ROOT%" cmd /k "call tools\bat-ngrok.bat --no-backend-start"
+    ) else (
+        echo [WARN] Khong tim thay tools\bat-ngrok.bat.
+    )
 )
 
 if "%RUN_WEB%"=="1" (
@@ -164,12 +181,16 @@ echo ============================================
 echo.
 echo Backend API:   http://localhost:%API_PORT%
 echo Health Check:  http://localhost:%API_PORT%/api/health
-powershell -NoProfile -Command "$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' }; foreach ($ip in $ips) { if ($ip.InterfaceAlias -match 'ZeroTier') { Write-Host ('ZeroTier IP:   ' + $ip.IPAddress + '  (http://' + $ip.IPAddress + ':%API_PORT%)') } elseif ($ip.InterfaceAlias -notmatch 'Loopback|vEthernet') { Write-Host ('Wi-Fi/LAN IP:  ' + $ip.IPAddress + '  (http://' + $ip.IPAddress + ':%API_PORT%)') } }"
+powershell -NoProfile -Command "$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' }; foreach ($ip in $ips) { if ($ip.InterfaceAlias -notmatch 'Loopback|vEthernet|ZeroTier') { Write-Host ('Wi-Fi/LAN IP:  ' + $ip.IPAddress + '  (http://' + $ip.IPAddress + ':%API_PORT%)') } }"
+if "%RUN_NGROK%"=="1" (
+    powershell -NoProfile -Command "$u=''; for ($i=0; $i -lt 12; $i++) { Start-Sleep -Milliseconds 700; try { $t = Invoke-RestMethod -Uri 'http://127.0.0.1:4040/api/tunnels' -TimeoutSec 1; $u = ($t.tunnels | Where-Object { $_.public_url -like 'https://*' } | Select-Object -First 1 -ExpandProperty public_url); if ($u) { break } } catch {} }; if ($u) { Write-Host ('ngrok URL:     ' + $u + '  (Dan link nay vao App dien thoai)') } else { Write-Host 'ngrok URL:     Xem cua so SmartCook ngrok (dong Forwarding https://...)' }"
+)
 if "%RUN_WEB%"=="1" echo Web App:       http://localhost:5500
 if "%RUN_ANDROID%"=="1" echo Emulator API:  http://10.0.2.2:%API_PORT%
-if "%BACKEND_ONLY%"=="1" echo Che do:        Chi chay Full Backend + Database ^(ZeroTier / LAN^)
+if "%BACKEND_ONLY%"=="1" if "%RUN_NGROK%"=="0" echo Che do:        Chi chay Full Backend + Database ^(USB / Wi-Fi LAN^)
+if "%RUN_NGROK%"=="1" echo Che do:        Full Backend + Database + ngrok ^(Moi mang 4G / Wi-Fi^)
 echo.
-echo Tip: Chay "start-smartcook.bat backend", "web", "android", hoac "both".
+echo Tip: Chay "start-smartcook.bat ngrok", "backend", "web", "android", hoac "both".
 echo ============================================
 
 endlocal

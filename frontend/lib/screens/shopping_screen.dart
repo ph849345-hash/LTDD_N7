@@ -110,6 +110,12 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
       ),
       s.fridgeItems.length,
       s.pendingOfflineOpsCount,
+      s.learnedPrices.length,
+      Object.hashAll(
+        s.learnedPrices.map(
+          (lp) => Object.hash(lp.normalizedName, lp.latestUnitPriceVnd, lp.sampleCount),
+        ),
+      ),
     );
   }
 
@@ -935,6 +941,29 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                                       ),
                                     ],
                                   ),
+                                  if (item.actualPrice == null)
+                                    Builder(
+                                      builder: (_) {
+                                        final lp = widget.state.findLearnedPrice(item.name);
+                                        if (lp == null) return const SizedBox.shrink();
+                                        final storeText = lp.preferredStore.isNotEmpty
+                                            ? ' • ${lp.preferredStore}'
+                                            : '';
+                                        return Padding(
+                                          padding: const EdgeInsets.only(top: 3),
+                                          child: Text(
+                                            'Giá quen mua: ~${_formatShoppingVnd(lp.avgUnitPriceVnd)}/${lp.unit}$storeText',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: t.caption.copyWith(
+                                              fontSize: 10.5,
+                                              color: c.accent,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
                                   const SizedBox(height: 2),
                                   Row(
                                     children: [

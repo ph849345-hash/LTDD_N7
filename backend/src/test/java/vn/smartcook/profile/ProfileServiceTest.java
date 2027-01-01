@@ -83,4 +83,26 @@ class ProfileServiceTest {
         UUID me = UUID.randomUUID();
         assertThrows(ResponseStatusException.class, () -> service.followUser(me, me));
     }
+
+    @Test
+    void updateProfileAndDtoNormalizeLocalhostAndNgrokMediaUrlsToPortablePaths() {
+        UUID userId = UUID.randomUUID();
+        TaiKhoan user = new TaiKhoan();
+        user.setId(userId);
+        user.setFullName("Nguyễn Hoàng Phúc");
+        user.setActive(true);
+
+        when(accountRepo.findById(userId)).thenReturn(Optional.of(user));
+        when(accountRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Map<String, Object> updated = service.updateProfile(userId, Map.of(
+                "avatarUrl", "http://localhost:8081/api/community/media/avatar-1.png",
+                "coverUrl", "https://old-tunnel.ngrok-free.app/api/community/media/cover-1.jpg"
+        ));
+
+        assertEquals("/api/community/media/avatar-1.png", user.getAvatarUrl());
+        assertEquals("/api/community/media/cover-1.jpg", user.getCoverUrl());
+        assertEquals("/api/community/media/avatar-1.png", updated.get("avatarUrl"));
+        assertEquals("/api/community/media/cover-1.jpg", updated.get("coverUrl"));
+    }
 }

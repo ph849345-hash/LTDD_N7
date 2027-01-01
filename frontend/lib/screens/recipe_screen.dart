@@ -2122,6 +2122,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                         customAmounts: _customAmounts,
                         fridgeItems: widget.state.fridgeItems,
                         shoppingItems: widget.state.shoppingItems,
+                        availableStapleNames: widget.state.availableStapleNames,
                         formatVnd: _formatVnd,
                       ),
                     );
@@ -3246,6 +3247,7 @@ class _MissingIngredientsShoppingSheet extends StatefulWidget {
     required this.customAmounts,
     required this.fridgeItems,
     required this.shoppingItems,
+    this.availableStapleNames = const {},
     required this.formatVnd,
   });
 
@@ -3255,6 +3257,7 @@ class _MissingIngredientsShoppingSheet extends StatefulWidget {
   final Map<int, double> customAmounts;
   final List<FridgeItem> fridgeItems;
   final List<ShoppingItem> shoppingItems;
+  final Set<String> availableStapleNames;
   final String Function(int) formatVnd;
 
   @override
@@ -3266,6 +3269,7 @@ class _MissingIngredientsShoppingSheetState
     extends State<_MissingIngredientsShoppingSheet> {
   late final List<bool> _selected;
   late final List<bool> _inFridge;
+  late final List<bool> _inStaple;
   late final List<bool> _inShopping;
   late final List<bool> _markedHave;
   late final List<int> _estimatedPrices;
@@ -3282,6 +3286,7 @@ class _MissingIngredientsShoppingSheetState
     );
 
     _inFridge = [];
+    _inStaple = [];
     _inShopping = [];
     _markedHave = [];
     _selected = [];
@@ -3290,6 +3295,8 @@ class _MissingIngredientsShoppingSheetState
       final hasFridge = widget.fridgeItems.any(
         (f) => !f.isExpired && KitchenFormatter.namesOverlap(f.name, ing.name),
       );
+      final hasStaple = !hasFridge &&
+          widget.availableStapleNames.any((s) => KitchenFormatter.namesOverlap(s, ing.name));
       final hasShop = widget.shoppingItems.any(
         (s) =>
             !s.bought &&
@@ -3298,6 +3305,7 @@ class _MissingIngredientsShoppingSheetState
       );
       final markedHome = widget.checkedAtHome.contains(ing.name);
       _inFridge.add(hasFridge);
+      _inStaple.add(hasStaple);
       _inShopping.add(hasShop);
       _markedHave.add(markedHome);
       _selected.add(!hasFridge && !hasShop && !markedHome);
@@ -3332,7 +3340,7 @@ class _MissingIngredientsShoppingSheetState
             .fold<int>(0, (a, b) => a + b);
 
     return SmartCookGlassSheetContainer(
-      maxHeightFactor: 0.84,
+      maxHeightFactor: 0.88,
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -3359,25 +3367,44 @@ class _MissingIngredientsShoppingSheetState
             style: t.caption,
           ),
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            children: [
-              ActionChip(
-                label: Text('Chọn tất cả (${widget.recipe.ingredients.length})', style: t.caption),
-                onPressed: () => _toggleAll(true),
-                visualDensity: VisualDensity.compact,
-              ),
-              ActionChip(
-                label: Text('Chỉ món còn thiếu', style: t.caption),
-                onPressed: _selectAllMissingOnly,
-                visualDensity: VisualDensity.compact,
-              ),
-              ActionChip(
-                label: Text('Bỏ chọn hết', style: t.caption),
-                onPressed: () => _toggleAll(false),
-                visualDensity: VisualDensity.compact,
-              ),
-            ],
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            child: Row(
+              children: [
+                ActionChip(
+                  label: Text('Chọn tất cả (${widget.recipe.ingredients.length})', style: t.caption),
+                  onPressed: () => _toggleAll(true),
+                  visualDensity: VisualDensity.compact,
+                ),
+                const SizedBox(width: 8),
+                ActionChip(
+                  label: Text('Chỉ món còn thiếu', style: t.caption),
+                  onPressed: _selectAllMissingOnly,
+                  visualDensity: VisualDensity.compact,
+                ),
+                const SizedBox(width: 8),
+                if (_inStaple.any((e) => e)) ...[
+                  ActionChip(
+                    label: Text('Bỏ gia vị nền', style: t.caption),
+                    onPressed: () {
+                      setState(() {
+                        for (int i = 0; i < _selected.length; i++) {
+                          if (_inStaple[i]) _selected[i] = false;
+                        }
+                      });
+                    },
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                ActionChip(
+                  label: Text('Bỏ chọn hết', style: t.caption),
+                  onPressed: () => _toggleAll(false),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 8),
           Flexible(
@@ -3405,6 +3432,9 @@ class _MissingIngredientsShoppingSheetState
                   badgeColor = c.accent;
                 } else if (_inFridge[i]) {
                   statusBadge = 'Có trong tủ lạnh';
+                  badgeColor = c.success;
+                } else if (_inStaple[i]) {
+                  statusBadge = 'Gia vị nền sẵn có';
                   badgeColor = c.success;
                 } else if (_markedHave[i]) {
                   statusBadge = 'Đã tích có sẵn';

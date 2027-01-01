@@ -15,6 +15,8 @@ class OfflineSyncService {
   static const String _diaryCachePrefix = 'sc_offline_diary_v1_';
   static const String _recipesCacheKey = 'sc_offline_saved_recipes_v1';
   static const String _pendingOpsKey = 'sc_offline_pending_ops_v1';
+  static const String _pantryStaplesCacheKey = 'sc_offline_pantry_staples_v1';
+  static const String _learnedPricesCacheKey = 'sc_offline_learned_prices_v1';
 
   Future<void> saveShoppingSnapshot(List<ShoppingItem> items) async {
     try {
@@ -267,6 +269,17 @@ class OfflineSyncService {
         await savePendingOps(queue);
         return queue.length;
       }
+    } else if (type == 'food_diary_delete' && itemId.isNotEmpty) {
+      final hadOfflineAdd = queue.any((e) => e['type'] == 'food_diary_add' && e['itemId'] == itemId);
+      queue.removeWhere((e) => e['itemId'] == itemId && e['type'].toString().startsWith('food_diary_'));
+      if (hadOfflineAdd) {
+        await savePendingOps(queue);
+        return queue.length;
+      }
+    } else if (type == 'learning_lesson_complete' && itemId.isNotEmpty) {
+      queue.removeWhere((e) => e['type'] == 'learning_lesson_complete' && e['itemId'] == itemId);
+    } else if (type == 'recipe_cooking_complete' && itemId.isNotEmpty) {
+      queue.removeWhere((e) => e['type'] == 'recipe_cooking_complete' && e['itemId'] == itemId);
     }
 
     queue.add({
@@ -278,4 +291,56 @@ class OfflineSyncService {
   }
 
   Future<void> clearPendingOps() => savePendingOps(const []);
+
+  Future<void> savePantryStaplesSnapshot(List<PantryStaple> staples) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _pantryStaplesCacheKey,
+        jsonEncode(staples.map((s) => s.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<List<PantryStaple>?> loadPantryStaplesSnapshot() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_pantryStaplesCacheKey);
+      if (raw == null || raw.isEmpty) return null;
+      final list = jsonDecode(raw);
+      if (list is! List) return null;
+      return list
+          .whereType<Map>()
+          .map((e) => PantryStaple.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveLearnedPricesSnapshot(List<LearnedIngredientPrice> prices) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _learnedPricesCacheKey,
+        jsonEncode(prices.map((p) => p.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<List<LearnedIngredientPrice>> loadLearnedPricesSnapshot() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_learnedPricesCacheKey);
+      if (raw == null || raw.isEmpty) return const [];
+      final list = jsonDecode(raw);
+      if (list is! List) return const [];
+      return list
+          .whereType<Map>()
+          .map((e) => LearnedIngredientPrice.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
 }

@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.auth.TaiKhoan;
 import vn.smartcook.auth.TaiKhoanRepository;
+import vn.smartcook.common.MediaUrlNormalizer;
 import vn.smartcook.community.BaiVietRepository;
 import vn.smartcook.engagement.EngagementService;
 import vn.smartcook.recipe.CongThucRepository;
@@ -105,7 +106,7 @@ public class ProfileService {
 
         if (body.containsKey("avatarUrl")) {
             Object raw = body.get("avatarUrl");
-            String url = raw == null ? null : raw.toString().trim();
+            String url = raw == null ? null : MediaUrlNormalizer.toPortablePath(raw.toString());
             if (url != null && url.length() > 500) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Đường dẫn ảnh đại diện quá dài.");
             }
@@ -114,7 +115,7 @@ public class ProfileService {
 
         if (body.containsKey("coverUrl")) {
             Object raw = body.get("coverUrl");
-            String url = raw == null ? null : raw.toString().trim();
+            String url = raw == null ? null : MediaUrlNormalizer.toPortablePath(raw.toString());
             if (url != null && url.length() > 500) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Đường dẫn ảnh bìa quá dài.");
             }
@@ -430,8 +431,8 @@ public class ProfileService {
         m.put("id", u.getId().toString());
         m.put("fullName", u.getFullName());
         m.put("username", u.getUsername());
-        m.put("avatarUrl", u.getAvatarUrl());
-        m.put("coverUrl", u.getCoverUrl());
+        m.put("avatarUrl", MediaUrlNormalizer.toPortablePath(u.getAvatarUrl()));
+        m.put("coverUrl", MediaUrlNormalizer.toPortablePath(u.getCoverUrl()));
         m.put("bio", u.getBio());
         m.put("communityRole", u.getCommunityRole() != null ? u.getCommunityRole() : "MEMBER");
         m.put("specialty", u.getSpecialty());
@@ -469,8 +470,8 @@ public class ProfileService {
         m.put("id", u.getId().toString());
         m.put("fullName", u.getFullName());
         m.put("username", u.getUsername());
-        m.put("avatarUrl", u.getAvatarUrl());
-        m.put("coverUrl", u.getCoverUrl());
+        m.put("avatarUrl", MediaUrlNormalizer.toPortablePath(u.getAvatarUrl()));
+        m.put("coverUrl", MediaUrlNormalizer.toPortablePath(u.getCoverUrl()));
         m.put("bio", u.getBio());
         m.put("communityRole", u.getCommunityRole() != null ? u.getCommunityRole() : "MEMBER");
         m.put("specialty", u.getSpecialty());

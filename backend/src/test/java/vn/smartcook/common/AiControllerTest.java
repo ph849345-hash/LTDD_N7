@@ -186,7 +186,7 @@ class AiControllerTest {
 
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         assertEquals(2, attemptedBodies.size());
-        assertEquals("Google Gemini (gemini-3.5-flash-lite)", resp.getBody().get("provider"));
+        assertEquals("Google Gemini (gemini-3-flash-preview)", resp.getBody().get("provider"));
         List<Map<String, Object>> items = (List<Map<String, Object>>) resp.getBody().get("suggestedItems");
         assertEquals(1, items.size());
         assertEquals("Cà chua", items.get(0).get("name"));
@@ -214,8 +214,8 @@ class AiControllerTest {
 
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         assertTrue(sentBody.get().contains("\"mime_type\":\"image/png\""));
-        assertTrue(sentBody.get().contains("\"thinking_level\":\"minimal\""));
-        assertTrue(sentBody.get().contains("\"max_output_tokens\":2048"));
+        assertTrue(sentBody.get().contains("\"thinking_level\":\"low\""));
+        assertTrue(sentBody.get().contains("\"max_output_tokens\":4096"));
     }
 
     @Test
@@ -247,7 +247,7 @@ class AiControllerTest {
 
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         assertEquals(3, attempts.size());
-        assertEquals("Google Gemini (gemini-3.1-flash-lite)", resp.getBody().get("provider"));
+        assertEquals("Google Gemini (gemini-3.5-flash)", resp.getBody().get("provider"));
         assertEquals(1, resp.getBody().get("detectedCount"));
     }
 

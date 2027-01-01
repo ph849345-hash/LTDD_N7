@@ -292,6 +292,37 @@ class _MonthlyReportScreenState extends State<MonthlyReportScreen> {
                       value: '${waste['savedRatePercent'] ?? 100}% • +${_formatReportVnd(waste['estimatedSavedVnd'] ?? 0)}',
                       sub: 'Tiết kiệm ước tính nhờ dùng nguyên liệu kịp hạn',
                     ),
+                    if (widget.state.learnedPrices.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      const Divider(height: 1),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Đơn giá thực tế đã học từ hóa đơn (${widget.state.learnedPrices.length} mặt hàng)',
+                        style: t.caption.copyWith(fontWeight: FontWeight.w700, color: c.primaryDeep),
+                      ),
+                      const SizedBox(height: 6),
+                      ...widget.state.learnedPrices.take(4).map(
+                            (lp) => Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '• ${lp.name} (${lp.preferredStore})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t.caption,
+                                    ),
+                                  ),
+                                  Text(
+                                    '~${_formatReportVnd(lp.avgUnitPriceVnd)}/${lp.unit}',
+                                    style: t.caption.copyWith(fontWeight: FontWeight.w700, color: c.primary),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                    ],
                   ],
                 ),
               ),

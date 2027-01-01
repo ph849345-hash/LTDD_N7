@@ -18,6 +18,7 @@ import vn.smartcook.fridge.NguyenLieuRepository;
 import vn.smartcook.fridge.NguyenLieuTuLanh;
 import vn.smartcook.kitchen.FamilyGroupService;
 import vn.smartcook.kitchen.FamilySyncEventService;
+import vn.smartcook.kitchen.LearnedPriceService;
 import vn.smartcook.nutrition.FoodDiaryService;
 import vn.smartcook.nutrition.HoSoSucKhoe;
 import vn.smartcook.nutrition.HoSoSucKhoeRepository;
@@ -58,6 +59,12 @@ public class MealPlanService {
     private final ObjectMapper objectMapper;
     private FamilyGroupService familyGroupService;
     private FamilySyncEventService syncEventService;
+    private LearnedPriceService learnedPriceService;
+
+    @Autowired(required = false)
+    public void setLearnedPriceService(LearnedPriceService learnedPriceService) {
+        this.learnedPriceService = learnedPriceService;
+    }
 
     @Autowired(required = false)
     public void setSyncEventService(FamilySyncEventService syncEventService) {
@@ -258,12 +265,12 @@ public class MealPlanService {
                 CongThuc chosen = pickBestRecipe(
                         visible, slot, fridgeItems, usageCount, members,
                         (double) budget / days / mealsPerDay,
-                        maxMinutes, preferFridge, budgetSaver, constraints.preferredDiets(), goal
+                        maxMinutes, preferFridge, budgetSaver, constraints.preferredDiets(), goal, accountId
                 );
                 if (chosen == null) continue;
                 usageCount.put(chosen.getId(), usageCount.getOrDefault(chosen.getId(), 0) + 1);
                 Map<String, Object> sm = buildSlotMap(
-                        d, dayLabel, slot, chosen, members, fridgeItems, kcalCache
+                        d, dayLabel, slot, chosen, members, fridgeItems, kcalCache, accountId
                 );
                 totalCost += intVal(sm.get("cost"), 0);
                 draftSlots.add(sm);
@@ -351,7 +358,7 @@ public class MealPlanService {
         double targetMealBudget = weeklyOrDailyBudget / 7.0 / 3.0;
         CongThuc chosen = pickBestRecipe(
                 strictPool, slot, fridgeItems, Map.of(), members,
-                targetMealBudget, maxMinutes, preferFridge, budgetSaver, constraints.preferredDiets(), goal
+                targetMealBudget, maxMinutes, preferFridge, budgetSaver, constraints.preferredDiets(), goal, accountId
         );
         if (chosen == null) {
             return Map.of(
@@ -360,7 +367,7 @@ public class MealPlanService {
             );
         }
         String dayLabel = dayOrder < DAY_NAMES.size() ? DAY_NAMES.get(dayOrder) : ("Ngày " + (dayOrder + 1));
-        Map<String, Object> slotMap = buildSlotMap(dayOrder, dayLabel, slot, chosen, members, fridgeItems, new HashMap<>());
+        Map<String, Object> slotMap = buildSlotMap(dayOrder, dayLabel, slot, chosen, members, fridgeItems, new HashMap<>(), accountId);
         return Map.of("found", true, "slot", slotMap);
     }
 
@@ -429,13 +436,14 @@ public class MealPlanService {
             CongThuc chosen,
             int members,
             List<NguyenLieuTuLanh> fridgeItems,
-            Map<UUID, Double> kcalCache
+            Map<UUID, Double> kcalCache,
+            UUID accountId
     ) {
         double kcalPerServ = kcalCache.computeIfAbsent(chosen.getId(), id -> {
             RecipeNutritionSummary summary = recipeNutritionService.calculateForRecipe(chosen, chosen.getServings());
             return summary.matchedIngredientCount() > 0 ? summary.perServing().calories() : 380.0;
         });
-        int scaledCost = estimateCost(chosen, members);
+        int scaledCost = estimateCost(chosen, members, accountId);
         double scale = (double) members / Math.max(1, chosen.getServings());
         List<Map<String, Object>> ings = chosen.getIngredients().stream().map(i -> {
             Map<String, Object> im = new LinkedHashMap<>();
@@ -818,7 +826,8 @@ public class MealPlanService {
             boolean preferFridge,
             boolean budgetSaver,
             Set<String> preferredDiets,
-            DailyNutritionGoalDto goal
+            DailyNutritionGoalDto goal,
+            UUID accountId
     ) {
         CongThuc best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
@@ -836,7 +845,7 @@ public class MealPlanService {
 
             if (maxMinutes != null && r.getMinutes() > maxMinutes) score -= 28.0;
 
-            int estCost = estimateCost(r, members);
+        int estCost = estimateCost(r, members, accountId);
             // Không thưởng nhầm món chưa có giá (cost == 0) là "rẻ nhất"
             if (r.getCost() > 0) {
                 if (budgetSaver) {
@@ -874,8 +883,27 @@ public class MealPlanService {
     }
 
     private int estimateCost(CongThuc r, int members) {
-        if (r.getCost() <= 0) return 0;
+        return estimateCost(r, members, null);
+    }
+
+    private int estimateCost(CongThuc r, int members, UUID accountId) {
         double ratio = (double) Math.max(1, members) / Math.max(1, r.getServings());
+        if (accountId != null && learnedPriceService != null && r.getIngredients() != null && !r.getIngredients().isEmpty()) {
+            int learnedSum = 0;
+            int learnedMatched = 0;
+            for (NguyenLieuCongThuc ing : r.getIngredients()) {
+                double amt = ing.getAmount() != null ? ing.getAmount().doubleValue() * ratio : ratio;
+                int p = learnedPriceService.estimatePriceForIngredient(accountId, ing.getName(), amt, ing.getUnit());
+                if (p > 0) {
+                    learnedSum += p;
+                    learnedMatched++;
+                }
+            }
+            if (learnedMatched >= Math.max(2, r.getIngredients().size() / 2)) {
+                return (int) Math.round(learnedSum / 1000.0) * 1000;
+            }
+        }
+        if (r.getCost() <= 0) return 0;
         return (int) Math.round(r.getCost() * ratio / 1000.0) * 1000;
     }
 

@@ -70,6 +70,23 @@ class _WebKitchenPlatformService implements KitchenPlatformService {
       return false;
     }
   }
+  @override
+  Future<String?> scanLiveBarcode() async => null;
+
+  @override
+  Future<LiveBarcodeCapture?> scanLiveBarcodeCapture() async => null;
+
+  @override
+  Future<String?> captureCameraPhoto({int maxWidth = 1920, int imageQuality = 90}) async => null;
+
+  @override
+  Future<void> updateHomeWidget({
+    required String mealHeadline,
+    required String mealSubline,
+    required int expiringCount,
+    required String expiringPreview,
+    required int shoppingPendingCount,
+  }) async {}
 }
 
 KitchenPlatformService createPlatformKitchenService() => _WebKitchenPlatformService();

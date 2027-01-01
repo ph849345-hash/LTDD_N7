@@ -318,10 +318,15 @@ public class SmartCookAiHubService {
             );
         }
         String prompt = """
-                Bạn là chuyên gia phân tích dinh dưỡng SmartCook. Hãy nhìn ảnh món ăn / bữa ăn này và liệt kê các món ăn chính nhận diện được kèm ước lượng khối lượng khẩu phần hợp lý (gram).
-                Quy tắc quan trọng:
-                - KHÔNG khẳng định chắc chắn các thành phần ẩn bên trong nước sốt/nhân nếu không nhìn thấy.
-                - Chỉ trả về JSON hợp lệ theo schema: { "dishName": string, "mealNote": string, "items": [ { "name": string, "weightGrams": number, "cookingState": "chin"|"song" } ] }.
+                Bạn là chuyên gia ẩm thực, nông sản nhiệt đới và dinh dưỡng Việt Nam của SmartCook.
+                Hãy quan sát thật kỹ bức ảnh (có thể là món ăn nấu chín, tô bún/phở/cơm, đĩa hoa quả trái cây tươi/gọt sẵn, đồ uống, bánh hoặc đồ ăn vặt) để nhận diện ĐÚNG TÊN MÓN / ĐÚNG TÊN TỪNG LOẠI TRÁI CÂY bằng tiếng Việt chuẩn xác và ước lượng khẩu phần thực tế (gram).
+
+                QUY TẮC NHẬN DIỆN CHÍNH XÁC CAO:
+                - Đối với HOA QUẢ / TRÁI CÂY: phân biệt chuẩn xác từng loại (VD: Chôm chôm, Vải thiều, Nhãn, Măng cụt, Sầu riêng, Mít, Bơ trái, Xoài, Đu đủ, Thanh long, Bưởi, Cam sành, Quýt, Tắc/Quất, Chanh tươi, Dưa hấu, Dưa lưới, Táo, Lê, Nho, Dâu tây, Kiwi, Lựu, Vú sữa, Mãng cầu/Na, Hồng xiêm, Hồng giòn). Trái cây tươi/cắt sẵn hoặc rau sống luôn để `cookingState: "song"`.
+                - Đối với MÓN ĂN CHẾ BIẾN: nhận diện đúng món Việt & quốc tế (`Phở bò`, `Bún chả`, `Cơm tấm sườn`, `Bánh mì thịt`, `Cá hồi áp chảo`, `Trứng ốp la`, v.v.) và tách các thành phần nhìn thấy rõ; đặt `cookingState: "chin"`.
+                - KHÔNG bịa hoặc khẳng định chắc chắn gia vị/nhân ẩn bên trong nước sốt không thấy bằng mắt.
+                - Cung cấp thêm ước lượng tham khảo `caloriesPer100g`, `proteinPer100g`, `carbPer100g`, `fatPer100g`, `fiberPer100g` cho từng món/trái cây để dùng khi đối chiếu dữ liệu.
+                - Chỉ trả về JSON hợp lệ theo schema: { "dishName": string, "mealNote": string, "items": [ { "name": string, "weightGrams": number, "cookingState": "chin"|"song", "caloriesPer100g": number, "proteinPer100g": number, "carbPer100g": number, "fatPer100g": number, "fiberPer100g": number } ] }.
                 """;
         Map<String, Object> schema = Map.of(
                 "type", "object",
@@ -335,16 +340,21 @@ public class SmartCookAiHubService {
                                         "properties", Map.of(
                                                 "name", Map.of("type", "string"),
                                                 "weightGrams", Map.of("type", "number"),
-                                                "cookingState", Map.of("type", "string")
+                                                "cookingState", Map.of("type", "string"),
+                                                "caloriesPer100g", Map.of("type", "number"),
+                                                "proteinPer100g", Map.of("type", "number"),
+                                                "carbPer100g", Map.of("type", "number"),
+                                                "fatPer100g", Map.of("type", "number"),
+                                                "fiberPer100g", Map.of("type", "number")
                                         ),
-                                        "required", List.of("name", "weightGrams")
+                                        "required", List.of("name", "weightGrams", "cookingState")
                                 )
                         )
                 ),
                 "required", List.of("dishName", "items")
         );
 
-        JsonNode root = gemini.generateStructuredVisionJson(prompt, imageBytes, mimeType, schema, 1400)
+        JsonNode root = gemini.generateStructuredVisionJson(prompt, imageBytes, mimeType, schema, 3072)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.BAD_GATEWAY,
                         "Không thể phân tích ảnh bữa ăn qua Gemini lúc này. Bạn có thể mô tả món vừa ăn bằng văn bản nhé!"
@@ -375,9 +385,22 @@ public class SmartCookAiHubService {
                 IngredientNutritionBreakdown br = foodService.evaluateIngredient(
                         new IngredientLookupInput(iName, wg, "g", wg, state, null));
 
-                MacroValues itemMacros = br.hasNutritionData() && br.total() != null
-                        ? br.total()
-                        : estimateDefaultMealMacro(iName, wg);
+                MacroValues itemMacros;
+                if (br.hasNutritionData() && br.total() != null) {
+                    itemMacros = br.total();
+                } else {
+                    double aiCal100 = n.path("caloriesPer100g").asDouble(-1);
+                    if (Double.isFinite(aiCal100) && aiCal100 >= 5.0 && aiCal100 <= 900.0) {
+                        double aiPro100 = Math.max(0.0, Math.min(80.0, n.path("proteinPer100g").asDouble(1.0)));
+                        double aiCarb100 = Math.max(0.0, Math.min(100.0, n.path("carbPer100g").asDouble(10.0)));
+                        double aiFat100 = Math.max(0.0, Math.min(90.0, n.path("fatPer100g").asDouble(0.5)));
+                        double aiFiber100 = Math.max(0.0, Math.min(35.0, n.path("fiberPer100g").asDouble(1.5)));
+                        itemMacros = new MacroValues(aiCal100, aiPro100, aiCarb100, aiFat100, aiFiber100, 0.0, 0.0)
+                                .scale(wg / 100.0);
+                    } else {
+                        itemMacros = estimateDefaultMealMacro(iName, wg);
+                    }
+                }
                 boolean estimatedFlag = !br.hasNutritionData();
 
                 totalMacros = totalMacros.add(itemMacros);

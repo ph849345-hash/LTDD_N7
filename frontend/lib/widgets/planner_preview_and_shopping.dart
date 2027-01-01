@@ -370,9 +370,10 @@ class _PlannerShoppingSectionState extends State<PlannerShoppingSection> {
             plan,
             widget.state.fridgeItems,
             dayIndex: widget.scope == 'day' ? widget.selectedDayIndex : null,
+            availableStapleNames: widget.state.availableStapleNames,
           )
         : const <PlanIngredientSummary>[];
-    final missingCount = allIngs.where((e) => !e.inFridge).length;
+    final missingCount = allIngs.where((e) => !e.inFridge && !e.inStaple).length;
     final filteredIngs = selectedCategory == 'Tất cả'
         ? allIngs
         : allIngs.where((e) => e.category == selectedCategory).toList();
@@ -479,9 +480,11 @@ class _PlannerShoppingSectionState extends State<PlannerShoppingSection> {
                   final statusFg = ing.inFridge
                       ? c.success
                       : (ing.needsFridgeCheck ? c.warning : c.primary);
-                  final statusText = ing.inFridge
-                      ? 'Có sẵn'
-                      : (ing.needsFridgeCheck ? 'Cần kiểm tra tủ lạnh' : 'Cần mua');
+                  final statusText = ing.inStaple
+                      ? 'Gia vị nền'
+                      : (ing.inFridge
+                          ? 'Có sẵn'
+                          : (ing.needsFridgeCheck ? 'Cần kiểm tra tủ lạnh' : 'Cần mua'));
 
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 5),

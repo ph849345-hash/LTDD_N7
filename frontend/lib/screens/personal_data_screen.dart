@@ -6,10 +6,10 @@ import '../services/engagement_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
-import '../widgets/double_tap_heart_image.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/post_author_header.dart';
 import '../widgets/post_comments_sheet.dart';
+import '../widgets/post_media_viewer.dart';
 import '../widgets/reaction_bar.dart';
 import '../widgets/sc_icon.dart';
 import 'community_hub_sheets.dart';
@@ -378,11 +378,14 @@ class _SavedPostsTab extends StatelessWidget {
         separatorBuilder: (_, __) => const SizedBox(height: 12),
         itemBuilder: (context, index) {
           final post = posts[index];
-          final hasCustomPhoto = post.imageUrls.isNotEmpty &&
-              !post.imageUrls.first.endsWith('food_hero.png');
+          final visibleImages = post.imageUrls
+              .where((u) =>
+                  u.isNotEmpty &&
+                  !u.endsWith('food_hero.png') &&
+                  !u.endsWith('home_hero.png'))
+              .toList();
 
           return SmartCookCard(
-            onTap: () => onOpenDetail(post),
             padding: const EdgeInsets.all(14),
             borderRadius: SmartCookRadius.lg,
             child: Column(
@@ -414,20 +417,18 @@ class _SavedPostsTab extends StatelessWidget {
                     style: t.bodyMedium,
                   ),
                 ],
-                if (hasCustomPhoto) ...[
+                if (visibleImages.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  DoubleTapHeartImage(
-                    onTap: () => onOpenDetail(post),
-                    onDoubleTapHeart: () => onDoubleTapHeart(post),
-                    borderRadius: BorderRadius.circular(12),
-                    child: SmartCookFoodImage(
-                      imagePath: post.imageUrls.first,
+                  SmartCookPostMediaGrid(
+                    imagePaths: visibleImages,
+                    fallbackTitle: post.dishName ?? post.author,
+                    onTapImage: (idx) => showSmartCookImageViewer(
+                      context,
+                      imagePaths: visibleImages,
+                      initialIndex: idx,
                       title: post.dishName ?? post.author,
-                      width: double.infinity,
-                      height: 168,
-                      borderRadius: 12,
-                      fit: BoxFit.cover,
                     ),
+                    onDoubleTapHeart: () => onDoubleTapHeart(post),
                   ),
                 ],
                 const SizedBox(height: 10),
@@ -437,7 +438,7 @@ class _SavedPostsTab extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Wrap(
-                        spacing: 12,
+                        spacing: 8,
                         runSpacing: 4,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
@@ -446,23 +447,44 @@ class _SavedPostsTab extends StatelessWidget {
                             compact: true,
                             onSelectReaction: (r) => onReact(post, r),
                           ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SmartCookSvgIcon('comment', size: 14, color: c.textSecondary),
-                              const SizedBox(width: 4),
-                              Text('${post.comments} bình luận', style: t.caption),
-                            ],
+                          InkWell(
+                            onTap: () => onOpenDetail(post),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SmartCookSvgIcon('comment', size: 14, color: c.textSecondary),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      '${post.comments} bình luận',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t.caption,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Xem chi tiết ›',
-                      style: t.caption.copyWith(
-                        color: c.primary,
-                        fontWeight: FontWeight.w700,
+                    const SizedBox(width: 6),
+                    InkWell(
+                      onTap: () => onOpenDetail(post),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                        child: Text(
+                          'Xem chi tiết ›',
+                          style: t.caption.copyWith(
+                            color: c.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -850,48 +872,55 @@ class _SavedPostDetailSheetState extends State<_SavedPostDetailSheet> {
                   Text(post.text, style: t.bodyLarge),
                   if (visibleImages.isNotEmpty) ...[
                     const SizedBox(height: 14),
-                    ...visibleImages.map(
-                      (img) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: DoubleTapHeartImage(
-                          onDoubleTapHeart: () async {
-                            await widget.state.lovePostFromDoubleTap(post);
-                            if (mounted) setState(() {});
-                          },
-                          borderRadius: BorderRadius.circular(14),
-                          child: SmartCookFoodImage(
-                            imagePath: img,
-                            title: post.dishName ?? post.author,
-                            width: double.infinity,
-                            height: 220,
-                            borderRadius: 14,
-                            fit: BoxFit.cover,
-                          ),
-                        ),
+                    SmartCookPostMediaGrid(
+                      imagePaths: visibleImages,
+                      fallbackTitle: post.dishName ?? post.author,
+                      onTapImage: (idx) => showSmartCookImageViewer(
+                        context,
+                        imagePaths: visibleImages,
+                        initialIndex: idx,
+                        title: post.dishName ?? post.author,
                       ),
+                      onDoubleTapHeart: () async {
+                        await widget.state.lovePostFromDoubleTap(post);
+                        if (mounted) setState(() {});
+                      },
                     ),
                   ],
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      ReactionSummaryRow(post: post),
-                      const SizedBox(width: 10),
-                      PostReactionControl(
-                        post: post,
-                        compact: true,
-                        onSelectReaction: (r) async {
-                          await widget.state.reactToPost(
-                            post,
-                            reaction: r,
-                            requireAuth: true,
-                          );
-                          if (mounted) setState(() {});
-                        },
+                      Expanded(
+                        child: Wrap(
+                          spacing: 10,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            ReactionSummaryRow(post: post),
+                            PostReactionControl(
+                              post: post,
+                              compact: true,
+                              onSelectReaction: (r) async {
+                                await widget.state.reactToPost(
+                                  post,
+                                  reaction: r,
+                                  requireAuth: true,
+                                );
+                                if (mounted) setState(() {});
+                              },
+                            ),
+                          ],
+                        ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       SmartCookSvgIcon('comment', size: 17, color: c.textSecondary),
                       const SizedBox(width: 6),
-                      Text('${post.comments} bình luận', style: t.caption),
+                      Text(
+                        '${post.comments} bình luận',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: t.caption,
+                      ),
                     ],
                   ),
                   Divider(height: 22, color: c.divider),

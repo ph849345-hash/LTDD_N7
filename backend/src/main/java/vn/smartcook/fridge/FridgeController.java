@@ -20,6 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.smartcook.common.GeminiVisionService;
 import vn.smartcook.kitchen.FamilyGroupService;
 import vn.smartcook.kitchen.FamilySyncEventService;
+import vn.smartcook.kitchen.PantryStaplesService;
 import vn.smartcook.kitchen.ZeroWasteService;
 import vn.smartcook.learning.LearningAndProgressionService;
 import vn.smartcook.nutrition.HoSoSucKhoe;
@@ -60,6 +61,12 @@ public class FridgeController {
     private ZeroWasteService zeroWasteService;
     private FamilyGroupService familyGroupService;
     private FamilySyncEventService syncEventService;
+    private PantryStaplesService pantryStaplesService;
+
+    @Autowired(required = false)
+    public void setPantryStaplesService(PantryStaplesService pantryStaplesService) {
+        this.pantryStaplesService = pantryStaplesService;
+    }
 
     @Autowired(required = false)
     public void setSyncEventService(FamilySyncEventService syncEventService) {
@@ -588,6 +595,10 @@ public class FridgeController {
                         || (r.getAuthor() != null && r.getAuthor().getId().equals(accountId)))
                 .toList();
 
+        Set<String> availableStaples = pantryStaplesService != null
+                ? pantryStaplesService.getAvailableStapleNamesNormalized(accountId)
+                : Set.of();
+
         int excludedAllergyCount = 0;
         List<Map<String, Object>> scored = new ArrayList<>();
 
@@ -606,6 +617,7 @@ public class FridgeController {
             }
 
             List<String> matched = new ArrayList<>();
+            List<String> matchedStaples = new ArrayList<>();
             List<String> expiringMatched = new ArrayList<>();
             List<String> missing = new ArrayList<>();
 
@@ -619,6 +631,8 @@ public class FridgeController {
                     if (expiringNames.contains(matchedFridge.getName())) {
                         expiringMatched.add(matchedFridge.getName());
                     }
+                } else if (PantryStaplesService.matchesAvailableStaple(ing.getName(), availableStaples)) {
+                    matchedStaples.add(ing.getName());
                 } else {
                     missing.add(ing.getName());
                 }
@@ -707,6 +721,7 @@ public class FridgeController {
             dto.put("servings", recipe.getServings());
             dto.put("imageUrl", recipe.getImageUrl());
             dto.put("matchedIngredients", matched);
+            dto.put("matchedStaples", matchedStaples);
             dto.put("expiringMatchedIngredients", expiringMatched);
             dto.put("missingIngredients", missing);
             dto.put("matchRatio", Math.round(ratio * 100.0) / 100.0);
@@ -924,11 +939,8 @@ public class FridgeController {
             item.setPurchasedDate(LocalDate.now());
         }
         if (body.imageUrl() != null) {
-            String trimmedUrl = body.imageUrl().trim();
-            if (trimmedUrl.matches("^https?://[^/]+/api/fridge/images/.*$")) {
-                trimmedUrl = trimmedUrl.substring(trimmedUrl.indexOf("/api/fridge/images/"));
-            }
-            item.setImageUrl(trimmedUrl.isEmpty() ? null : trimmedUrl);
+            String trimmedUrl = vn.smartcook.common.MediaUrlNormalizer.toPortablePath(body.imageUrl());
+            item.setImageUrl(trimmedUrl == null || trimmedUrl.isEmpty() ? null : trimmedUrl);
         }
 
         // Lưu thông tin dinh dưỡng & khối lượng thực tế (nếu người dùng đã xác nhận hoặc tự tra kho USDA)
@@ -1327,7 +1339,7 @@ public class FridgeController {
                     item.getExpiryDate(),
                     daysLeft,
                     status,
-                    item.getImageUrl(),
+                    vn.smartcook.common.MediaUrlNormalizer.toPortablePath(item.getImageUrl()),
                     item.getFoodId() != null ? item.getFoodId().toString() : null,
                     wGrams,
                     item.getCookingState() != null ? item.getCookingState() : "song",

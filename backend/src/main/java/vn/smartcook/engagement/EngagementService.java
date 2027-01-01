@@ -67,7 +67,7 @@ public class EngagementService {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("userId", rs.getString(1).toLowerCase());
                     m.put("fullName", rs.getString(2));
-                    m.put("avatarUrl", rs.getString(3));
+                    m.put("avatarUrl", vn.smartcook.common.MediaUrlNormalizer.toPortablePath(rs.getString(3)));
                     m.put("blockedAt", String.valueOf(rs.getTimestamp(4)));
                     return m;
                 }, viewer.toString());

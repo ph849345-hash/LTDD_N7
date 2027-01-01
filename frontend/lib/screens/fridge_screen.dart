@@ -43,6 +43,7 @@ class _FridgeScreenState extends State<FridgeScreen>
   final picker = ImagePicker();
   String selectedFilter = 'Tất cả';
   bool _ingredientsExpanded = false;
+  bool _staplesExpanded = false;
   bool _prioritizeExpiring = true;
   bool _loadingSuggestions = false;
   bool _loadingLeftoverAi = false;
@@ -73,6 +74,7 @@ class _FridgeScreenState extends State<FridgeScreen>
       ),
       s.recipes.length,
       s.savedRecipes.length,
+      Object.hashAll(s.pantryStaples.map((p) => Object.hash(p.id, p.inStock))),
       s.lastAutoRemovedExpiredNames.length,
       s.lastFridgeHealthContext?.length,
       s.hasFamilyPersonalization,
@@ -86,6 +88,13 @@ class _FridgeScreenState extends State<FridgeScreen>
     _uiSig = _computeUiSignature();
     widget.state.addListener(_onStateChanged);
     _refreshSuggestions();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkLostFridgeImage());
+  }
+
+  Future<void> _checkLostFridgeImage() async {
+    final lost = await recoverLostPickedImage(picker);
+    if (lost == null || !mounted) return;
+    await _runFridgeAiScanOnFile(lost);
   }
 
   @override
@@ -110,6 +119,201 @@ class _FridgeScreenState extends State<FridgeScreen>
         setState(() {});
       }
     }
+  }
+
+  Future<void> _openAddStapleDialog() async {
+    final nameCtrl = TextEditingController();
+    final unitCtrl = TextEditingController(text: 'chai');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Thêm gia vị nền'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SmartCookTextField(
+              controller: nameCtrl,
+              label: 'Tên gia vị / nguyên liệu nền',
+              hint: 'VD: Tương ớt, Sa tế, Dầu hào...',
+            ),
+            const SizedBox(height: 10),
+            SmartCookTextField(
+              controller: unitCtrl,
+              label: 'Đơn vị khi mua bổ sung',
+              hint: 'VD: chai, lọ, gói',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Thêm')),
+        ],
+      ),
+    );
+    if (ok == true && nameCtrl.text.trim().isNotEmpty && mounted) {
+      await widget.state.addCustomPantryStaple(
+        nameCtrl.text.trim(),
+        unit: unitCtrl.text.trim().isEmpty ? 'chai' : unitCtrl.text.trim(),
+      );
+      setState(() => _staplesExpanded = true);
+    }
+    nameCtrl.dispose();
+    unitCtrl.dispose();
+  }
+
+  Widget _buildPantryStaplesCard(BuildContext context) {
+    final c = context.scColors;
+    final t = context.scText;
+    final staples = widget.state.pantryStaples;
+    final inStockCount = staples.where((s) => s.inStock).length;
+
+    return SmartCookCard(
+      key: const ValueKey('pantry-staples-card'),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            key: const ValueKey('pantry-staples-toggle-btn'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => setState(() => _staplesExpanded = !_staplesExpanded),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: c.primarySoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  alignment: Alignment.center,
+                  child: SmartCookSvgIcon('ingredient', size: 18, color: c.primary),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Tủ gia vị nền luôn có sẵn', style: t.label.copyWith(fontSize: 14)),
+                      Text(
+                        '$inStockCount/${staples.length} gia vị sẵn có • Tự bỏ qua khỏi mục thiếu',
+                        style: t.caption,
+                      ),
+                    ],
+                  ),
+                ),
+                RotatedBox(
+                  quarterTurns: _staplesExpanded ? 2 : 0,
+                  child: SmartCookSvgIcon('chevron-down', size: 16, color: c.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          if (_staplesExpanded) ...[
+            const SizedBox(height: 10),
+            const Divider(height: 1),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: staples.map((st) {
+                return Container(
+                  key: ValueKey('pantry-staple-chip-${st.name}'),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: st.inStock
+                        ? c.success.withValues(alpha: 0.12)
+                        : c.warning.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: (st.inStock ? c.success : c.warning).withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      GestureDetector(
+                        onTap: () => widget.state.togglePantryStaple(st),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SmartCookSvgIcon(
+                              st.inStock ? 'check' : 'close',
+                              size: 13,
+                              color: st.inStock ? c.success : c.warning,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              st.name,
+                              style: t.caption.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: c.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      if (st.inStock)
+                        GestureDetector(
+                          key: ValueKey('pantry-mark-out-${st.name}'),
+                          onTap: () async {
+                            final msg = await widget.state.markPantryStapleOut(st);
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(msg)),
+                            );
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: c.primary.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'Vừa hết',
+                              style: t.caption.copyWith(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: c.primary,
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        GestureDetector(
+                          onTap: () => widget.state.togglePantryStaple(st, inStock: true),
+                          child: Text(
+                            'Đã mua lại',
+                            style: t.caption.copyWith(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: c.success,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                key: const ValueKey('pantry-add-custom-btn'),
+                onPressed: _openAddStapleDialog,
+                icon: SmartCookSvgIcon('plus', size: 15, color: c.primary),
+                label: Text(
+                  'Thêm gia vị nền',
+                  style: t.caption.copyWith(color: c.primary, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Future<void> _refreshSuggestions() async {
@@ -313,12 +517,18 @@ class _FridgeScreenState extends State<FridgeScreen>
       maxWidth: 1920,
     );
     if (picked == null || !mounted) return;
+    await _runFridgeAiScanOnFile(picked);
+  }
+
+  Future<void> _runFridgeAiScanOnFile(XFile picked) async {
+    final c = context.scColors;
     Uint8List? previewBytes;
     try {
       previewBytes = await picked.readAsBytes();
     } catch (_) {}
     if (!mounted) return;
 
+    var overlayOpen = true;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -334,16 +544,23 @@ class _FridgeScreenState extends State<FridgeScreen>
           compact: true,
         ),
       ),
-    );
+    ).then((_) => overlayOpen = false);
+
+    void closeOverlaySafely() {
+      if (overlayOpen && mounted && Navigator.of(context).canPop()) {
+        overlayOpen = false;
+        Navigator.of(context).pop();
+      }
+    }
 
     try {
       final detectedItems = await widget.state.recognizeIngredients(picked);
       if (!mounted) return;
-      Navigator.pop(context);
+      closeOverlaySafely();
       if (detectedItems.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('AI không phát hiện nguyên liệu thực phẩm nào trong ảnh. Hãy thử chụp gần và rõ hơn!'),
+            content: Text('AI không phát hiện nguyên liệu thực phẩm nào trong ảnh. Hãy thử bật đèn hoặc chụp gần hơn từng ngăn nhé!'),
           ),
         );
         return;
@@ -351,7 +568,7 @@ class _FridgeScreenState extends State<FridgeScreen>
       _showConfirmationSheet(detectedItems);
     } catch (e) {
       if (!mounted) return;
-      Navigator.pop(context);
+      closeOverlaySafely();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Lỗi: ${e.toString().replaceFirst('Exception: ', '')}')),
       );
@@ -1073,6 +1290,14 @@ class _FridgeScreenState extends State<FridgeScreen>
                   );
                 },
               ),
+            ),
+          ),
+
+          // Tủ gia vị nền luôn có sẵn
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 0),
+            sliver: SliverToBoxAdapter(
+              child: _buildPantryStaplesCard(context),
             ),
           ),
 

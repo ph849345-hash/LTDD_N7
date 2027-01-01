@@ -1,3 +1,5 @@
+import '../services/api_service.dart';
+
 /// Ánh xạ tên món ăn / nguyên liệu sang đường dẫn ảnh riêng biệt trong `assets/images/`.
 class SmartCookAssetResolver {
   /// Giữ lại URL ảnh thật / ảnh đã xác minh; tuyệt đối không gắn nhầm ảnh món khác hay
@@ -172,7 +174,9 @@ class SmartCookAssetResolver {
     if (n.contains('gừng')) return 'assets/images/ingredients/gung.jpg';
     if (n.contains('nấm')) return 'assets/images/ingredients/nam.jpg';
     if (n.contains('bơ lạt') || n.contains('bơ động vật')) return 'assets/images/ingredients/bo_lat.jpg';
-    if (n.contains('bơ sáp') || n.contains('quả bơ') || (n.contains('bơ') && n.contains('trái'))) {
+    if (n.contains('bơ sáp') ||
+        n.contains('quả bơ') ||
+        (n.contains('bơ') && (n.contains('trái') || cat.contains('trái cây')))) {
       return 'assets/images/ingredients/bo_sap.jpg';
     }
     if (n.contains('bơ')) return 'assets/images/ingredients/bo_lat.jpg';
@@ -184,7 +188,12 @@ class SmartCookAssetResolver {
     if (n.contains('đậu phộng') || n.contains('lạc') || n.contains('đậu phộng rang')) return 'assets/images/ingredients/dau_phong.jpg';
     if (n.contains('rau thơm') || n.contains('rau mùi') || n.contains('ngò')) return 'assets/images/ingredients/rau_thom.jpg';
     if (n.contains('mật ong')) return 'assets/images/ingredients/mat_ong.jpg';
-    if (n.contains('chanh') || n.contains('chanh vàng') || n.contains('chanh leo')) return 'assets/images/ingredients/chanh.jpg';
+    if (n.contains('việt quất')) return 'assets/images/ingredients/viet_quat.jpg';
+    if (n.contains('chanh dây') || n.contains('chanh leo')) return 'svg-ingredient:fruit';
+    if (RegExp(r'(^|\s)(tắc|quất)(\s|$)').hasMatch(n)) {
+      return 'svg-ingredient:orange';
+    }
+    if (n.contains('chanh') || n.contains('chanh vàng')) return 'assets/images/ingredients/chanh.jpg';
     if (n.contains('ớt chuông')) return 'assets/images/ingredients/ot_chuong.jpg';
     if (n.contains('ớt') || n.contains('ớt đỏ') || n.contains('ớt tươi')) return 'assets/images/ingredients/ot_do.jpg';
     if (n.contains('rau bina') || n.contains('rau xanh')) return 'assets/images/ingredients/rau_cai.jpg';
@@ -220,7 +229,6 @@ class SmartCookAssetResolver {
     if (n.contains('táo') || n.contains('lê')) return 'svg-ingredient:apple';
     if (n.contains('quýt') || n.contains('bưởi')) return 'svg-ingredient:orange';
     if (n.contains('dưa hấu')) return 'svg-ingredient:watermelon';
-    if (n.contains('việt quất')) return 'assets/images/ingredients/viet_quat.jpg';
     if (RegExp(r'(^|\s)nho(\s|$)').hasMatch(n) ||
         n.contains('nho xanh') ||
         n.contains('nho đỏ') ||
@@ -235,7 +243,25 @@ class SmartCookAssetResolver {
     if (n.contains('phô mai') || n.contains('cheese')) return 'svg-ingredient:cheese';
     if (n.contains('bắp') || n.contains('ngô')) return 'svg-ingredient:corn';
     if (n.contains('cà tím')) return 'svg-ingredient:eggplant';
-    if (n.contains('ổi') || n.contains('thanh long') || n.contains('mận') || n.contains('đào') || n.contains('trái cây')) {
+    if (n.contains('ổi') ||
+        n.contains('thanh long') ||
+        n.contains('mận') ||
+        n.contains('đào') ||
+        n.contains('sầu riêng') ||
+        n.contains('mít') ||
+        n.contains('chôm chôm') ||
+        n.contains('măng cụt') ||
+        n.contains('vải') ||
+        n.contains('nhãn') ||
+        n.contains('lựu') ||
+        n.contains('kiwi') ||
+        n.contains('vú sữa') ||
+        n.contains('mãng cầu') ||
+        n.contains('dừa') ||
+        n.contains('dưa lưới') ||
+        n.contains('hồng xiêm') ||
+        n.contains('hồng giòn') ||
+        n.contains('trái cây')) {
       return 'svg-ingredient:fruit';
     }
     if (n.startsWith('rau ') || cat.contains('rau củ')) {
@@ -562,13 +588,8 @@ class Recipe {
       };
 
   factory Recipe.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
-    String? resolveMedia(String? raw) {
-      if (raw == null || raw.isEmpty) return null;
-      if (raw.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-        return '$baseUrl$raw';
-      }
-      return raw;
-    }
+    String? resolveMedia(String? raw) =>
+        ApiService.resolveServerMediaUrl(raw, baseUrl: baseUrl);
 
     final ingList = (json['ingredients'] as List<dynamic>? ?? []).map((i) {
       if (i is Map<String, dynamic>) {
@@ -696,13 +717,8 @@ class RecipeReview {
   final DateTime? updatedAt;
 
   factory RecipeReview.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
-    String? resolveMedia(String? raw) {
-      if (raw == null || raw.isEmpty) return null;
-      if (raw.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-        return '$baseUrl$raw';
-      }
-      return raw;
-    }
+    String? resolveMedia(String? raw) =>
+        ApiService.resolveServerMediaUrl(raw, baseUrl: baseUrl);
 
     return RecipeReview(
       id: json['id']?.toString() ?? '',
@@ -869,14 +885,8 @@ class FridgeItem {
   }
 
   factory FridgeItem.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
-    String? resolveMedia(String? raw) {
-      if (raw == null || raw.trim().isEmpty) return null;
-      final clean = raw.trim();
-      if (clean.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-        return '$baseUrl$clean';
-      }
-      return clean;
-    }
+    String? resolveMedia(String? raw) =>
+        ApiService.resolveServerMediaUrl(raw, baseUrl: baseUrl);
 
     DateTime exp;
     try {
@@ -973,14 +983,8 @@ class FridgeRecipeSuggestion {
   factory FridgeRecipeSuggestion.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
     List<String> strList(dynamic raw) =>
         (raw as List<dynamic>? ?? []).map((e) => e.toString()).toList();
-    String? resolveMedia(String? raw) {
-      if (raw == null || raw.trim().isEmpty) return null;
-      final clean = raw.trim();
-      if (clean.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-        return '$baseUrl$clean';
-      }
-      return clean;
-    }
+    String? resolveMedia(String? raw) =>
+        ApiService.resolveServerMediaUrl(raw, baseUrl: baseUrl);
 
     final id = json['recipeId']?.toString() ?? '';
     final name = json['name']?.toString() ?? '';
@@ -1149,13 +1153,8 @@ class PostComment {
         formatted = '${created.day.toString().padLeft(2, '0')}/${created.month.toString().padLeft(2, '0')}';
       }
     }
-    String resolveUrl(String raw) {
-      if (raw.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-        final b = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
-        return '$b$raw';
-      }
-      return raw;
-    }
+    String resolveUrl(String raw) =>
+        ApiService.resolveServerMediaUrl(raw, baseUrl: baseUrl) ?? raw.trim();
 
     final rawParent = json['parentId']?.toString();
     final rawReplyTo = json['replyToAuthor']?.toString();
@@ -1276,12 +1275,8 @@ class CommunityPost {
     final id = json['id']?.toString() ?? '';
     final dishName = json['dishName']?.toString();
 
-    String resolveUrl(String raw) {
-      if (raw.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-        return '$baseUrl$raw';
-      }
-      return raw;
-    }
+    String resolveUrl(String raw) =>
+        ApiService.resolveServerMediaUrl(raw, baseUrl: baseUrl) ?? raw.trim();
 
     final rawUrlList = json['imageUrls'] as List<dynamic>? ?? [];
     final parsedUrls = rawUrlList
@@ -1297,9 +1292,7 @@ class CommunityPost {
     final finalPrimary = parsedUrls.isNotEmpty ? parsedUrls.first : resolvedSingle;
 
     final rawAuthorAvatar = json['authorAvatarUrl']?.toString();
-    final resolvedAvatar = (rawAuthorAvatar != null && rawAuthorAvatar.isNotEmpty)
-        ? resolveUrl(rawAuthorAvatar)
-        : null;
+    final resolvedAvatar = ApiService.resolveServerMediaUrl(rawAuthorAvatar, baseUrl: baseUrl);
 
     final rawPrivacyKey = json['privacyKey']?.toString();
     final rawPrivacy = json['privacy']?.toString() ?? 'Công khai';
@@ -1355,7 +1348,9 @@ class CommunityPost {
       createdAt: created,
       imageUrl: finalPrimary,
       imageUrls: parsedUrls,
-      commentsList: rawComments.map((c) => PostComment.fromJson(c as Map<String, dynamic>)).toList(),
+      commentsList: rawComments
+          .map((c) => PostComment.fromJson(c as Map<String, dynamic>, baseUrl: baseUrl))
+          .toList(),
     );
   }
 }
@@ -1438,13 +1433,8 @@ class UserProfile {
   String? zodiacDateRange;
   DateTime? createdAt;
 
-  static String? _resolveMedia(String? raw, String? baseUrl) {
-    if (raw == null || raw.isEmpty) return null;
-    if (raw.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-      return '$baseUrl$raw';
-    }
-    return raw;
-  }
+  static String? _resolveMedia(String? raw, String? baseUrl) =>
+      ApiService.resolveServerMediaUrl(raw, baseUrl: baseUrl);
 
   factory UserProfile.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
     DateTime? parseDate(dynamic v) =>
@@ -1535,14 +1525,8 @@ class SocialUserCard {
   bool get isChef => communityRole.toUpperCase() == 'CHEF';
 
   factory SocialUserCard.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
-    final rawAv = json['avatarUrl']?.toString();
-    final av = (rawAv != null && rawAv.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty)
-        ? '$baseUrl$rawAv'
-        : rawAv;
-    final rawCover = json['coverUrl']?.toString();
-    final cov = (rawCover != null && rawCover.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty)
-        ? '$baseUrl$rawCover'
-        : rawCover;
+    final av = ApiService.resolveServerMediaUrl(json['avatarUrl']?.toString(), baseUrl: baseUrl);
+    final cov = ApiService.resolveServerMediaUrl(json['coverUrl']?.toString(), baseUrl: baseUrl);
     return SocialUserCard(
       id: json['id']?.toString() ?? '',
       fullName: json['fullName']?.toString() ?? 'Đầu bếp SmartCook',
@@ -1606,15 +1590,8 @@ class StoryItem {
   bool get isPrivate => privacyKey == 'private' || privacy == 'Chỉ mình tôi';
 
   factory StoryItem.fromJson(Map<String, dynamic> json, {String? baseUrl}) {
-    String? resolveUrl(dynamic raw) {
-      if (raw == null) return null;
-      final s = raw.toString().trim();
-      if (s.isEmpty) return null;
-      if (s.startsWith('/api/') && baseUrl != null && baseUrl.isNotEmpty) {
-        return '$baseUrl$s';
-      }
-      return s;
-    }
+    String? resolveUrl(dynamic raw) =>
+        ApiService.resolveServerMediaUrl(raw?.toString(), baseUrl: baseUrl);
 
     final created = DateTime.tryParse(json['createdAt']?.toString() ?? '') ?? DateTime.now();
     final expires = DateTime.tryParse(json['expiresAt']?.toString() ?? '') ??
@@ -1802,4 +1779,128 @@ class FamilyMemberProfile {
         'dislikes': dislikes,
         'note': note,
       };
+}
+
+class PantryStaple {
+  PantryStaple({
+    required this.id,
+    required this.name,
+    this.category = 'Gia vị',
+    this.inStock = true,
+    this.unit = 'chai',
+    this.defaultPriceVnd = 20000,
+  });
+
+  final String id;
+  final String name;
+  final String category;
+  bool inStock;
+  final String unit;
+  final int defaultPriceVnd;
+
+  factory PantryStaple.fromJson(Map<String, dynamic> json) => PantryStaple(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? 'Gia vị',
+        category: json['category']?.toString() ?? 'Gia vị',
+        inStock: json['inStock'] != false,
+        unit: json['unit']?.toString() ?? 'chai',
+        defaultPriceVnd: (json['defaultPriceVnd'] as num?)?.toInt() ?? 20000,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'category': category,
+        'inStock': inStock,
+        'unit': unit,
+        'defaultPriceVnd': defaultPriceVnd,
+      };
+
+  static List<PantryStaple> defaultSeeded() => [
+        PantryStaple(id: 'st-nuoc-mam', name: 'Nước mắm', unit: 'chai', defaultPriceVnd: 32000),
+        PantryStaple(id: 'st-muoi', name: 'Muối', unit: 'gói', defaultPriceVnd: 8000),
+        PantryStaple(id: 'st-duong', name: 'Đường', unit: 'gói', defaultPriceVnd: 26000),
+        PantryStaple(id: 'st-tieu-xay', name: 'Tiêu xay', unit: 'lọ', defaultPriceVnd: 25000),
+        PantryStaple(id: 'st-dau-an', name: 'Dầu ăn', unit: 'chai', defaultPriceVnd: 52000),
+        PantryStaple(id: 'st-toi', name: 'Tỏi', unit: 'củ', defaultPriceVnd: 15000),
+        PantryStaple(id: 'st-hanh-tim', name: 'Hành tím', unit: 'củ', defaultPriceVnd: 18000),
+        PantryStaple(id: 'st-hat-nem', name: 'Hạt nêm', unit: 'gói', defaultPriceVnd: 34000),
+        PantryStaple(id: 'st-nuoc-tuong', name: 'Nước tương', unit: 'chai', defaultPriceVnd: 28000),
+        PantryStaple(id: 'st-giam', name: 'Giấm ăn', unit: 'chai', defaultPriceVnd: 16000),
+        PantryStaple(id: 'st-ot', name: 'Ớt tươi', unit: 'lạng', defaultPriceVnd: 10000),
+        PantryStaple(id: 'st-gung', name: 'Gừng', unit: 'nhánh', defaultPriceVnd: 12000),
+      ];
+}
+
+class LearnedIngredientPrice {
+  const LearnedIngredientPrice({
+    required this.name,
+    required this.normalizedName,
+    required this.unit,
+    required this.latestUnitPriceVnd,
+    required this.avgUnitPriceVnd,
+    required this.preferredStore,
+    required this.sampleCount,
+    required this.lastPurchasedDate,
+  });
+
+  final String name;
+  final String normalizedName;
+  final String unit;
+  final int latestUnitPriceVnd;
+  final int avgUnitPriceVnd;
+  final String preferredStore;
+  final int sampleCount;
+  final String lastPurchasedDate;
+
+  factory LearnedIngredientPrice.fromJson(Map<String, dynamic> json) => LearnedIngredientPrice(
+        name: json['name']?.toString() ?? '',
+        normalizedName: json['normalizedName']?.toString() ?? '',
+        unit: json['unit']?.toString() ?? 'phần',
+        latestUnitPriceVnd: (json['latestUnitPriceVnd'] as num?)?.toInt() ?? 0,
+        avgUnitPriceVnd: (json['avgUnitPriceVnd'] as num?)?.toInt() ?? 0,
+        preferredStore: json['preferredStore']?.toString() ?? 'Siêu thị / Chợ',
+        sampleCount: (json['sampleCount'] as num?)?.toInt() ?? 1,
+        lastPurchasedDate: json['lastPurchasedDate']?.toString() ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'normalizedName': normalizedName,
+        'unit': unit,
+        'latestUnitPriceVnd': latestUnitPriceVnd,
+        'avgUnitPriceVnd': avgUnitPriceVnd,
+        'preferredStore': preferredStore,
+        'sampleCount': sampleCount,
+        'lastPurchasedDate': lastPurchasedDate,
+      };
+}
+
+class CookingTimerEntry {
+  CookingTimerEntry({
+    required this.id,
+    this.recipe,
+    required this.label,
+    required this.totalSeconds,
+    required this.remainingSeconds,
+    this.isRunning = true,
+    this.isMainStep = false,
+    this.stepIndex,
+  });
+
+  final String id;
+  final Recipe? recipe;
+  final String label;
+  int totalSeconds;
+  int remainingSeconds;
+  bool isRunning;
+  final bool isMainStep;
+  final int? stepIndex;
+
+  String get formattedClock {
+    final safe = remainingSeconds < 0 ? 0 : remainingSeconds;
+    final mins = safe ~/ 60;
+    final secs = safe % 60;
+    return '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+  }
 }

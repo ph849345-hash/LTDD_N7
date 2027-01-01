@@ -20,7 +20,15 @@ class ApiService {
       : _baseUrl = normalizeServerUrl(
           baseUrl ?? const String.fromEnvironment('API_BASE_URL'),
         ),
-        _client = client ?? http.Client();
+        _client = client ?? http.Client() {
+    activeBaseUrl = _baseUrl;
+  }
+
+  /// URL backend đang hoạt động gần nhất (dùng làm fallback cho các widget/model
+  /// khi dữ liệu cũ được khôi phục từ bộ nhớ đệm hoặc chưa truyền explicit `baseUrl`).
+  static String activeBaseUrl = normalizeServerUrl(
+    const String.fromEnvironment('API_BASE_URL'),
+  );
 
   String _baseUrl;
   final http.Client _client;
@@ -30,10 +38,12 @@ class ApiService {
 
   void setBaseUrl(String? rawUrl) {
     _baseUrl = normalizeServerUrl(rawUrl ?? '');
+    activeBaseUrl = _baseUrl;
   }
 
-  /// Chuẩn hóa chuỗi người dùng nhập (ví dụ `10.52.202.102`, `192.168.1.5:8081`,
-  /// `https://...ngrok-free.app/`) thành URL gốc hợp lệ không có dấu `/` cuối.
+  /// Chuẩn hóa chuỗi người dùng nhập (ví dụ `https://xxxx.ngrok-free.app/`,
+  /// `xxxx.ngrok-free.app`, `192.168.1.5:8081`, hoặc `127.0.0.1`) thành URL gốc hợp lệ
+  /// không có dấu `/` cuối. Với domain ngrok, luôn dùng HTTPS và bỏ `:8081` nếu lỡ nhập.
   static String normalizeServerUrl(String raw) {
     var s = raw.trim();
     if (s.isEmpty) return '';
@@ -46,8 +56,25 @@ class ApiService {
       final slashIdx = s.indexOf('/');
       final hostPart = slashIdx >= 0 ? s.substring(0, slashIdx) : s;
       final restPart = slashIdx >= 0 ? s.substring(slashIdx) : '';
+      if (hostPart.toLowerCase().contains('ngrok')) {
+        final cleanHost = hostPart.replaceFirst(RegExp(r':(80|443|8080|8081)$'), '');
+        return 'https://$cleanHost$restPart';
+      }
       final hasPort = hostPart.contains(':');
       s = hasPort ? 'http://$hostPart$restPart' : 'http://$hostPart:8081$restPart';
+      return s;
+    }
+    final parsed = Uri.tryParse(s);
+    if (parsed != null && parsed.host.toLowerCase().contains('ngrok')) {
+      final pathPart = parsed.path == '/' ? '' : parsed.path;
+      final cleanPort = (parsed.hasPort &&
+              parsed.port != 80 &&
+              parsed.port != 443 &&
+              parsed.port != 8080 &&
+              parsed.port != 8081)
+          ? ':${parsed.port}'
+          : '';
+      return 'https://${parsed.host}$cleanPort$pathPart';
     }
     return s;
   }
@@ -61,15 +88,110 @@ class ApiService {
 
   bool get isConfigured => baseUrl.trim().isNotEmpty;
 
-  String? resolveMediaUrl(String? raw) {
+  static const List<String> _internalMediaPrefixes = [
+    '/api/community/media/',
+    '/api/recipes/images/',
+    '/api/learning/images/',
+    '/api/fridge/images/',
+    '/api/ai/media/',
+  ];
+
+  static bool _isLocalOrTunnelHost(String host) {
+    final h = host.toLowerCase();
+    if (h.isEmpty) return false;
+    if (h == 'localhost' ||
+        h == '127.0.0.1' ||
+        h == '10.0.2.2' ||
+        h == '0.0.0.0' ||
+        h.contains('ngrok')) {
+      return true;
+    }
+    if (h.startsWith('10.') || h.startsWith('192.168.')) return true;
+    if (h.startsWith('172.')) {
+      final segs = h.split('.');
+      if (segs.length >= 2) {
+        final second = int.tryParse(segs[1]);
+        return second != null && second >= 16 && second <= 31;
+      }
+    }
+    return false;
+  }
+
+  /// Trích xuất đường dẫn nội bộ (`/api/...`) từ cả URL tương đối lẫn URL cũ dính host tạm
+  /// (`http://localhost:8081/api/...`, `http://192.168.x.x:8081/api/...`, `https://old.ngrok-free.app/api/...`).
+  /// Trả về `null` nếu đây là ảnh tài sản cục bộ (`assets/...`), ảnh ngoài internet, hoặc file thiết bị.
+  static String? extractInternalMediaPath(String? raw) {
     final s = raw?.trim() ?? '';
     if (s.isEmpty) return null;
-    if (s.startsWith('/api/') && isConfigured) {
-      final base = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
-      return '$base$s';
+    final lower = s.toLowerCase();
+    if (lower.startsWith('assets/') ||
+        lower.startsWith('svg-') ||
+        lower.startsWith('blob:') ||
+        lower.startsWith('data:')) {
+      return null;
+    }
+    if (s.startsWith('/api/')) return s;
+    if (s.startsWith('api/')) return '/$s';
+    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+      return null;
+    }
+    final uri = Uri.tryParse(s);
+    if (uri == null || !uri.path.toLowerCase().startsWith('/api/')) {
+      return null;
+    }
+    final lowerPath = uri.path.toLowerCase();
+    final isKnownPrefix = _internalMediaPrefixes.any(lowerPath.startsWith);
+    if (isKnownPrefix || _isLocalOrTunnelHost(uri.host)) {
+      return uri.hasQuery ? '${uri.path}?${uri.query}' : uri.path;
+    }
+    return null;
+  }
+
+  /// Chuyển đổi URL media về dạng di động `/api/...` trước khi gửi lưu lên SQL Server.
+  static String toPortableMediaPath(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return '';
+    return extractInternalMediaPath(clean) ?? clean;
+  }
+
+  /// Chuẩn hóa & nối đường dẫn ảnh/media nội bộ vào `baseUrl` đang hoạt động.
+  /// Tự động viết lại host cũ (`localhost:8081`, `127.0.0.1`, URL `ngrok` cũ...) sang host hiện tại.
+  static String? resolveServerMediaUrl(String? raw, {String? baseUrl}) {
+    final s = raw?.trim() ?? '';
+    if (s.isEmpty) return null;
+    final internalPath = extractInternalMediaPath(s);
+    if (internalPath != null) {
+      final chosen = baseUrl != null ? normalizeServerUrl(baseUrl) : activeBaseUrl;
+      if (chosen.isNotEmpty) {
+        return '$chosen$internalPath';
+      }
+      return internalPath;
     }
     return s;
   }
+
+  static Map<String, String>? mediaHeadersForUrl(String url) {
+    if (url.toLowerCase().contains('ngrok')) {
+      return const {'ngrok-skip-browser-warning': 'true'};
+    }
+    return null;
+  }
+
+  static void applyNgrokHeaderIfNeeded(Map<String, String> headers, String targetUrl) {
+    if (targetUrl.toLowerCase().contains('ngrok')) {
+      headers['ngrok-skip-browser-warning'] = 'true';
+    }
+  }
+
+  void _prepareMultipartHeaders(http.MultipartRequest request) {
+    if (accessToken != null && accessToken!.isNotEmpty) {
+      request.headers['Authorization'] = 'Bearer $accessToken';
+    }
+    applyNgrokHeaderIfNeeded(request.headers, request.url.toString());
+  }
+
+  String? resolveMediaUrl(String? raw) =>
+      resolveServerMediaUrl(raw, baseUrl: _baseUrl);
 
   Map<String, String> get _headers => {
         'Content-Type': 'application/json; charset=utf-8',
@@ -85,7 +207,7 @@ class ApiService {
       return (
         ok: false,
         url: '',
-        message: 'Chưa nhập địa chỉ IP máy chủ (VD: 10.52.202.102 hoặc 127.0.0.1).',
+        message: 'Chưa nhập URL ngrok hoặc IP máy chủ (VD: https://xxxx.ngrok-free.app).',
       );
     }
     try {
@@ -96,7 +218,7 @@ class ApiService {
           if (target.toLowerCase().contains('ngrok'))
             'ngrok-skip-browser-warning': 'true',
         },
-      ).timeout(const Duration(seconds: 4));
+      ).timeout(const Duration(seconds: 8));
 
       if (resp.statusCode == 200) {
         final text = utf8.decode(resp.bodyBytes);
@@ -118,7 +240,7 @@ class ApiService {
         ok: false,
         url: target,
         message:
-            'Không kết nối được tới $target. Kiểm tra Backend cổng 8081 đang chạy, điện thoại đã bật ZeroTier/cùng Wi-Fi và đã mở Windows Firewall cổng 8081.',
+            'Không kết nối được tới $target. Kiểm tra Backend cổng 8081 đang chạy và ngrok đang mở (start-smartcook.bat ngrok) hoặc cùng mạng Wi-Fi.',
       );
     }
   }
@@ -726,7 +848,7 @@ class ApiService {
       'POST',
       Uri.parse('$baseUrl/api/recipes/$recipeId/images/upload'),
     );
-    if (accessToken != null) request.headers['Authorization'] = 'Bearer $accessToken';
+    _prepareMultipartHeaders(request);
     final bytes = await file.readAsBytes();
     final filename = _resolveUploadFilename(file, defaultExt: 'jpg');
     request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
@@ -1053,7 +1175,7 @@ class ApiService {
   /// Tải lên danh sách ảnh gốc nguyên bản (không nén, không resize) bằng Multipart/Form-Data.
   Future<List<String>> uploadCommunityImages(List<XFile> files) async {
     final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/community/upload'));
-    if (accessToken != null) request.headers['Authorization'] = 'Bearer $accessToken';
+    _prepareMultipartHeaders(request);
     for (final file in files) {
       final bytes = await file.readAsBytes();
       final filename = _resolveUploadFilename(file, defaultExt: 'jpg');
@@ -1069,7 +1191,7 @@ class ApiService {
     return rawUrls
         .map((e) => e?.toString() ?? '')
         .where((e) => e.isNotEmpty)
-        .map((u) => u.startsWith('/api/') ? '$baseUrl$u' : u)
+        .map((u) => resolveMediaUrl(u) ?? u)
         .toList();
   }
 
@@ -1384,7 +1506,7 @@ class ApiService {
     String? userMessage,
   }) async {
     final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/ai/ingredients/recognize'));
-    if (accessToken != null) request.headers['Authorization'] = 'Bearer $accessToken';
+    _prepareMultipartHeaders(request);
     if (stagePreview) request.fields['stagePreview'] = 'true';
     if (persistToChat) request.fields['persistToChat'] = 'true';
     if (sessionId != null && sessionId.isNotEmpty) request.fields['sessionId'] = sessionId;
@@ -1392,7 +1514,7 @@ class ApiService {
     final bytes = await image.readAsBytes();
     final filename = _resolveUploadFilename(image, defaultExt: 'jpg');
     request.files.add(http.MultipartFile.fromBytes('image', bytes, filename: filename));
-    final streamed = await _client.send(request).timeout(const Duration(seconds: 60));
+    final streamed = await _client.send(request).timeout(const Duration(seconds: 90));
     final response = await http.Response.fromStream(streamed);
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Dịch vụ nhận diện AI chưa sẵn sàng.');
@@ -1401,7 +1523,7 @@ class ApiService {
 
   Future<Map<String, dynamic>> uploadAiChatImage(XFile image) async {
     final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/ai/chat/upload'));
-    if (accessToken != null) request.headers['Authorization'] = 'Bearer $accessToken';
+    _prepareMultipartHeaders(request);
     final bytes = await image.readAsBytes();
     final filename = _resolveUploadFilename(image, defaultExt: 'jpg');
     request.files.add(http.MultipartFile.fromBytes('image', bytes, filename: filename));
@@ -1482,14 +1604,14 @@ class ApiService {
     String? userMessage,
   }) async {
     final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/ai/meals/recognize'));
-    if (accessToken != null) request.headers['Authorization'] = 'Bearer $accessToken';
+    _prepareMultipartHeaders(request);
     if (mealType != null && mealType.isNotEmpty) request.fields['mealType'] = mealType;
     if (sessionId != null && sessionId.isNotEmpty) request.fields['sessionId'] = sessionId;
     if (userMessage != null && userMessage.isNotEmpty) request.fields['userMessage'] = userMessage;
     final bytes = await image.readAsBytes();
     final filename = _resolveUploadFilename(image, defaultExt: 'jpg');
     request.files.add(http.MultipartFile.fromBytes('image', bytes, filename: filename));
-    final streamed = await _client.send(request).timeout(const Duration(seconds: 60));
+    final streamed = await _client.send(request).timeout(const Duration(seconds: 90));
     final response = await http.Response.fromStream(streamed);
     final body = _decode(response);
     if (response.statusCode >= 400) throw Exception(body['message'] ?? 'Không phân tích được ảnh bữa ăn.');

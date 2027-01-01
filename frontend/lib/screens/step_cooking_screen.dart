@@ -65,14 +65,17 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
     caseSensitive: false,
   );
 
+  String get _mainGlobalTimerId => 'cook-main-${widget.recipe.id}';
+
   @override
   void initState() {
     super.initState();
     _cookingSessionId = 'cook-${widget.recipe.id}-${DateTime.now().microsecondsSinceEpoch}';
     _nutritionSummary = widget.initialNutrition;
-    _resetTimerForStep(notify: false);
+    _restoreOrInitGlobalTimers();
     _prefetchNutrition();
     smartCookKitchenPlatform.setKeepScreenOn(true);
+    widget.state?.cookingTimersTick.addListener(_onGlobalTimersTick);
     _handsFreeActive = smartCookVoiceService.isHandsFreeActive;
     _handsFreeSub = smartCookVoiceService.handsFreeStream.listen((event) {
       if (!mounted) return;
@@ -136,10 +139,58 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
     if (mounted) setState(() => _nutritionSummary = local);
   }
 
+  void _restoreOrInitGlobalTimers() {
+    final st = widget.state;
+    if (st != null) {
+      final existingMain = st.findCookingTimer(_mainGlobalTimerId);
+      if (existingMain != null) {
+        currentStep = (existingMain.stepIndex ?? 0).clamp(0, math.max(0, widget.recipe.steps.length - 1));
+        _secondsLeft = existingMain.remainingSeconds;
+        _isRunning = existingMain.isRunning;
+      } else {
+        _resetTimerForStep(notify: false);
+      }
+      for (final t in st.cookingTimers) {
+        if (!t.isMainStep && t.recipe?.id == widget.recipe.id) {
+          _parallelTimers.add(_CookingTimerSlot(
+            id: t.id,
+            label: t.label,
+            totalSeconds: t.totalSeconds,
+            secondsLeft: t.remainingSeconds,
+            running: t.isRunning,
+          ));
+        }
+      }
+    } else {
+      _resetTimerForStep(notify: false);
+    }
+  }
+
+  void _onGlobalTimersTick() {
+    if (!mounted || widget.state == null) return;
+    final st = widget.state!;
+    final mainEntry = st.findCookingTimer(_mainGlobalTimerId);
+    setState(() {
+      if (mainEntry != null) {
+        _secondsLeft = mainEntry.remainingSeconds;
+        _isRunning = mainEntry.isRunning;
+      }
+      for (final slot in _parallelTimers) {
+        final global = st.findCookingTimer(slot.id);
+        if (global != null) {
+          slot.secondsLeft = global.remainingSeconds;
+          slot.running = global.isRunning;
+        }
+      }
+    });
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
     _parallelTicker?.cancel();
+    widget.state?.cookingTimersTick.removeListener(_onGlobalTimersTick);
+    widget.state?.stopCookingTickerIfDetached();
     _handsFreeSub?.cancel();
     if (_handsFreeActive) {
       unawaited(smartCookVoiceService.stopHandsFree());
@@ -444,6 +495,7 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   void _resetTimerForStep({bool notify = true}) {
     _timer?.cancel();
     final nextSeconds = _initialSecondsForStep(currentStep);
+    widget.state?.resetCookingTimer(_mainGlobalTimerId, newSeconds: nextSeconds);
     if (!notify) {
       _isRunning = false;
       _secondsLeft = nextSeconds;
@@ -456,6 +508,26 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   }
 
   void _toggleTimer() {
+    final st = widget.state;
+    if (st != null) {
+      final existing = st.findCookingTimer(_mainGlobalTimerId);
+      if (existing != null && existing.stepIndex == currentStep) {
+        st.pauseOrResumeCookingTimer(_mainGlobalTimerId);
+      } else {
+        final target = _secondsLeft > 0 ? _secondsLeft : _initialSecondsForStep(currentStep);
+        st.removeCookingTimer(_mainGlobalTimerId);
+        st.startCookingTimer(
+          id: _mainGlobalTimerId,
+          recipe: widget.recipe,
+          label: 'Bước ${currentStep + 1}: ${widget.recipe.name}',
+          totalSeconds: target,
+          isMainStep: true,
+          stepIndex: currentStep,
+        );
+      }
+      _onGlobalTimersTick();
+      return;
+    }
     if (_isRunning) {
       _timer?.cancel();
       setState(() => _isRunning = false);
@@ -533,14 +605,25 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
 
   void _addParallelTimer(String label, int minutes) {
     final safeMinutes = minutes.clamp(1, 180);
+    final safeLabel = label.trim().isEmpty ? 'Timer $safeMinutes phút' : label.trim();
+    final timerId = 'pt-${DateTime.now().microsecondsSinceEpoch}';
     final slot = _CookingTimerSlot(
-      id: 'pt-${DateTime.now().microsecondsSinceEpoch}',
-      label: label.trim().isEmpty ? 'Timer $safeMinutes phút' : label.trim(),
+      id: timerId,
+      label: safeLabel,
       totalSeconds: safeMinutes * 60,
       secondsLeft: safeMinutes * 60,
       running: true,
     );
     setState(() => _parallelTimers.add(slot));
+    if (widget.state != null) {
+      widget.state!.startCookingTimer(
+        id: timerId,
+        recipe: widget.recipe,
+        label: safeLabel,
+        totalSeconds: safeMinutes * 60,
+      );
+      return;
+    }
     _ensureParallelTicker();
     if (!kIsWeb) {
       unawaited(smartCookKitchenPlatform.scheduleReminderAfter(
@@ -553,6 +636,11 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   }
 
   void _toggleParallelTimer(String id) {
+    if (widget.state != null) {
+      widget.state!.pauseOrResumeCookingTimer(id);
+      _onGlobalTimersTick();
+      return;
+    }
     final idx = _parallelTimers.indexWhere((e) => e.id == id);
     if (idx < 0) return;
     setState(() {
@@ -566,6 +654,7 @@ class _StepCookingScreenState extends State<StepCookingScreen> {
   }
 
   void _removeParallelTimer(String id) {
+    widget.state?.removeCookingTimer(id);
     setState(() => _parallelTimers.removeWhere((e) => e.id == id));
   }
 
@@ -2046,7 +2135,28 @@ class _StepCompletionDialogState extends State<_StepCompletionDialog> {
         savedDiaryNow = didDiary;
         msg = outcome.result.message;
       } catch (e) {
-        msg = e.toString().replaceFirst('Exception: ', '');
+        if (state.api.isConfigured && state.isLoggedIn) {
+          if (needDeduct) {
+            await state.consumeAfterCooking(widget.recipe, servings: widget.cookedServings);
+          }
+          await state.markRecipeCompletedManually(widget.recipe, silent: true);
+          await state.enqueueOfflineRecipeComplete({
+            'cookingSessionId': widget.cookingSessionId,
+            'recipeId': widget.recipe.id,
+            'recipeName': widget.recipe.name,
+            'cookedServings': widget.cookedServings,
+            'eatenServings': _eatenServings > 0 ? _eatenServings : 1.0,
+            'mealType': _mealType,
+            'deductFridge': needDeduct,
+            'saveToDiary': needDiary,
+            'customIngredients': widget.effectiveIngredientsPayload,
+          });
+          widget.onFlagsUpdated(needDeduct, needDiary);
+          savedDiaryNow = needDiary;
+          msg = 'Mất kết nối tạm thời: đã lưu hoàn thành món ở chế độ ngoại tuyến và sẽ tự đồng bộ lại!';
+        } else {
+          msg = e.toString().replaceFirst('Exception: ', '');
+        }
       }
     }
 

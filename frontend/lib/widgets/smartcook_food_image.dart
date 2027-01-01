@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../core/app_theme.dart';
 import '../models/app_models.dart';
+import '../services/api_service.dart';
 import 'local_file_image_stub.dart'
     if (dart.library.io) 'local_file_image_io.dart';
 import 'sc_icon.dart';
@@ -51,12 +52,12 @@ class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
   int _retryAttempt = 0;
 
   String get _effectivePath {
-    if (widget.compact &&
-        widget.thumbnailPath != null &&
-        widget.thumbnailPath!.trim().isNotEmpty) {
-      return widget.thumbnailPath!.trim();
-    }
-    return widget.imagePath.trim();
+    final raw = (widget.compact &&
+            widget.thumbnailPath != null &&
+            widget.thumbnailPath!.trim().isNotEmpty)
+        ? widget.thumbnailPath!.trim()
+        : widget.imagePath.trim();
+    return ApiService.resolveServerMediaUrl(raw) ?? raw;
   }
 
   bool get _isNetworkOrBrowserUrl =>
@@ -80,7 +81,9 @@ class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
 
   void _retryNetworkImage(String url) {
     if (url.startsWith('http://') || url.startsWith('https://')) {
-      PaintingBinding.instance.imageCache.evict(NetworkImage(url));
+      PaintingBinding.instance.imageCache.evict(
+        NetworkImage(url, headers: ApiService.mediaHeadersForUrl(url)),
+      );
     }
     if (mounted) {
       setState(() => _retryAttempt++);
@@ -526,9 +529,7 @@ class _SmartCookFoodImageState extends State<SmartCookFoodImage> {
       img = Image.network(
         activePath,
         key: ValueKey('net-img-$activePath-$_retryAttempt'),
-        headers: activePath.toLowerCase().contains('ngrok')
-            ? const {'ngrok-skip-browser-warning': 'true'}
-            : null,
+        headers: ApiService.mediaHeadersForUrl(activePath),
         width: widget.width,
         height: widget.height,
         fit: widget.fit,

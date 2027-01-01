@@ -228,7 +228,7 @@ public class AiController {
             int freshCount = 0;
             int expiringCount = 0;
             int spoiledCount = 0;
-            int remotePhotoBudget = 4;
+            int remotePhotoBudget = 8;
             for (var item : outcome.items()) {
                 String status = item.freshnessStatus() != null ? item.freshnessStatus() : "tuoi";
                 LocalDate expiryDate = "hong".equals(status)

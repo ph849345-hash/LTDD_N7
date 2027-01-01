@@ -6,7 +6,7 @@ import 'common.dart';
 import 'liquid_glass.dart';
 import 'sc_icon.dart';
 
-/// Hộp thoại cấu hình địa chỉ máy chủ Backend (ZeroTier IP cố định / Wi-Fi LAN / USB 127.0.0.1)
+/// Hộp thoại cấu hình địa chỉ máy chủ Backend (ngrok / Wi-Fi LAN / USB 127.0.0.1)
 /// ngay trong ứng dụng khi đang chạy, không cần build lại APK.
 class ServerConnectionSheet extends StatefulWidget {
   const ServerConnectionSheet({super.key, required this.state});
@@ -41,13 +41,16 @@ class _ServerConnectionSheetState extends State<ServerConnectionSheet> {
     super.dispose();
   }
 
-  Future<void> _connectAndSave() async {
+  Future<void> _connectAndSave([String? overrideUrl]) async {
     if (_checking) return;
+    if (overrideUrl != null) {
+      _urlCtrl.text = overrideUrl;
+    }
     final raw = _urlCtrl.text.trim();
     if (raw.isEmpty) {
       setState(() {
         _lastOk = false;
-        _statusMsg = 'Nhập IP máy tính (VD: 10.52.202.102 hoặc 192.168.1.135).';
+        _statusMsg = 'Nhập URL ngrok (VD: https://ten-cua-ban.ngrok-free.app) hoặc IP máy tính.';
       });
       return;
     }
@@ -96,6 +99,17 @@ class _ServerConnectionSheetState extends State<ServerConnectionSheet> {
     Navigator.pop(context, false);
   }
 
+  String _labelRecentUrl(String url) {
+    final uri = Uri.tryParse(url);
+    final host = uri?.host ?? url;
+    if (host.toLowerCase().contains('ngrok')) return 'ngrok • $host';
+    if (host == '127.0.0.1' || host == 'localhost') return 'USB • $host';
+    if (host == '10.0.2.2') return 'Máy ảo • $host';
+    if (host.startsWith('10.')) return 'ZeroTier • $host';
+    if (host.startsWith('192.168.') || host.startsWith('172.')) return 'LAN • $host';
+    return host;
+  }
+
   Future<void> _syncNow() async {
     if (_checking) return;
     setState(() => _checking = true);
@@ -106,7 +120,7 @@ class _ServerConnectionSheetState extends State<ServerConnectionSheet> {
       _lastOk = ok;
       _statusMsg = ok
           ? 'Đã đồng bộ xong dữ liệu với máy chủ!'
-          : 'Đồng bộ chưa thành công. Hãy kiểm tra lại mạng ZeroTier / Backend.';
+          : 'Đồng bộ chưa thành công. Hãy kiểm tra lại link ngrok / Wi-Fi và Backend cổng 8081.';
     });
   }
 
@@ -151,7 +165,7 @@ class _ServerConnectionSheetState extends State<ServerConnectionSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Máy chủ SmartCook (ZeroTier / LAN)', style: t.h3),
+                    Text('Máy chủ SmartCook (ngrok / LAN)', style: t.h3),
                     Text(
                       isApi
                           ? 'Đang nối: ${widget.state.serverUrl}'
@@ -182,14 +196,14 @@ class _ServerConnectionSheetState extends State<ServerConnectionSheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Hướng dẫn kết nối không dây qua ZeroTier:',
+                  'Hướng dẫn kết nối không dây qua ngrok (dùng 4G/Wi-Fi trường đều được):',
                   style: t.label.copyWith(fontSize: 12.5),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '1. Trên laptop chạy: start-smartcook.bat backend\n'
-                  '2. Bật app ZeroTier One trên điện thoại (cùng Network ID)\n'
-                  '3. Nhập IP ZeroTier hiện trên laptop (VD: 10.52.202.102) rồi bấm Kết nối.',
+                  '1. Trên laptop chạy: start-smartcook.bat ngrok\n'
+                  '2. Copy đường dẫn https://...ngrok-free... hiện trên màn hình\n'
+                  '3. Dán vào ô bên dưới rồi bấm Kết nối (không cần cài thêm VPN hay cắm dây).',
                   style: t.caption.copyWith(height: 1.4),
                 ),
               ],
@@ -200,8 +214,8 @@ class _ServerConnectionSheetState extends State<ServerConnectionSheet> {
           SmartCookTextField(
             key: const ValueKey('server-url-input'),
             controller: _urlCtrl,
-            label: 'IP máy tính hoặc URL Backend',
-            hint: 'VD: 10.52.202.102 hoặc 192.168.1.135',
+            label: 'Link ngrok hoặc IP Backend',
+            hint: 'VD: https://xxxx.ngrok-free.app hoặc 192.168.1.135',
             keyboardType: TextInputType.url,
             onChanged: (_) => setState(() {}),
             onSubmitted: (_) => _connectAndSave(),
@@ -214,6 +228,34 @@ class _ServerConnectionSheetState extends State<ServerConnectionSheet> {
             ),
           ],
           const SizedBox(height: 10),
+
+          if (widget.state.recentServerUrls.isNotEmpty) ...[
+            Text('Kết nối gần đây (chạm để chuyển nhanh):', style: t.caption),
+            const SizedBox(height: 6),
+            Wrap(
+              key: const ValueKey('server-recent-hosts-wrap'),
+              spacing: 8,
+              runSpacing: 6,
+              children: widget.state.recentServerUrls.map((url) {
+                final isCurrent = url == widget.state.serverUrl;
+                return InputChip(
+                  visualDensity: VisualDensity.compact,
+                  selected: isCurrent,
+                  selectedColor: c.primarySoft,
+                  label: Text(
+                    _labelRecentUrl(url),
+                    style: t.caption.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: isCurrent ? c.primaryDeep : c.textPrimary,
+                    ),
+                  ),
+                  onPressed: _checking ? null : () => _connectAndSave(url),
+                  onDeleted: _checking ? null : () => widget.state.removeRecentServerUrl(url),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 10),
+          ],
 
           Wrap(
             spacing: 8,

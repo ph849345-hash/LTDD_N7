@@ -26,5 +26,5 @@
         "HTTP_PROXY": "",
         "HTTPS_PROXY": ""
     },
-    "java.configuration.updateBuildConfiguration": "interactive"
+    "java.configuration.updateBuildConfiguration": "automatic"
 }

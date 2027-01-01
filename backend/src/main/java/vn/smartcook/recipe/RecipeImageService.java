@@ -71,21 +71,34 @@ public class RecipeImageService {
             "food", "dish", "meal", "plate", "bowl", "recipe", "delicious", "fresh",
             "with", "and", "the", "hot", "warm", "sweet", "sour", "spicy", "mon", "an"
     );
-    private static final List<String> BLOCKED_IMAGE_DOMAINS = List.of(
+    private static final List<String> BLOCKED_WATERMARK_SOCIAL_DOMAINS = List.of(
             "shutterstock.com", "gettyimages.com", "alamy.com", "istockphoto.com",
             "dreamstime.com", "123rf.com", "depositphotos.com", "vecteezy.com",
             "freepik.com", "pngtree.com", "pinterest.com", "pinimg.com", "pikbest.com",
             "cleanpng.com", "tiktok.com", "facebook.com", "instagram.com",
             "fbcdn.net", "fbsbx.com", "youtube.com", "youtu.be",
-            "shopee.vn", "susercontent.com", "lazada.vn", "tiki.vn", "sendo.vn",
             "plus.unsplash.com", "rawpixel.com", "stock.adobe.com",
             "abposters.com", "europosters.ie", "allposters.com"
+    );
+    private static final List<String> BLOCKED_ECOMMERCE_DISH_DOMAINS = List.of(
+            "shopee.vn", "susercontent.com", "lazada.vn", "tiki.vn", "sendo.vn"
+    );
+    private static final List<String> TRUSTED_PACKAGED_PRODUCT_DOMAINS = List.of(
+            "bachhoaxanh.com", "winmart.vn", "cooponline.vn", "concung.com",
+            "nhathuoclongchau.com", "hasaki.vn", "mega.mmvietnam.com",
+            "vinamilk.com", "thtruemilk.vn", "masanconsumer.com", "acecookvietnam.vn",
+            "tikicdn.com", "tiki.vn", "susercontent.com", "shopee.vn",
+            "slatic.net", "lazada.vn", "openfoodfacts.org"
     );
     private static final List<String> SERPER_BAD_TITLE_TERMS = List.of(
             "logo", "banner", "menu", "vector", "icon", "clipart", "cartoon",
             "drawing", "sticker", "infographic", "bang gia", "tuyen dung",
             "khai truong", "dia chi", "ban do", "voucher", "giam gia",
             "freeship", "meme", "avatar", "hinh nen", "transparent", "checkerboard"
+    );
+    private static final List<String> PACKAGED_BAD_TITLE_TERMS = List.of(
+            "vector", "clipart", "cartoon", "drawing", "meme", "hinh nen",
+            "barcode generator", "check digit", "ean-13 diagram", "ma vach gia"
     );
     private static final List<String> WIKI_VI_FOOD_TERMS = List.of(
             "mon an", "am thuc", "mon ", "canh", "banh", "bun", "pho", "chao",
@@ -160,6 +173,12 @@ public class RecipeImageService {
             String sourceUrl,
             String attribution,
             String licenseInformation
+    ) { }
+
+    public record WebSearchHit(
+            String title,
+            String link,
+            String snippet
     ) { }
 
     public record StoredImageFiles(
@@ -870,7 +889,7 @@ public class RecipeImageService {
             String query = isLeftover
                     ? cleanName + " món ăn"
                     : cleanName + (category != null && !category.isBlank() ? " tươi nguyên liệu" : " nguyên liệu nấu ăn");
-            Optional<byte[]> bytesOpt = fetchIngredientBytesFromSerper(query);
+            Optional<byte[]> bytesOpt = fetchSerperImageBytes(query, null);
             if (bytesOpt.isPresent()) {
                 StoredImageFiles stored = saveIngredientImagePair("ing-" + slug, bytesOpt.get(), false);
                 log.info("Saved real ingredient photo for '{}' -> {}", cleanName, stored.thumbnailUrl());
@@ -880,6 +899,265 @@ public class RecipeImageService {
             log.debug("Ingredient photo fetch skipped for '{}': {}", cleanName, e.getMessage());
         }
         return null;
+    }
+
+    /**
+     * Tìm hoặc cache nội bộ ảnh sản phẩm đóng gói chính xác theo mã vạch (từ cache đĩa, URL OpenFoodFacts,
+     * hoặc Serper Google Images theo đúng mã vạch + thương hiệu + tên sản phẩm).
+     */
+    public Optional<String> resolveOrFetchBarcodeProductPhoto(
+            String barcode,
+            String productName,
+            String brand,
+            String existingImageUrl
+    ) {
+        String digits = barcode != null ? barcode.replaceAll("[^0-9]", "").trim() : "";
+        if (digits.isEmpty()) return Optional.empty();
+
+        Path dir = resolveIngredientUploadDir();
+        String filePrefix = "barcode-" + digits;
+        Optional<String> cached = findCachedIngredientUrl(dir, filePrefix);
+        if (cached.isPresent()) {
+            return cached;
+        }
+
+        if (existingImageUrl != null && !existingImageUrl.isBlank()) {
+            String trimmedUrl = existingImageUrl.trim();
+            if (trimmedUrl.startsWith("/api/fridge/images/")) {
+                String fname = trimmedUrl.substring("/api/fridge/images/".length());
+                if (resolveIngredientImage(fname).isPresent()) {
+                    return Optional.of(trimmedUrl);
+                }
+            } else if (trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://")) {
+                try {
+                    Optional<byte[]> bytesOpt = downloadImageBytes(trimmedUrl, MIN_THUMB_IMAGE_BYTES, BROWSER_USER_AGENT);
+                    if (bytesOpt.isPresent() && detectImageExtension(bytesOpt.get()) != null) {
+                        StoredImageFiles stored = saveIngredientImagePair(filePrefix, bytesOpt.get(), false);
+                        log.info("Cached verified product photo for barcode {} -> {}", digits, stored.thumbnailUrl());
+                        return Optional.of(stored.thumbnailUrl());
+                    }
+                } catch (Exception e) {
+                    log.debug("Caching existing barcode photo skipped for {}: {}", digits, e.getMessage());
+                }
+            }
+        }
+
+        if (serperApiKey.isEmpty()) {
+            return Optional.empty();
+        }
+        String cleanName = productName != null ? productName.trim() : "";
+        String cleanBrand = brand != null ? brand.trim() : "";
+        List<String> queries = new ArrayList<>();
+        if (!cleanName.isEmpty()) {
+            String joined = (!cleanBrand.isEmpty() && !cleanName.toLowerCase(Locale.ROOT).contains(cleanBrand.toLowerCase(Locale.ROOT)))
+                    ? (cleanBrand + " " + cleanName)
+                    : cleanName;
+            queries.add("\"" + digits + "\" " + joined);
+            queries.add(joined);
+        } else {
+            queries.add("\"" + digits + "\" sản phẩm");
+            queries.add(digits);
+        }
+
+        for (String q : queries) {
+            try {
+                Optional<byte[]> bytesOpt = fetchSerperPackagedProductImageBytes(q, digits, cleanName, cleanBrand);
+                if (bytesOpt.isPresent()) {
+                    StoredImageFiles stored = saveIngredientImagePair(filePrefix, bytesOpt.get(), false);
+                    log.info("Resolved accurate Serper product photo for barcode {} ('{}') -> {}",
+                            digits, q, stored.thumbnailUrl());
+                    return Optional.of(stored.thumbnailUrl());
+                }
+            } catch (Exception e) {
+                log.debug("Serper barcode photo search skipped for '{}' ({}): {}", digits, q, e.getMessage());
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Tra cứu Google Web Search (Serper /search) theo mã vạch EAN/UPC để nhận diện tên sản phẩm & thương hiệu VN.
+     */
+    public List<WebSearchHit> searchWebForBarcode(String barcode) {
+        String digits = barcode != null ? barcode.replaceAll("[^0-9]", "").trim() : "";
+        if (digits.length() < 6 || serperApiKey.isEmpty()) {
+            return List.of();
+        }
+        List<WebSearchHit> hits = new ArrayList<>();
+        Set<String> seenLinks = new HashSet<>();
+        for (String query : List.of("\"" + digits + "\"", digits + " sản phẩm")) {
+            try {
+                executeSerperWebQuery(query, hits, seenLinks);
+            } catch (Exception e) {
+                log.debug("Serper web search skipped for barcode {} ('{}'): {}", digits, query, e.getMessage());
+            }
+            if (hits.size() >= 2) {
+                break;
+            }
+        }
+        return hits;
+    }
+
+    private void executeSerperWebQuery(
+            String query,
+            List<WebSearchHit> out,
+            Set<String> seenLinks
+    ) throws Exception {
+        String searchEndpoint = resolveSerperSearchUrl();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("q", query);
+        payload.put("gl", "vn");
+        payload.put("hl", "vi");
+        payload.put("num", 8);
+
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(searchEndpoint))
+                .timeout(serperTimeout)
+                .header("X-API-KEY", serperApiKey)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (resp.statusCode() != 200 || resp.body() == null || resp.body().isBlank()) {
+            return;
+        }
+        JsonNode root = objectMapper.readTree(resp.body());
+        JsonNode kg = root.path("knowledgeGraph");
+        if (kg.isObject()) {
+            String kgTitle = kg.path("title").asText("").trim();
+            String kgDesc = kg.path("description").asText("").trim();
+            String kgLink = kg.path("website").asText("google-knowledge-graph").trim();
+            if (!kgTitle.isEmpty() && seenLinks.add(kgLink)) {
+                out.add(new WebSearchHit(kgTitle, kgLink, kgDesc));
+            }
+        }
+        JsonNode organic = root.path("organic");
+        if (!organic.isArray()) return;
+        for (JsonNode node : organic) {
+            String title = node.path("title").asText("").trim();
+            String link = node.path("link").asText("").trim();
+            String snippet = node.path("snippet").asText("").trim();
+            if (title.isEmpty() && snippet.isEmpty()) continue;
+            String key = link.isEmpty() ? title : link;
+            if (!seenLinks.add(key)) continue;
+            out.add(new WebSearchHit(title, link, snippet));
+            if (out.size() >= 8) break;
+        }
+    }
+
+    String resolveSerperSearchUrl() {
+        if (serperUrl.endsWith("/images")) {
+            return serperUrl.substring(0, serperUrl.length() - "/images".length()) + "/search";
+        }
+        return "https://google.serper.dev/search";
+    }
+
+    private Optional<byte[]> fetchSerperPackagedProductImageBytes(
+            String query,
+            String digits,
+            String productName,
+            String brand
+    ) throws Exception {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("q", query);
+        payload.put("gl", "vn");
+        payload.put("hl", "vi");
+        payload.put("num", 10);
+
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(serperUrl))
+                .timeout(serperTimeout)
+                .header("X-API-KEY", serperApiKey)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (resp.statusCode() != 200 || resp.body() == null || resp.body().isBlank()) {
+            return Optional.empty();
+        }
+        JsonNode images = objectMapper.readTree(resp.body()).path("images");
+        if (!images.isArray() || images.isEmpty()) return Optional.empty();
+
+        boolean unknownName = productName == null || productName.isBlank();
+        String normName = stripAccents(productName == null ? "" : productName).toLowerCase(Locale.ROOT);
+        String normBrand = stripAccents(brand == null ? "" : brand).toLowerCase(Locale.ROOT);
+        List<String> nameTokens = extractProductMatchTokens(normName);
+        boolean wantsMultiPack = normName.contains("thung") || normName.contains("loc") || normName.contains("combo");
+
+        List<Map.Entry<Integer, JsonNode>> ranked = new ArrayList<>();
+        for (JsonNode item : images) {
+            if (!isAcceptableSerperCandidate(item, true)) continue;
+            String title = item.path("title").asText("");
+            String link = item.path("link").asText("");
+            String img = item.path("imageUrl").asText("");
+            String domain = item.path("domain").asText("").toLowerCase(Locale.ROOT);
+            boolean hasDigits = !digits.isEmpty()
+                    && (title.contains(digits) || link.contains(digits) || img.contains(digits));
+            if (unknownName && !hasDigits) {
+                continue;
+            }
+
+            int score = 0;
+            if (hasDigits) score += 15;
+            String normHaystack = stripAccents(title + " " + link).toLowerCase(Locale.ROOT);
+            if (!normBrand.isEmpty() && normHaystack.contains(normBrand)) {
+                score += 6;
+            }
+            for (String tok : nameTokens) {
+                if (normHaystack.contains(tok)) score += 4;
+            }
+            String hostCheck = domain + " " + img.toLowerCase(Locale.ROOT);
+            for (String trusted : TRUSTED_PACKAGED_PRODUCT_DOMAINS) {
+                if (hostCheck.contains(trusted)) {
+                    score += 5;
+                    break;
+                }
+            }
+            if (!wantsMultiPack && (normHaystack.contains("thung ") || normHaystack.contains("combo ")
+                    || normHaystack.contains("gia si"))) {
+                score -= 6;
+            }
+            if ((normHaystack.contains("ma vach") || normHaystack.contains("barcode")
+                    || normHaystack.contains("check digit")) && !hasDigits) {
+                score -= 10;
+            }
+            ranked.add(Map.entry(score, item));
+        }
+
+        ranked.sort((a, b) -> Integer.compare(b.getKey(), a.getKey()));
+        int attempts = 0;
+        for (Map.Entry<Integer, JsonNode> entry : ranked) {
+            if (attempts >= 4) break;
+            JsonNode item = entry.getValue();
+            String imageUrl = item.path("imageUrl").asText("").trim();
+            String thumbUrl = item.path("thumbnailUrl").asText("").trim();
+            String target = !imageUrl.isEmpty() ? imageUrl : thumbUrl;
+            if (target.isEmpty()) continue;
+            attempts++;
+            try {
+                Optional<byte[]> bytes = downloadImageBytes(target, MIN_THUMB_IMAGE_BYTES, BROWSER_USER_AGENT);
+                if (bytes.isPresent() && detectImageExtension(bytes.get()) != null) {
+                    return bytes;
+                }
+            } catch (Exception ignored) { }
+        }
+        return Optional.empty();
+    }
+
+    private static List<String> extractProductMatchTokens(String normName) {
+        if (normName == null || normName.isBlank()) return List.of();
+        String[] parts = normName.split("[^a-z0-9]+");
+        List<String> out = new ArrayList<>();
+        for (String p : parts) {
+            if (p.length() >= 2 || (!p.isEmpty() && Character.isDigit(p.charAt(0)))) {
+                out.add(p);
+            }
+        }
+        return out;
     }
 
     private Optional<String> findCachedIngredientUrl(Path dir, String prefix) {
@@ -900,12 +1178,12 @@ public class RecipeImageService {
         return Optional.empty();
     }
 
-    private Optional<byte[]> fetchIngredientBytesFromSerper(String query) throws Exception {
+    private Optional<byte[]> fetchSerperImageBytes(String query, String requiredBarcodeDigits) throws Exception {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("q", query);
         payload.put("gl", "vn");
         payload.put("hl", "vi");
-        payload.put("num", 6);
+        payload.put("num", requiredBarcodeDigits != null ? 8 : 6);
 
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(serperUrl))
@@ -927,6 +1205,16 @@ public class RecipeImageService {
         for (JsonNode item : images) {
             if (attempts >= 3) break;
             if (!isAcceptableSerperCandidate(item)) continue;
+            if (requiredBarcodeDigits != null && !requiredBarcodeDigits.isEmpty()) {
+                String title = item.path("title").asText("");
+                String link = item.path("link").asText("");
+                String img = item.path("imageUrl").asText("");
+                if (!title.contains(requiredBarcodeDigits)
+                        && !link.contains(requiredBarcodeDigits)
+                        && !img.contains(requiredBarcodeDigits)) {
+                    continue;
+                }
+            }
             String imageUrl = item.path("imageUrl").asText("").trim();
             if (imageUrl.isEmpty()) continue;
             attempts++;
@@ -971,10 +1259,10 @@ public class RecipeImageService {
         if (n.contains("rau thom") || n.contains("rau mui") || rawLower.contains("ngò")) return "rau-thom";
         if (n.contains("rau muong")) return "rau-muong";
         if (n.contains("rau cai") || n.contains("cai thia") || n.contains("cai ngot")) return "rau-cai";
-        if (rawLower.contains("nấm")) return "nam";
+        if ((rawLower.contains("nấm") || n.startsWith("nam ")) && !n.contains("nuoc mam")) return "nam";
         if (n.contains("chuoi")) return "chuoi";
         if (rawLower.contains("tôm")) return "tom-tuoi";
-        if (rawLower.contains("hành")) return "hanh";
+        if (rawLower.contains("hành") && !n.contains("chanh")) return "hanh";
         if (rawLower.contains("tỏi")) return "toi";
         if (rawLower.contains("gừng")) return "gung";
         if (n.contains("khoai")) return "khoai-tay";
@@ -1085,6 +1373,10 @@ public class RecipeImageService {
     }
 
     static boolean isAcceptableSerperCandidate(JsonNode item) {
+        return isAcceptableSerperCandidate(item, false);
+    }
+
+    public static boolean isAcceptableSerperCandidate(JsonNode item, boolean packagedProductMode) {
         if (item == null || !item.isObject()) return false;
         String imageUrl = item.path("imageUrl").asText("").trim().toLowerCase(Locale.ROOT);
         String domain = item.path("domain").asText("").trim().toLowerCase(Locale.ROOT);
@@ -1095,17 +1387,24 @@ public class RecipeImageService {
             return false;
         }
         String hostCheck = domain + " " + imageUrl;
-        for (String blocked : BLOCKED_IMAGE_DOMAINS) {
+        for (String blocked : BLOCKED_WATERMARK_SOCIAL_DOMAINS) {
             if (hostCheck.contains(blocked)) return false;
         }
+        if (!packagedProductMode) {
+            for (String blocked : BLOCKED_ECOMMERCE_DISH_DOMAINS) {
+                if (hostCheck.contains(blocked)) return false;
+            }
+        }
         String title = stripAccents(item.path("title").asText("")).toLowerCase(Locale.ROOT);
-        for (String bad : SERPER_BAD_TITLE_TERMS) {
+        List<String> badTerms = packagedProductMode ? PACKAGED_BAD_TITLE_TERMS : SERPER_BAD_TITLE_TERMS;
+        for (String bad : badTerms) {
             if (title.contains(bad)) return false;
         }
         int w = item.path("imageWidth").asInt(0);
         int h = item.path("imageHeight").asInt(0);
         if (w > 0 && h > 0) {
-            if (w < 260 || h < 180) return false;
+            int minW = packagedProductMode ? 220 : 260;
+            if (w < minW || h < 180) return false;
             double ratio = (double) w / (double) h;
             if (ratio > 2.8 || ratio < 0.42) return false;
         }

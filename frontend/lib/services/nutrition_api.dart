@@ -87,6 +87,8 @@ class NutritionApi {
         'Content-Type': 'application/json; charset=UTF-8',
         if (api.accessToken != null && api.accessToken!.isNotEmpty)
           'Authorization': 'Bearer ${api.accessToken}',
+        if (api.baseUrl.toLowerCase().contains('ngrok'))
+          'ngrok-skip-browser-warning': 'true',
       };
 
   Map<String, dynamic> _decode(http.Response resp) {

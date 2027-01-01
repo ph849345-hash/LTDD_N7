@@ -14,6 +14,8 @@ import vn.smartcook.fridge.NguyenLieuRepository;
 import vn.smartcook.fridge.NguyenLieuTuLanh;
 import vn.smartcook.kitchen.FamilyGroupService;
 import vn.smartcook.kitchen.FamilySyncEventService;
+import vn.smartcook.kitchen.LearnedPriceService;
+import vn.smartcook.kitchen.PantryStaplesService;
 import vn.smartcook.nutrition.NutritionFoodService;
 
 @RestController
@@ -24,6 +26,18 @@ public class ShoppingController {
     private final NutritionFoodService nutritionFoodService;
     private FamilyGroupService familyGroupService;
     private FamilySyncEventService syncEventService;
+    private PantryStaplesService pantryStaplesService;
+    private LearnedPriceService learnedPriceService;
+
+    @Autowired(required = false)
+    public void setPantryStaplesService(PantryStaplesService pantryStaplesService) {
+        this.pantryStaplesService = pantryStaplesService;
+    }
+
+    @Autowired(required = false)
+    public void setLearnedPriceService(LearnedPriceService learnedPriceService) {
+        this.learnedPriceService = learnedPriceService;
+    }
 
     @Autowired(required = false)
     public void setSyncEventService(FamilySyncEventService syncEventService) {
@@ -159,6 +173,18 @@ public class ShoppingController {
             }
         }
         shoppingRepo.save(item);
+        if (learnedPriceService != null && item.getActualPrice() != null && item.getActualPrice() > 0) {
+            learnedPriceService.recordPurchasePrice(
+                    accountId,
+                    item.getName(),
+                    item.getAmount() != null ? item.getAmount().doubleValue() : 1.0,
+                    item.getUnit(),
+                    item.getActualPrice(),
+                    "Đi chợ SmartCook",
+                    "shopping",
+                    LocalDate.now()
+            );
+        }
         publishShoppingSync(accountId, item.getFamilyGroupId(), "price", "Đã cập nhật giá " + item.getName());
         return Map.of("item", toDto(item));
     }
@@ -193,6 +219,18 @@ public class ShoppingController {
             }
         }
         shoppingRepo.save(item);
+        if (learnedPriceService != null && item.getActualPrice() != null && item.getActualPrice() > 0) {
+            learnedPriceService.recordPurchasePrice(
+                    accountId,
+                    item.getName(),
+                    item.getAmount() != null ? item.getAmount().doubleValue() : 1.0,
+                    item.getUnit(),
+                    item.getActualPrice(),
+                    "Đi chợ SmartCook",
+                    "shopping",
+                    LocalDate.now()
+            );
+        }
         publishShoppingSync(accountId, item.getFamilyGroupId(), "update", "Đã sửa " + item.getName());
         return Map.of("item", toDto(item));
     }
@@ -371,10 +409,19 @@ public class ShoppingController {
             }
         }
 
+        Set<String> availableStaples = pantryStaplesService != null
+                ? pantryStaplesService.getAvailableStapleNamesNormalized(accountId)
+                : Set.of();
+        int coveredByStaplesCount = 0;
+
         // 1. Gộp danh sách đầu vào theo tên chuẩn hóa / đồng nghĩa + đơn vị tương thích
         List<SmartIngredientInput> merged = new ArrayList<>();
         for (SmartIngredientInput in : rawInputs) {
             if (in.name() == null || in.name().isBlank()) continue;
+            if (!"manual".equals(safeSource) && PantryStaplesService.matchesAvailableStaple(in.name(), availableStaples)) {
+                coveredByStaplesCount++;
+                continue;
+            }
             int idx = -1;
             double addAmt = in.amount();
             String targetUnit = in.unit();
@@ -493,7 +540,13 @@ public class ShoppingController {
                 created.setName(item.name().length() > 150 ? item.name().substring(0, 150) : item.name());
                 created.setAmount(BigDecimal.valueOf(finalAmt));
                 created.setUnit(finalUnit.length() > 30 ? finalUnit.substring(0, 30) : finalUnit);
-                created.setPrice(Math.max(0, item.price()));
+                int resolvedPrice = item.price();
+                if (resolvedPrice <= 0 && learnedPriceService != null) {
+                    resolvedPrice = learnedPriceService.estimatePriceForIngredient(
+                            accountId, item.name(), finalAmt, finalUnit
+                    );
+                }
+                created.setPrice(Math.max(0, resolvedPrice));
                 created.setSourceNote(enrichedNote != null && enrichedNote.length() > 200
                         ? enrichedNote.substring(0, 200)
                         : (enrichedNote != null && !enrichedNote.isEmpty() ? enrichedNote : null));
@@ -513,8 +566,10 @@ public class ShoppingController {
         res.put("addedCount", addedCount);
         res.put("updatedCount", updatedCount);
         res.put("coveredByFridgeCount", coveredByFridgeCount);
+        res.put("coveredByStaplesCount", coveredByStaplesCount);
         res.put("message", "Đã đồng bộ danh sách mua sắm: thêm mới " + addedCount + " món, gộp thêm " + updatedCount + " món"
-                + (coveredByFridgeCount > 0 ? ", đã có đủ trong tủ lạnh " + coveredByFridgeCount + " món." : "."));
+                + (coveredByFridgeCount > 0 ? ", đã có đủ trong tủ lạnh " + coveredByFridgeCount + " món" : "")
+                + (coveredByStaplesCount > 0 ? ", bỏ qua " + coveredByStaplesCount + " gia vị nền sẵn có." : "."));
         publishShoppingSync(accountId, groupId, "sync_smart", "Đã đồng bộ " + (addedCount + updatedCount) + " nguyên liệu");
         return res;
     }
@@ -523,7 +578,7 @@ public class ShoppingController {
         if (raw == null || raw.isBlank()) return "manual";
         String n = raw.trim().toLowerCase(Locale.ROOT);
         return switch (n) {
-            case "meal_plan", "recipe", "ai_assistant" -> n;
+            case "meal_plan", "recipe", "ai_assistant", "pantry_staple", "receipt" -> n;
             default -> "manual";
         };
     }

@@ -10,6 +10,7 @@ import '../widgets/ai_cards.dart';
 import '../widgets/common.dart';
 import '../widgets/decorative_scaffold.dart';
 import '../widgets/liquid_glass.dart';
+import '../widgets/offline_sync_banner.dart';
 import '../widgets/sc_icon.dart';
 import '../widgets/barcode_scanner_sheet.dart';
 
@@ -78,13 +79,55 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
 
   Future<void> _deleteEntry(FoodDiaryEntry entry) async {
     try {
-      await _api.deleteDiaryEntry(entry.id);
+      if (entry.id.startsWith('offline-')) {
+        await widget.state.enqueueOfflineDiaryDelete(entry.id);
+      } else {
+        await _api.deleteDiaryEntry(entry.id);
+      }
       if (!mounted) return;
+      setState(() {
+        if (_diary != null) {
+          final updated = _diary!.entries.where((e) => e.id != entry.id).toList();
+          MacroValues nextTotals = MacroValues.zero;
+          for (final item in updated) {
+            nextTotals = nextTotals + item.nutrition;
+          }
+          _diary = DailyFoodDiary(
+            date: _diary!.date,
+            totals: nextTotals,
+            goal: _diary!.goal,
+            entries: updated,
+          );
+        }
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Đã xóa "${entry.dishName}" khỏi nhật ký.')),
       );
-      _load();
+      if (!entry.id.startsWith('offline-')) _load();
     } catch (e) {
+      if (widget.state.api.isConfigured && widget.state.isLoggedIn) {
+        await widget.state.enqueueOfflineDiaryDelete(entry.id);
+        if (!mounted) return;
+        setState(() {
+          if (_diary != null) {
+            final updated = _diary!.entries.where((it) => it.id != entry.id).toList();
+            MacroValues nextTotals = MacroValues.zero;
+            for (final item in updated) {
+              nextTotals = nextTotals + item.nutrition;
+            }
+            _diary = DailyFoodDiary(
+              date: _diary!.date,
+              totals: nextTotals,
+              goal: _diary!.goal,
+              entries: updated,
+            );
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đang ngoại tuyến: đã xếp hàng xóa "${entry.dishName}".')),
+        );
+        return;
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
@@ -263,6 +306,54 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
                                 );
                                 if (ctx.mounted) Navigator.pop(ctx, true);
                               } catch (e) {
+                                if (widget.state.api.isConfigured && widget.state.isLoggedIn) {
+                                  final tempId = 'offline-diary-${DateTime.now().microsecondsSinceEpoch}';
+                                  await widget.state.enqueueOfflineDiaryAdd(
+                                    clientTempId: tempId,
+                                    payload: {
+                                      'mealDate': DateFormat('yyyy-MM-dd').format(_selectedDate),
+                                      'mealType': mealType,
+                                      'dishName': selectedFood!.nameVi,
+                                      'source': 'manual',
+                                      'servingMultiplier': 1.0,
+                                      'weightGrams': safeGrams,
+                                      'nutrition': preview.toJson(),
+                                    },
+                                  );
+                                  if (mounted) {
+                                    setState(() {
+                                      if (_diary != null) {
+                                        final localEntry = FoodDiaryEntry(
+                                          id: tempId,
+                                          mealDate: _selectedDate,
+                                          mealType: mealType,
+                                          mealLabel: NutritionApi.mealLabelOf(mealType),
+                                          dishName: selectedFood!.nameVi,
+                                          source: 'manual',
+                                          servingMultiplier: 1.0,
+                                          weightGrams: safeGrams,
+                                          nutrition: preview,
+                                        );
+                                        final updated = [localEntry, ..._diary!.entries];
+                                        _diary = DailyFoodDiary(
+                                          date: _diary!.date,
+                                          totals: _diary!.totals + preview,
+                                          goal: _diary!.goal,
+                                          entries: updated,
+                                        );
+                                      }
+                                    });
+                                  }
+                                  if (ctx.mounted) Navigator.pop(ctx, false);
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Đang ngoại tuyến: đã lưu món vào hàng đợi tự đồng bộ!'),
+                                      ),
+                                    );
+                                  }
+                                  return;
+                                }
                                 setSheet(() => busy = false);
                                 if (ctx.mounted) {
                                   ScaffoldMessenger.of(ctx).showSnackBar(
@@ -342,23 +433,33 @@ class _FoodDiaryScreenState extends State<FoodDiaryScreen> {
           ),
         ],
       ),
-      body: _loading
-          ? Center(child: CircularProgressIndicator(color: c.primary))
-          : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(_error!, style: t.bodyMedium, textAlign: TextAlign.center),
-                        const SizedBox(height: 12),
-                        SmartCookButton(label: 'Thử lại', onPressed: _load),
-                      ],
-                    ),
-                  ),
-                )
-              : _buildContent(context, dateText),
+      body: Column(
+        children: [
+          AnimatedBuilder(
+            animation: widget.state,
+            builder: (context, _) => OfflineSyncBanner(state: widget.state),
+          ),
+          Expanded(
+            child: _loading
+                ? Center(child: CircularProgressIndicator(color: c.primary))
+                : _error != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(_error!, style: t.bodyMedium, textAlign: TextAlign.center),
+                              const SizedBox(height: 12),
+                              SmartCookButton(label: 'Thử lại', onPressed: _load),
+                            ],
+                          ),
+                        ),
+                      )
+                    : _buildContent(context, dateText),
+          ),
+        ],
+      ),
     );
   }
 

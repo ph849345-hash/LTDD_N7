@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/app_theme.dart';
@@ -32,19 +33,31 @@ class _ProfileScreenState extends State<ProfileScreen>
   bool _recipesLoaded = false;
   bool _hasMorePosts = false;
   bool _loadingMore = false;
+  bool _refreshing = false;
   int _page = 0;
+  int _lastSelectedTab = 0;
+  String _lastFeedHeadKey = '';
   String _privacyFilter = 'all';
   String _recipePrivacyFilter = 'all';
+  FeedRefreshStatus _refreshStatus = FeedRefreshStatus.idle;
+  String? _refreshStatusMessage;
+  Timer? _refreshStatusTimer;
   int _sig = 0;
 
   @override
   bool get wantKeepAlive => true;
+
+  String _feedHeadFingerprint(AppState s) {
+    final headIds = s.posts.take(5).map((p) => p.id).join(',');
+    return '${s.posts.length}:$headIds';
+  }
 
   int _computeSignature() {
     final s = widget.state;
     final prof = s.effectiveMyProfile;
     return Object.hash(
       s.displayName,
+      s.selectedTab,
       prof.id,
       prof.fullName,
       prof.avatarUrl,
@@ -53,6 +66,7 @@ class _ProfileScreenState extends State<ProfileScreen>
       s.streakDays,
       s.isVip,
       s.posts.length,
+      s.posts.isNotEmpty ? s.posts.first.id : '',
       s.savedPosts.length,
       s.savedRecipes.length,
       s.activeStories.length,
@@ -64,6 +78,8 @@ class _ProfileScreenState extends State<ProfileScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 5, vsync: this);
+    _lastSelectedTab = widget.state.selectedTab;
+    _lastFeedHeadKey = _feedHeadFingerprint(widget.state);
     _sig = _computeSignature();
     widget.state.addListener(_onStateChanged);
     _loadOwnData();
@@ -71,6 +87,18 @@ class _ProfileScreenState extends State<ProfileScreen>
 
   void _onStateChanged() {
     if (!mounted) return;
+    final s = widget.state;
+    final enteredProfileTab = s.selectedTab == 4 && _lastSelectedTab != 4;
+    _lastSelectedTab = s.selectedTab;
+
+    final nextHead = _feedHeadFingerprint(s);
+    final feedChanged = nextHead != _lastFeedHeadKey;
+    _lastFeedHeadKey = nextHead;
+
+    if (enteredProfileTab || (feedChanged && s.api.isConfigured && s.isLoggedIn)) {
+      unawaited(_loadOwnData());
+    }
+
     final next = _computeSignature();
     if (next != _sig) {
       _sig = next;
@@ -80,17 +108,50 @@ class _ProfileScreenState extends State<ProfileScreen>
 
   @override
   void dispose() {
+    _refreshStatusTimer?.cancel();
     widget.state.removeListener(_onStateChanged);
     _tabController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadOwnData() async {
+  Future<void> _handlePullToRefresh() async {
+    _refreshStatusTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _refreshStatus = FeedRefreshStatus.refreshing;
+        _refreshStatusMessage = 'Đang làm mới trang cá nhân...';
+      });
+    }
+    final ok = await _loadOwnData(forceFeedSync: true);
+    if (!mounted) return;
+    final visibleCount = _effectiveMyPosts().length;
+    setState(() {
+      _refreshStatus = ok ? FeedRefreshStatus.updated : FeedRefreshStatus.error;
+      _refreshStatusMessage = ok
+          ? 'Đã làm mới trang cá nhân ($visibleCount bài viết)'
+          : 'Không thể kết nối máy chủ, chạm để thử lại.';
+    });
+    if (ok) {
+      _refreshStatusTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) {
+          setState(() {
+            _refreshStatus = FeedRefreshStatus.idle;
+            _refreshStatusMessage = null;
+          });
+        }
+      });
+    }
+  }
+
+  Future<bool> _loadOwnData({bool forceFeedSync = false}) async {
+    if (_refreshing) return true;
     final s = widget.state;
     if (!s.api.isConfigured) {
       await s.refreshStories();
-      return;
+      if (mounted) setState(() {});
+      return true;
     }
+    _refreshing = true;
     try {
       final knownId = s.myProfile?.id ?? s.currentUserId;
       late final Map<String, dynamic> pageRes;
@@ -109,6 +170,7 @@ class _ProfileScreenState extends State<ProfileScreen>
             knownId,
             privacy: _recipePrivacyFilter,
           ),
+          if (forceFeedSync) s.refreshFeed(),
         ]);
         pageRes = results[2] as Map<String, dynamic>;
         rawRecipes = results[3] as List<dynamic>;
@@ -126,11 +188,12 @@ class _ProfileScreenState extends State<ProfileScreen>
             profile.id,
             privacy: _recipePrivacyFilter,
           ),
+          if (forceFeedSync) s.refreshFeed(),
         ]);
         pageRes = results[1] as Map<String, dynamic>;
         rawRecipes = results[2] as List<dynamic>;
       }
-      if (!mounted) return;
+      if (!mounted) return true;
       final raw = pageRes['posts'] as List<dynamic>? ?? [];
       setState(() {
         _serverMyPosts = raw
@@ -144,7 +207,12 @@ class _ProfileScreenState extends State<ProfileScreen>
         _page = (pageRes['page'] as num?)?.toInt() ?? 0;
         _hasMorePosts = pageRes['hasMore'] == true;
       });
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _refreshing = false;
+    }
   }
 
   Future<void> _loadMoreOwnPosts() async {
@@ -180,12 +248,39 @@ class _ProfileScreenState extends State<ProfileScreen>
 
   List<CommunityPost> _effectiveMyPosts() {
     final s = widget.state;
-    if (s.api.isConfigured && _postsLoaded) {
-      return _serverMyPosts;
+    final myId = s.myProfile?.id ?? s.currentUserId;
+    bool isMineDemoOrOffline(CommunityPost p) =>
+        p.isOwner ||
+        (myId != null && myId.isNotEmpty && p.authorId == myId) ||
+        (s.displayName.isNotEmpty && p.author == s.displayName);
+
+    if (!s.api.isConfigured || !_postsLoaded) {
+      return s.posts.where(isMineDemoOrOffline).toList();
     }
-    return s.posts
-        .where((p) => p.isOwner || p.authorId == s.currentUserId || p.author == s.displayName)
-        .toList();
+
+    bool isMineLive(CommunityPost p) =>
+        !p.authorIsDemo &&
+        !p.isDemo &&
+        p.authorId != 'demo-user-me' &&
+        (p.isOwner ||
+            (myId != null && myId.isNotEmpty && p.authorId == myId) ||
+            (s.displayName.isNotEmpty && p.author == s.displayName));
+
+    final liveOwnerPosts = s.posts.where(isMineLive).toList();
+    final merged = <CommunityPost>[..._serverMyPosts];
+    final seenIds = merged.map((e) => e.id).toSet();
+    for (final live in liveOwnerPosts.reversed) {
+      if (!seenIds.contains(live.id)) {
+        final matchesFilter = _privacyFilter == 'all' ||
+            (_privacyFilter == 'public' && !live.isPrivate) ||
+            (_privacyFilter == 'private' && live.isPrivate);
+        if (matchesFilter) {
+          merged.insert(0, live);
+          seenIds.add(live.id);
+        }
+      }
+    }
+    return merged;
   }
 
   List<StoryItem> _effectiveMyStories() {
@@ -359,11 +454,23 @@ class _ProfileScreenState extends State<ProfileScreen>
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      'Trang cá nhân',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t.h1.copyWith(fontSize: 21.5),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Trang cá nhân',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.h1.copyWith(fontSize: 21.5),
+                        ),
+                        Text(
+                          'Kéo xuống để làm mới',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.caption.copyWith(fontSize: 11, color: c.textSecondary),
+                        ),
+                      ],
                     ),
                   ),
                   Tooltip(
@@ -403,10 +510,69 @@ class _ProfileScreenState extends State<ProfileScreen>
               ),
             ),
           ),
+          if (_refreshStatus != FeedRefreshStatus.idle && _refreshStatusMessage != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 2, 18, 4),
+              child: Container(
+                key: const ValueKey('profile-refresh-banner'),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: _refreshStatus == FeedRefreshStatus.error
+                      ? c.error.withValues(alpha: c.isDark ? 0.18 : 0.10)
+                      : (_refreshStatus == FeedRefreshStatus.updated ? c.primarySoft : c.surfaceSecondary),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: (_refreshStatus == FeedRefreshStatus.error ? c.error : c.primary)
+                        .withValues(alpha: 0.28),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    if (_refreshStatus == FeedRefreshStatus.refreshing)
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: c.primary),
+                      )
+                    else
+                      SmartCookSvgIcon(
+                        _refreshStatus == FeedRefreshStatus.error ? 'alert' : 'check',
+                        size: 15,
+                        color: _refreshStatus == FeedRefreshStatus.error ? c.error : c.primaryDeep,
+                      ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _refreshStatusMessage!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: t.caption.copyWith(
+                          color: _refreshStatus == FeedRefreshStatus.error ? c.error : c.primaryDeep,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (_refreshStatus == FeedRefreshStatus.error)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: Size.zero,
+                        ),
+                        onPressed: _handlePullToRefresh,
+                        child: const Text('Thử lại'),
+                      ),
+                  ],
+                ),
+              ),
+            ),
           Expanded(
             child: RefreshIndicator(
+              key: const ValueKey('profile-refresh-indicator'),
               color: c.primary,
-              onRefresh: _loadOwnData,
+              backgroundColor: c.surface,
+              notificationPredicate: (n) => n.metrics.axis == Axis.vertical && n.depth == 0,
+              onRefresh: _handlePullToRefresh,
               child: SocialProfileLayout(
                 state: widget.state,
                 profile: profile,
@@ -442,7 +608,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                     const SnackBar(content: Text('Đã sao chép liên kết trang cá nhân.')),
                   );
                 },
-                onRefreshNeeded: _loadOwnData,
+                onRefreshNeeded: _handlePullToRefresh,
                 onEditPostTap: _editPost,
                 onDeletePostTap: _deletePost,
               ),

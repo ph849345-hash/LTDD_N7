@@ -126,6 +126,9 @@ class _FakeKitchenPlatformService implements KitchenPlatformService {
   int? lastImageByteLength;
   int? scheduledBackgroundInterval;
   final List<int> scheduledReminderDelays = [];
+  String? liveBarcodeResult = '8935049500544';
+  int liveBarcodeCalls = 0;
+  final List<Map<String, dynamic>> widgetUpdates = [];
 
   @override
   Future<void> setKeepScreenOn(bool enabled) async {}
@@ -180,6 +183,39 @@ class _FakeKitchenPlatformService implements KitchenPlatformService {
     lastImageFileName = fileName;
     lastImageByteLength = bytes.length;
     return true;
+  }
+
+  @override
+  Future<String?> scanLiveBarcode() async {
+    liveBarcodeCalls++;
+    return liveBarcodeResult;
+  }
+
+  @override
+  Future<LiveBarcodeCapture?> scanLiveBarcodeCapture() async {
+    final code = await scanLiveBarcode();
+    if (code == null || code.trim().isEmpty) return null;
+    return LiveBarcodeCapture(barcode: code.trim());
+  }
+
+  @override
+  Future<String?> captureCameraPhoto({int maxWidth = 1920, int imageQuality = 90}) async => null;
+
+  @override
+  Future<void> updateHomeWidget({
+    required String mealHeadline,
+    required String mealSubline,
+    required int expiringCount,
+    required String expiringPreview,
+    required int shoppingPendingCount,
+  }) async {
+    widgetUpdates.add({
+      'mealHeadline': mealHeadline,
+      'mealSubline': mealSubline,
+      'expiringCount': expiringCount,
+      'expiringPreview': expiringPreview,
+      'shoppingPendingCount': shoppingPendingCount,
+    });
   }
 }
 

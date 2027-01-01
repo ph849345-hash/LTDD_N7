@@ -128,13 +128,22 @@ class AppState extends ChangeNotifier {
   static const _prefDefaultServingsKey = 'smartcook_default_servings';
   static const _prefMealPlanKey = 'smartcook_meal_plan_v1';
   static const _prefServerUrlKey = 'smartcook_server_url_v1';
+  static const _prefRecentServerUrlsKey = 'smartcook_recent_server_urls_v1';
   static const _prefAuthSessionKey = 'smartcook_auth_session_v1';
+  static const _prefHasSeenOnboardingKey = 'smartcook_has_seen_onboarding_v1';
 
   AppState({ApiService? apiService}) : api = apiService ?? ApiService();
 
   final ApiService api;
   String get serverUrl => api.baseUrl;
+  List<String> recentServerUrls = [];
+  List<PantryStaple> pantryStaples = PantryStaple.defaultSeeded();
+  List<LearnedIngredientPrice> learnedPrices = [];
+  final ValueNotifier<int> cookingTimersTick = ValueNotifier<int>(0);
+  final List<CookingTimerEntry> cookingTimers = [];
+  Timer? _cookingTicker;
   bool isLoggedIn = false;
+  bool preferencesLoaded = false;
   bool busy = false;
   int selectedTab = 0;
   String? currentUserId = 'demo-user-me';
@@ -222,11 +231,149 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _cancelAiStageTimers();
+    _cookingTicker?.cancel();
+    cookingTimersTick.dispose();
     _familySyncDebounce?.cancel();
     _familySyncClient?.dispose();
     SmartCookMediaCache.clear();
     api.close();
     super.dispose();
+  }
+
+  CookingTimerEntry? findCookingTimer(String id) {
+    for (final t in cookingTimers) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  void _ensureGlobalCookingTicker() {
+    final anyRunning = cookingTimers.any((t) => t.isRunning && t.remainingSeconds > 0);
+    if (!anyRunning) {
+      _cookingTicker?.cancel();
+      _cookingTicker = null;
+      return;
+    }
+    if (_cookingTicker != null && _cookingTicker!.isActive) return;
+    _cookingTicker = Timer.periodic(const Duration(seconds: 1), (timer) {
+      final completed = <CookingTimerEntry>[];
+      bool stillRunning = false;
+      for (final entry in cookingTimers) {
+        if (!entry.isRunning) continue;
+        if (entry.remainingSeconds > 0) {
+          entry.remainingSeconds -= 1;
+          if (entry.remainingSeconds <= 0) {
+            entry.remainingSeconds = 0;
+            entry.isRunning = false;
+            completed.add(entry);
+          } else {
+            stillRunning = true;
+          }
+        } else {
+          entry.isRunning = false;
+        }
+      }
+      cookingTimersTick.value += 1;
+      for (final done in completed) {
+        unawaited(smartCookKitchenPlatform.triggerTimerDoneAlert(
+          title: 'Xong hẹn giờ: ${done.label}',
+          body: '${done.recipe?.name ?? 'SmartCook'} • Đã hết thời gian, kiểm tra bếp ngay!',
+        ));
+      }
+      if (!stillRunning) {
+        timer.cancel();
+        _cookingTicker = null;
+      }
+    });
+  }
+
+  CookingTimerEntry startCookingTimer({
+    required String id,
+    Recipe? recipe,
+    required String label,
+    required int totalSeconds,
+    bool isMainStep = false,
+    int? stepIndex,
+  }) {
+    final safeTotal = totalSeconds < 1 ? 60 : totalSeconds;
+    final idx = cookingTimers.indexWhere((t) => t.id == id);
+    if (idx >= 0) {
+      final cur = cookingTimers[idx];
+      if (cur.remainingSeconds <= 0) {
+        cur.remainingSeconds = safeTotal;
+      }
+      cur.totalSeconds = safeTotal;
+      cur.isRunning = true;
+      cookingTimersTick.value += 1;
+      _ensureGlobalCookingTicker();
+      return cur;
+    }
+    final created = CookingTimerEntry(
+      id: id,
+      recipe: recipe,
+      label: label,
+      totalSeconds: safeTotal,
+      remainingSeconds: safeTotal,
+      isRunning: true,
+      isMainStep: isMainStep,
+      stepIndex: stepIndex,
+    );
+    cookingTimers.insert(0, created);
+    cookingTimersTick.value += 1;
+    _ensureGlobalCookingTicker();
+    if (!kIsWeb && safeTotal >= 10) {
+      unawaited(smartCookKitchenPlatform.scheduleReminderAfter(
+        id: 9350 + (id.hashCode.abs() % 50),
+        delaySeconds: safeTotal,
+        title: 'Xong hẹn giờ: $label',
+        body: '${recipe?.name ?? 'SmartCook'} • Kiểm tra món trên bếp ngay.',
+      ));
+    }
+    return created;
+  }
+
+  void pauseOrResumeCookingTimer(String id) {
+    final entry = findCookingTimer(id);
+    if (entry == null) return;
+    if (entry.remainingSeconds <= 0) {
+      entry.remainingSeconds = entry.totalSeconds;
+    }
+    entry.isRunning = !entry.isRunning;
+    cookingTimersTick.value += 1;
+    _ensureGlobalCookingTicker();
+    if (!kIsWeb && entry.isRunning && entry.remainingSeconds >= 10) {
+      unawaited(smartCookKitchenPlatform.scheduleReminderAfter(
+        id: 9350 + (id.hashCode.abs() % 50),
+        delaySeconds: entry.remainingSeconds,
+        title: 'Xong hẹn giờ: ${entry.label}',
+        body: '${entry.recipe?.name ?? 'SmartCook'} • Kiểm tra món trên bếp ngay.',
+      ));
+    }
+  }
+
+  void resetCookingTimer(String id, {int? newSeconds}) {
+    final entry = findCookingTimer(id);
+    if (entry == null) return;
+    final target = newSeconds != null && newSeconds > 0 ? newSeconds : entry.totalSeconds;
+    entry.totalSeconds = target;
+    entry.remainingSeconds = target;
+    entry.isRunning = false;
+    cookingTimersTick.value += 1;
+    _ensureGlobalCookingTicker();
+  }
+
+  void removeCookingTimer(String id) {
+    cookingTimers.removeWhere((t) => t.id == id);
+    cookingTimersTick.value += 1;
+    _ensureGlobalCookingTicker();
+  }
+
+  /// Dừng timer nền nếu mọi màn hình lắng nghe (bao gồm FloatingCookingTimerBar) đã đóng.
+  void stopCookingTickerIfDetached() {
+    if (!hasListeners && !cookingTimersTick.hasListeners) {
+      _cookingTicker?.cancel();
+      _cookingTicker = null;
+    }
   }
   int completedRecipesCount = 0;
   int streakDays = 0;
@@ -388,6 +535,8 @@ class AppState extends ChangeNotifier {
     if (!api.isConfigured || !isLoggedIn || (api.accessToken ?? '').isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
+      final rawAvatar = myProfile?.avatarUrl;
+      final rawCover = myProfile?.coverUrl;
       await prefs.setString(
         _prefAuthSessionKey,
         jsonEncode({
@@ -397,9 +546,28 @@ class AppState extends ChangeNotifier {
           'email': email,
           'phoneNumber': phoneNumber,
           'phoneVerified': phoneVerified,
+          if (rawAvatar != null && rawAvatar.isNotEmpty)
+            'avatarUrl': ApiService.toPortableMediaPath(rawAvatar),
+          if (rawCover != null && rawCover.isNotEmpty)
+            'coverUrl': ApiService.toPortableMediaPath(rawCover),
         }),
       );
     } catch (_) {}
+  }
+
+  void _rebaseMutableProfileAndFridgeMedia() {
+    if (myProfile != null) {
+      myProfile!.avatarUrl =
+          ApiService.resolveServerMediaUrl(myProfile!.avatarUrl, baseUrl: api.baseUrl);
+      myProfile!.coverUrl =
+          ApiService.resolveServerMediaUrl(myProfile!.coverUrl, baseUrl: api.baseUrl);
+    }
+    for (final item in fridgeItems) {
+      if (item.imageUrl != null && item.imageUrl!.isNotEmpty) {
+        item.imageUrl =
+            ApiService.resolveServerMediaUrl(item.imageUrl, baseUrl: api.baseUrl);
+      }
+    }
   }
 
   Future<void> _clearAuthSessionPrefs() async {
@@ -446,9 +614,13 @@ class AppState extends ChangeNotifier {
 
     final prevUrl = api.baseUrl;
     api.setBaseUrl(normalized);
+    hasSeenOnboarding = true;
+    _rebaseMutableProfileAndFridgeMedia();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefServerUrlKey, normalized);
+      await prefs.setBool(_prefHasSeenOnboardingKey, true);
+      await _recordRecentServerUrl(normalized, prefs);
     } catch (_) {}
 
     final wasDemoAccount = currentUserId == 'demo-user-me';
@@ -470,6 +642,27 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  Future<void> _recordRecentServerUrl(String normalized, [SharedPreferences? existing]) async {
+    if (normalized.trim().isEmpty) return;
+    recentServerUrls = [
+      normalized,
+      ...recentServerUrls.where((u) => u != normalized),
+    ].take(5).toList();
+    try {
+      final prefs = existing ?? await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefRecentServerUrlsKey, recentServerUrls);
+    } catch (_) {}
+  }
+
+  Future<void> removeRecentServerUrl(String url) async {
+    recentServerUrls = recentServerUrls.where((u) => u != url).toList();
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefRecentServerUrlsKey, recentServerUrls);
+    } catch (_) {}
+  }
+
   Future<bool> syncNowWithServer() async {
     if (!api.isConfigured || !isLoggedIn) return false;
     try {
@@ -485,6 +678,14 @@ class AppState extends ChangeNotifier {
   Future<void> loadPreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final savedRecentUrls = prefs.getStringList(_prefRecentServerUrlsKey);
+      if (savedRecentUrls != null && savedRecentUrls.isNotEmpty) {
+        recentServerUrls = savedRecentUrls
+            .map(ApiService.normalizeServerUrl)
+            .where((u) => u.isNotEmpty)
+            .toSet()
+            .toList();
+      }
       if (prefs.containsKey(_prefServerUrlKey)) {
         final savedServerUrl = prefs.getString(_prefServerUrlKey) ?? '';
         api.setBaseUrl(savedServerUrl);
@@ -502,9 +703,42 @@ class AppState extends ChangeNotifier {
               email = (s['email'] ?? email).toString();
               phoneNumber = s['phoneNumber']?.toString();
               phoneVerified = s['phoneVerified'] == true;
+              final cachedAv = ApiService.resolveServerMediaUrl(
+                s['avatarUrl']?.toString(),
+                baseUrl: api.baseUrl,
+              );
+              final cachedCov = ApiService.resolveServerMediaUrl(
+                s['coverUrl']?.toString(),
+                baseUrl: api.baseUrl,
+              );
+              if (currentUserId != null &&
+                  currentUserId!.isNotEmpty &&
+                  (cachedAv != null || cachedCov != null)) {
+                myProfile ??= UserProfile(
+                  id: currentUserId!,
+                  fullName: displayName,
+                  avatarUrl: cachedAv,
+                  coverUrl: cachedCov,
+                  email: email,
+                  phoneNumber: phoneNumber,
+                  phoneVerified: phoneVerified,
+                  isOwner: true,
+                );
+              }
               isLoggedIn = true;
             }
           } catch (_) {}
+        }
+      }
+      final savedOnboarding = prefs.getBool(_prefHasSeenOnboardingKey) ?? false;
+      final hasSavedSessionOrServer =
+          isLoggedIn ||
+          prefs.containsKey(_prefAuthSessionKey) ||
+          (prefs.getString(_prefServerUrlKey)?.trim().isNotEmpty ?? false);
+      if (savedOnboarding || hasSavedSessionOrServer) {
+        hasSeenOnboarding = true;
+        if (!savedOnboarding) {
+          unawaited(prefs.setBool(_prefHasSeenOnboardingKey, true));
         }
       }
       seasonalTheme = SmartCookSeasonInfo.fromKey(prefs.getString(_prefSeasonKey));
@@ -588,12 +822,24 @@ class AppState extends ChangeNotifier {
           }
         }
       }
+      final cachedStaples = await _offlineSync.loadPantryStaplesSnapshot();
+      if (cachedStaples != null && cachedStaples.isNotEmpty) {
+        pantryStaples = cachedStaples;
+      }
+      final cachedLearned = await _offlineSync.loadLearnedPricesSnapshot();
+      if (cachedLearned.isNotEmpty) {
+        learnedPrices = cachedLearned;
+      }
       pendingOfflineOpsCount = (await _offlineSync.loadPendingOps()).length;
-      notifyListeners();
+      unawaited(_syncAndroidHomeWidget());
       if (api.isConfigured && isLoggedIn && (api.accessToken ?? '').isNotEmpty) {
         unawaited(syncNowWithServer());
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      preferencesLoaded = true;
+      notifyListeners();
+    }
   }
 
   Future<void> setPreferredPostPrivacy(String privacy) async {
@@ -848,14 +1094,21 @@ class AppState extends ChangeNotifier {
 
   Future<Map<String, dynamic>> completeLearningLesson(String lessonId) async {
     if (api.isConfigured && isLoggedIn) {
-      final res = await api.completeLessonRemote(lessonId);
-      if (res['progression'] is Map<String, dynamic>) {
-        _applyProgressionMap(res['progression'] as Map<String, dynamic>);
+      try {
+        final res = await api.completeLessonRemote(lessonId);
+        if (res['progression'] is Map<String, dynamic>) {
+          _applyProgressionMap(res['progression'] as Map<String, dynamic>);
+        }
+        await refreshLearningOverview();
+        await _persistThemeProgress();
+        notifyListeners();
+        return res;
+      } catch (_) {
+        pendingOfflineOpsCount = await _offlineSync.enqueuePendingOp({
+          'type': 'learning_lesson_complete',
+          'itemId': lessonId,
+        });
       }
-      await refreshLearningOverview();
-      await _persistThemeProgress();
-      notifyListeners();
-      return res;
     }
     userExp += 35;
     notifyListeners();
@@ -956,6 +1209,14 @@ class AppState extends ChangeNotifier {
   void completeOnboarding() {
     hasSeenOnboarding = true;
     notifyListeners();
+    unawaited(_persistHasSeenOnboarding());
+  }
+
+  Future<void> _persistHasSeenOnboarding() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefHasSeenOnboardingKey, true);
+    } catch (_) {}
   }
 
   List<Recipe> recipes = [
@@ -1454,6 +1715,220 @@ class AppState extends ChangeNotifier {
     return 'Đã xóa hồ sơ thành viên.';
   }
 
+  bool isAvailablePantryStaple(String ingredientName) {
+    final norm = KitchenFormatter.removeDiacritics(ingredientName).trim();
+    if (norm.isEmpty) return false;
+    return pantryStaples.any(
+      (s) => s.inStock && KitchenFormatter.namesOverlap(s.name, ingredientName),
+    );
+  }
+
+  Set<String> get availableStapleNames =>
+      pantryStaples.where((s) => s.inStock).map((s) => s.name).toSet();
+
+  LearnedIngredientPrice? findLearnedPrice(String ingredientName) {
+    for (final lp in learnedPrices) {
+      if (KitchenFormatter.namesOverlap(lp.name, ingredientName)) {
+        return lp;
+      }
+    }
+    return null;
+  }
+
+  int estimateLearnedPriceVnd(
+    String ingredientName, {
+    double amount = 1.0,
+    String unit = 'phần',
+  }) {
+    final lp = findLearnedPrice(ingredientName);
+    if (lp == null || lp.avgUnitPriceVnd <= 0) return 0;
+    final normIn = unit.toLowerCase().trim();
+    final normRef = lp.unit.toLowerCase().trim();
+    double factor = amount > 0 ? amount : 1.0;
+    if ((normRef == 'kg' && normIn == 'g') || (normRef == 'l' && normIn == 'ml') || (normRef == 'lít' && normIn == 'ml')) {
+      factor = amount / 1000.0;
+    } else if ((normRef == 'g' && normIn == 'kg') || (normRef == 'ml' && (normIn == 'l' || normIn == 'lít'))) {
+      factor = amount * 1000.0;
+    } else if (normRef != normIn) {
+      return lp.latestUnitPriceVnd;
+    }
+    final est = (lp.avgUnitPriceVnd * factor).round();
+    return est.clamp(1000, 5000000);
+  }
+
+  Future<void> refreshPantryStaples() async {
+    if (!api.isConfigured || !isLoggedIn) return;
+    try {
+      final raw = await kitchenApi.getPantryStaples();
+      if (raw.isNotEmpty) {
+        pantryStaples = raw.map(PantryStaple.fromJson).toList();
+        await _offlineSync.savePantryStaplesSnapshot(pantryStaples);
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> refreshLearnedPrices() async {
+    if (!api.isConfigured || !isLoggedIn) return;
+    try {
+      final raw = await kitchenApi.getLearnedPrices();
+      learnedPrices = raw.map(LearnedIngredientPrice.fromJson).toList();
+      await _offlineSync.saveLearnedPricesSnapshot(learnedPrices);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> togglePantryStaple(PantryStaple staple, {bool? inStock}) async {
+    final nextVal = inStock ?? !staple.inStock;
+    staple.inStock = nextVal;
+    notifyListeners();
+    await _offlineSync.savePantryStaplesSnapshot(pantryStaples);
+    if (api.isConfigured && isLoggedIn) {
+      try {
+        final isUuid = RegExp(
+          r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+        ).hasMatch(staple.id);
+        final res = await kitchenApi.toggleOrAddPantryStaple(
+          id: isUuid ? staple.id : null,
+          name: staple.name,
+          inStock: nextVal,
+          unit: staple.unit,
+          defaultPriceVnd: staple.defaultPriceVnd,
+        );
+        if (res['staples'] is List) {
+          pantryStaples = (res['staples'] as List)
+              .whereType<Map>()
+              .map((e) => PantryStaple.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+          await _offlineSync.savePantryStaplesSnapshot(pantryStaples);
+          notifyListeners();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> addCustomPantryStaple(
+    String name, {
+    String unit = 'chai',
+    int priceVnd = 20000,
+  }) async {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    final existingIdx = pantryStaples.indexWhere(
+      (s) => KitchenFormatter.namesOverlap(s.name, clean),
+    );
+    if (existingIdx >= 0) {
+      await togglePantryStaple(pantryStaples[existingIdx], inStock: true);
+      return;
+    }
+    final local = PantryStaple(
+      id: 'st-${DateTime.now().microsecondsSinceEpoch}',
+      name: clean,
+      unit: unit,
+      defaultPriceVnd: priceVnd,
+      inStock: true,
+    );
+    pantryStaples.add(local);
+    notifyListeners();
+    await _offlineSync.savePantryStaplesSnapshot(pantryStaples);
+    if (api.isConfigured && isLoggedIn) {
+      try {
+        final res = await kitchenApi.toggleOrAddPantryStaple(
+          name: clean,
+          inStock: true,
+          unit: unit,
+          defaultPriceVnd: priceVnd,
+        );
+        if (res['staples'] is List) {
+          pantryStaples = (res['staples'] as List)
+              .whereType<Map>()
+              .map((e) => PantryStaple.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+          await _offlineSync.savePantryStaplesSnapshot(pantryStaples);
+          notifyListeners();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<String> markPantryStapleOut(PantryStaple staple) async {
+    staple.inStock = false;
+    await _offlineSync.savePantryStaplesSnapshot(pantryStaples);
+    if (api.isConfigured && isLoggedIn) {
+      final isUuid = RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+      ).hasMatch(staple.id);
+      if (isUuid) {
+        try {
+          final res = await kitchenApi.markPantryStapleOut(staple.id);
+          if (res['staples'] is List) {
+            pantryStaples = (res['staples'] as List)
+                .whereType<Map>()
+                .map((e) => PantryStaple.fromJson(Map<String, dynamic>.from(e)))
+                .toList();
+            await _offlineSync.savePantryStaplesSnapshot(pantryStaples);
+          }
+          final remoteShopping = await api.getShoppingItems();
+          shoppingItems = remoteShopping
+              .map((s) => ShoppingItem.fromJson(s as Map<String, dynamic>))
+              .toList();
+          await _offlineSync.saveShoppingSnapshot(shoppingItems);
+          notifyListeners();
+          unawaited(_syncAndroidHomeWidget());
+          return res['message']?.toString() ??
+              'Đã đánh dấu hết "${staple.name}" và thêm vào Đi chợ!';
+        } catch (_) {}
+      }
+    }
+
+    final estPrice = estimateLearnedPriceVnd(staple.name, unit: staple.unit);
+    await addShoppingItem(
+      staple.name,
+      1.0,
+      staple.unit,
+      estPrice > 0 ? estPrice : staple.defaultPriceVnd,
+      sourceNote: 'Tủ gia vị nền báo vừa hết',
+    );
+    notifyListeners();
+    return 'Đã đánh dấu hết "${staple.name}" và thêm vào Danh sách đi chợ!';
+  }
+
+  Future<void> _syncAndroidHomeWidget() async {
+    if (kIsWeb) return;
+    final todayIdx = (DateTime.now().weekday - 1).clamp(0, 6);
+    final todayMeals = (mealPlan != null && todayIdx < mealPlan!.days.length)
+        ? mealPlan!.days[todayIdx]
+        : const <PlannedMeal>[];
+    final String headline;
+    final String subline;
+    if (todayMeals.isNotEmpty) {
+      headline = todayMeals.map((m) => m.recipe.name).take(2).join(' • ');
+      subline = '${todayMeals.length} món hôm nay • ${mealPlan!.members} người';
+    } else if (recipes.isNotEmpty) {
+      headline = 'Gợi ý: ${recipes.first.name}';
+      subline = 'Mở SmartCook để lập thực đơn 7 ngày';
+    } else {
+      headline = 'Mở SmartCook xem thực đơn hôm nay';
+      subline = 'Sáng • Trưa • Tối cá nhân hóa';
+    }
+
+    final expiringItems = fridgeItems
+        .where((f) => f.daysLeft >= 0 && f.daysLeft <= 2)
+        .toList();
+    final expiringPreview = expiringItems.isEmpty
+        ? 'Tất cả nguyên liệu đang còn hạn tốt'
+        : expiringItems.take(3).map((e) => e.name).join(', ');
+    final pendingShop = shoppingItems.where((s) => !s.bought).length;
+
+    await smartCookKitchenPlatform.updateHomeWidget(
+      mealHeadline: headline,
+      mealSubline: subline,
+      expiringCount: expiringItems.length,
+      expiringPreview: expiringPreview,
+      shoppingPendingCount: pendingShop,
+    );
+  }
+
   Future<int> addScaledMissingIngredientsToShopping(
     Recipe recipe,
     int targetServings, {
@@ -1461,6 +1936,7 @@ class AppState extends ChangeNotifier {
     Set<String>? onlyBuyNames,
     Map<int, double>? customAmounts,
     bool unknownPrices = false,
+    bool excludePantryStaples = false,
   }) async {
     final safeServings = targetServings.clamp(1, 30);
     final prices = unknownPrices
@@ -1479,6 +1955,7 @@ class AppState extends ChangeNotifier {
         if (!buyNorm.contains(ingLower)) continue;
       } else {
         if (haveNorm.contains(ingLower)) continue;
+        if (excludePantryStaples && isAvailablePantryStaple(ing.name)) continue;
         final inFridge = fridgeItems.any(
           (f) => !f.isExpired && KitchenFormatter.namesOverlap(f.name, ing.name),
         );
@@ -1498,7 +1975,11 @@ class AppState extends ChangeNotifier {
         ing.unit,
         ingredientName: ing.name,
       );
-      final itemPrice = idx < prices.length ? prices[idx] : 0;
+      final learned = unknownPrices
+          ? 0
+          : estimateLearnedPriceVnd(ing.name, amount: snapped.amount, unit: snapped.unit);
+      final fallbackPrice = idx < prices.length ? prices[idx] : 0;
+      final itemPrice = learned > 0 ? learned : fallbackPrice;
       await addShoppingItem(
         ing.name,
         double.parse(snapped.amount.toStringAsFixed(2)),
@@ -1543,7 +2024,24 @@ class AppState extends ChangeNotifier {
         email = (user['email'] ?? '').toString();
         phoneNumber = user['phoneNumber']?.toString();
         phoneVerified = user['phoneVerified'] == true;
+        final loginAvatar = ApiService.resolveServerMediaUrl(
+          user['avatarUrl']?.toString(),
+          baseUrl: api.baseUrl,
+        );
+        if (currentUserId != null && currentUserId!.isNotEmpty) {
+          myProfile = UserProfile(
+            id: currentUserId!,
+            fullName: displayName,
+            avatarUrl: loginAvatar,
+            email: email,
+            phoneNumber: phoneNumber,
+            phoneVerified: phoneVerified,
+            isOwner: true,
+          );
+        }
         isLoggedIn = true;
+        hasSeenOnboarding = true;
+        await _persistHasSeenOnboarding();
         await _persistAuthSession();
         await syncAllFromServer();
         await syncThemeFromServer();
@@ -1581,6 +2079,8 @@ class AppState extends ChangeNotifier {
         }
       }
       isLoggedIn = true;
+      hasSeenOnboarding = true;
+      unawaited(_persistHasSeenOnboarding());
       return true;
     } catch (e) {
       errorMessage = e.toString().replaceFirst('Exception: ', '');
@@ -1604,6 +2104,8 @@ class AppState extends ChangeNotifier {
         displayName = (user['fullName'] ?? name).toString();
         email = value.trim();
         isLoggedIn = true;
+        hasSeenOnboarding = true;
+        await _persistHasSeenOnboarding();
         await _persistAuthSession();
         await syncAllFromServer();
       } else {
@@ -1615,6 +2117,8 @@ class AppState extends ChangeNotifier {
         email = value.trim();
       }
       isLoggedIn = true;
+      hasSeenOnboarding = true;
+      unawaited(_persistHasSeenOnboarding());
       return true;
     } catch (e) {
       errorMessage = e.toString().replaceFirst('Exception: ', '');
@@ -1905,6 +2409,8 @@ class AppState extends ChangeNotifier {
       await refreshHealthAndNutrition();
       await refreshLearningOverview();
       await syncMealPlanFromServer();
+      await refreshPantryStaples();
+      await refreshLearnedPrices();
 
       final remoteNotifs = await api.getNotifications();
       if (remoteNotifs.isNotEmpty) {
@@ -1913,6 +2419,7 @@ class AppState extends ChangeNotifier {
       }
 
       notifyListeners();
+      unawaited(_syncAndroidHomeWidget());
     } catch (_) {}
   }
 
@@ -3215,6 +3722,7 @@ class AppState extends ChangeNotifier {
     userExp += 15;
     await _persistThemeProgress();
     notifyListeners();
+    unawaited(_syncAndroidHomeWidget());
   }
 
   Future<void> updateFridgeItem(
@@ -3557,6 +4065,7 @@ class AppState extends ChangeNotifier {
         );
         shoppingItems.insert(0, ShoppingItem.fromJson(saved));
         await _offlineSync.saveShoppingSnapshot(shoppingItems);
+        unawaited(_syncAndroidHomeWidget());
         notifyListeners();
         return;
       } catch (_) {}
@@ -3585,6 +4094,40 @@ class AppState extends ChangeNotifier {
         if (sourceNote != null) 'sourceNote': sourceNote,
       });
     }
+    unawaited(_syncAndroidHomeWidget());
+    notifyListeners();
+  }
+
+  Future<void> enqueueOfflineDiaryAdd({
+    required String clientTempId,
+    required Map<String, dynamic> payload,
+  }) async {
+    if (!api.isConfigured || !isLoggedIn) return;
+    pendingOfflineOpsCount = await _offlineSync.enqueuePendingOp({
+      'type': 'food_diary_add',
+      'itemId': clientTempId,
+      'payload': payload,
+    });
+    notifyListeners();
+  }
+
+  Future<void> enqueueOfflineDiaryDelete(String entryId) async {
+    if (!api.isConfigured || !isLoggedIn) return;
+    pendingOfflineOpsCount = await _offlineSync.enqueuePendingOp({
+      'type': 'food_diary_delete',
+      'itemId': entryId,
+    });
+    notifyListeners();
+  }
+
+  Future<void> enqueueOfflineRecipeComplete(Map<String, dynamic> payload) async {
+    if (!api.isConfigured || !isLoggedIn) return;
+    final sid = payload['cookingSessionId']?.toString() ?? 'cook-${DateTime.now().microsecondsSinceEpoch}';
+    pendingOfflineOpsCount = await _offlineSync.enqueuePendingOp({
+      'type': 'recipe_cooking_complete',
+      'itemId': sid,
+      'payload': payload,
+    });
     notifyListeners();
   }
 
@@ -3640,6 +4183,7 @@ class AppState extends ChangeNotifier {
         final saved = await api.updateShoppingItemPrice(item.id, item.actualPrice);
         item.actualPrice = (saved['actualPrice'] as num?)?.toInt();
         await _offlineSync.saveShoppingSnapshot(shoppingItems);
+        unawaited(refreshLearnedPrices());
         notifyListeners();
       } catch (_) {
         if (isLoggedIn) {
@@ -3844,6 +4388,48 @@ class AppState extends ChangeNotifier {
         } else if (type == 'fridge_delete' && itemId.isNotEmpty) {
           await api.deleteFridgeItem(itemId);
           applied++;
+        } else if (type == 'food_diary_add' && op['payload'] is Map) {
+          final body = Map<String, dynamic>.from(op['payload'] as Map);
+          final resp = await api.client
+              .post(
+                Uri.parse('${api.baseUrl}/api/nutrition/diary'),
+                headers: {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  if (api.accessToken != null && api.accessToken!.isNotEmpty)
+                    'Authorization': 'Bearer ${api.accessToken}',
+                },
+                body: jsonEncode(body),
+              )
+              .timeout(const Duration(seconds: 15));
+          if (resp.statusCode >= 400) {
+            throw Exception('Sync diary add failed (${resp.statusCode})');
+          }
+          applied++;
+        } else if (type == 'food_diary_delete' && itemId.isNotEmpty) {
+          if (!itemId.startsWith('offline-')) {
+            await NutritionApi(api).deleteDiaryEntry(itemId);
+          }
+          applied++;
+        } else if (type == 'learning_lesson_complete' && itemId.isNotEmpty) {
+          await api.completeLessonRemote(itemId);
+          applied++;
+        } else if (type == 'recipe_cooking_complete' && op['payload'] is Map) {
+          final p = Map<String, dynamic>.from(op['payload'] as Map);
+          await NutritionApi(api).completeCooking(
+            cookingSessionId: (p['cookingSessionId'] ?? itemId).toString(),
+            recipeId: (p['recipeId'] ?? '').toString(),
+            recipeName: (p['recipeName'] ?? 'Món ăn').toString(),
+            cookedServings: (p['cookedServings'] as num?)?.toInt() ?? 1,
+            eatenServings: (p['eatenServings'] as num?)?.toDouble() ?? 1.0,
+            mealType: (p['mealType'] ?? 'trua').toString(),
+            deductFridge: p['deductFridge'] == true,
+            saveToDiary: p['saveToDiary'] == true,
+            customIngredients: (p['customIngredients'] as List?)
+                ?.whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(),
+          );
+          applied++;
         }
       } catch (_) {
         op['itemId'] = itemId;
@@ -3862,6 +4448,8 @@ class AppState extends ChangeNotifier {
             .toList();
         await _offlineSync.saveShoppingSnapshot(shoppingItems);
         await refreshFridge();
+        await refreshLearningOverview();
+        unawaited(_syncAndroidHomeWidget());
       } catch (_) {}
     }
     notifyListeners();
@@ -4215,7 +4803,8 @@ class AppState extends ChangeNotifier {
       plan,
       fridgeItems,
       dayIndex: dayIndex,
-    ).where((e) => !e.inFridge).toList();
+      availableStapleNames: availableStapleNames,
+    ).where((e) => !e.inFridge && !e.inStaple).toList();
     final planNote = 'Thực đơn tuần (${plan.members} người)';
     if (api.isConfigured && isLoggedIn && aggregated.isNotEmpty) {
       try {
@@ -4229,7 +4818,7 @@ class AppState extends ChangeNotifier {
             ingredientName: need.name,
           );
           final roundedPrice = need.price <= 0
-              ? 0
+              ? estimateLearnedPriceVnd(need.name, amount: snapped.amount, unit: snapped.unit)
               : ((need.price / 1000).round() * 1000).clamp(2000, 500000);
           return {
             'name': need.name,
@@ -4268,7 +4857,7 @@ class AppState extends ChangeNotifier {
           ingredientName: need.name,
         );
         final roundedPrice = need.price <= 0
-            ? 0
+            ? estimateLearnedPriceVnd(need.name, amount: snapped.amount, unit: snapped.unit)
             : ((need.price / 1000).round() * 1000).clamp(2000, 500000);
         final amount = double.parse(snapped.amount.toStringAsFixed(2));
         if (api.isConfigured) {
@@ -5349,6 +5938,21 @@ class AppState extends ChangeNotifier {
     return comment;
   }
 
+  /// Đưa bài viết vừa đăng (bao gồm bài theo loại Công thức/Thực đơn/Hỏi đáp/Video)
+  /// vào đầu danh sách chung ngay lập tức để Trang cá nhân & Cộng đồng đồng bộ tức thì.
+  void registerPublishedPost(CommunityPost created) {
+    final idx = posts.indexWhere((e) => e.id == created.id);
+    if (idx >= 0) {
+      posts[idx] = created;
+    } else {
+      posts.insert(0, created);
+      if (myProfile != null) {
+        myProfile!.postsCount += 1;
+      }
+    }
+    notifyListeners();
+  }
+
   Future<void> addPost(
     String text, {
     String? dishName,
@@ -5574,6 +6178,7 @@ class AppState extends ChangeNotifier {
       myProfile = UserProfile.fromJson(map, baseUrl: api.baseUrl);
       currentUserId = myProfile!.id;
       displayName = myProfile!.fullName;
+      unawaited(_persistAuthSession());
       notifyListeners();
       return myProfile!;
     }
@@ -5609,8 +6214,12 @@ class AppState extends ChangeNotifier {
       final payload = <String, dynamic>{
         if (username != null) 'username': username.trim(),
         if (bio != null) 'bio': bio.trim(),
-        if (clearAvatar) 'avatarUrl': null else if (avatarFile != null) 'avatarUrl': avatarUrl,
-        if (coverFile != null) 'coverUrl': coverUrl,
+        if (clearAvatar)
+          'avatarUrl': null
+        else if (avatarFile != null && avatarUrl != null)
+          'avatarUrl': ApiService.toPortableMediaPath(avatarUrl),
+        if (coverFile != null && coverUrl != null)
+          'coverUrl': ApiService.toPortableMediaPath(coverUrl),
         if (clearBirthday)
           'birthday': null
         else if (birthday != null)
@@ -5622,6 +6231,11 @@ class AppState extends ChangeNotifier {
       final map = await api.updateProfile(payload);
       myProfile = UserProfile.fromJson(map, baseUrl: api.baseUrl);
       displayName = myProfile!.fullName;
+      unawaited(_persistAuthSession());
+      if ((avatarFile != null || clearAvatar) &&
+          posts.any((p) => p.authorId == currentUserId)) {
+        unawaited(refreshFeed());
+      }
       notifyListeners();
       return myProfile!;
     }
